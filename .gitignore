@@ -1,0 +1,23 @@
+# Dependencies & Build
+node_modules/
+.pnpm-store/
+dist/
+build/
+.react-router/
+.wrangler/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+scraper/.cache/
+
+# Local Secrets & Logs
+.env
+.env.*
+.dev.vars
+*.log
+.DS_Store
