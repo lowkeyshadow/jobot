@@ -1,0 +1,17 @@
+{
+  "jobs": [
+    {
+      "id": "jobicy-1",
+      "url": "https://jobicy.com/jobs/jobicy-1",
+      "jobTitle": "Platform Engineer",
+      "companyName": "Cloud Co",
+      "jobGeo": "Europe",
+      "jobDescription": "<p>Kubernetes, Terraform, GCP.</p>",
+      "pubDate": "2026-12-08T00:00:00Z",
+      "annualSalaryMin": "110000",
+      "annualSalaryMax": "150000",
+      "salaryCurrency": "EUR",
+      "jobIndustry": ["devops", "cloud"]
+    }
+  ]
+}

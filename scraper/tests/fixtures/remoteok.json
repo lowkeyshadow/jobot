@@ -1,0 +1,16 @@
+[
+  { "legal": "See https://remoteok.com/api for attribution requirements." },
+  {
+    "id": "remoteok-1",
+    "position": "Full Stack Developer",
+    "company": "Acme Remote",
+    "location": "Worldwide",
+    "description": "<p>React, Node.js, and PostgreSQL.</p>",
+    "tags": ["react", "node", "postgres"],
+    "date": "2026-12-09T00:00:00Z",
+    "url": "https://remoteok.com/remote-jobs/remoteok-1",
+    "apply_url": "https://remoteok.com/remote-jobs/remoteok-1",
+    "salary_min": 90000,
+    "salary_max": 130000
+  }
+]

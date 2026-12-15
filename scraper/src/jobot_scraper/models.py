@@ -1,0 +1,352 @@
+"""Normalized job model matching the canonical D1 ``jobs`` schema."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from datetime import UTC, datetime
+from typing import Any, Literal
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from . import sanitize, taxonomy
+
+Source = Literal[
+    "greenhouse",
+    "lever",
+    "ashby",
+    "smartrecruiters",
+    "arbeitnow",
+    "jobicy",
+    "remoteok",
+    "wwr",
+    "yc",
+    "hn",
+]
+WorkMode = Literal["remote", "hybrid", "onsite", "unknown"]
+Region = Literal["global", "us", "eu", "india", "apac", "latam", "other"]
+RoleCategory = Literal[
+    "backend",
+    "frontend",
+    "fullstack",
+    "mobile",
+    "devops",
+    "ai_ml",
+    "security",
+    "data",
+    "product",
+    "other",
+]
+
+TRACKING_PARAMS = frozenset(
+    {
+        "utm_source",
+        "utm_medium",
+        "utm_campaign",
+        "utm_term",
+        "utm_content",
+        "utm_id",
+        "gh_src",
+        "lever-source",
+        "source",
+        "ref",
+        "referrer",
+    }
+)
+
+CONTENT_HASH_FIELDS = (
+    "title",
+    "company",
+    "location",
+    "work_mode",
+    "region",
+    "role_category",
+    "tags",
+    "salary_min",
+    "salary_max",
+    "salary_currency",
+    "apply_url",
+    "source_url",
+    "description_snippet",
+    "description_html",
+)
+
+
+def utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+def to_iso(value: datetime) -> str:
+    """Render a datetime as a second-precision ISO-8601 UTC string."""
+
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=UTC)
+    return value.astimezone(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def parse_timestamp(value: Any, default: datetime | None = None) -> datetime:
+    """Coerce ints/strings/datetimes into an aware UTC datetime."""
+
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=UTC)
+    if isinstance(value, bool):
+        value = None
+    if isinstance(value, (int, float)):
+        number = float(value)
+        if number > 1e12:  # milliseconds
+            number /= 1000.0
+        return datetime.fromtimestamp(number, tz=UTC)
+    if isinstance(value, str):
+        text = value.strip()
+        if text:
+            if re.fullmatch(r"\d{10,13}", text):
+                return parse_timestamp(int(text))
+            try:
+                parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+            except ValueError:
+                parsed = None
+            if parsed is not None:
+                return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+            for fmt in ("%a, %d %b %Y %H:%M:%S %z", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d"):
+                try:
+                    parsed = datetime.strptime(text, fmt)
+                except ValueError:
+                    continue
+                return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+    if default is not None:
+        return default
+    return utcnow()
+
+
+def canonicalize_url(url: str) -> str:
+    """Normalize an HTTP(S) URL so identical postings hash to the same id."""
+
+    if not url:
+        return ""
+    candidate = url.strip()
+    if candidate.lower().startswith("mailto:"):
+        return ""
+    if "://" not in candidate:
+        candidate = f"https://{candidate}"
+    parts = urlsplit(candidate)
+    scheme = (parts.scheme or "https").lower()
+    if scheme not in {"http", "https"}:
+        return ""
+    host = (parts.hostname or "").lower()
+    if not host or "." not in host or any(ch.isspace() for ch in host):
+        return ""
+    netloc = host
+    if parts.port and parts.port not in (80, 443):
+        netloc = f"{host}:{parts.port}"
+    raw_path = re.sub(r"/+", "/", parts.path).rstrip("/") or "/"
+    path = quote(raw_path, safe="/:@!$&'()*+,;=-._~%")
+    query_pairs = [
+        (key, value)
+        for key, value in parse_qsl(parts.query, keep_blank_values=True)
+        if key.lower() not in TRACKING_PARAMS
+    ]
+    query = urlencode(sorted(query_pairs))
+    return urlunsplit((scheme, netloc, path, query, ""))
+
+
+def deterministic_id(source: str, url: str) -> str:
+    canonical = canonicalize_url(url)
+    digest = hashlib.sha256(f"{source}:{canonical}".encode()).hexdigest()
+    return digest[:24]
+
+
+def _normalize_tags(tags: Any) -> list[str]:
+    if not tags:
+        return []
+    if isinstance(tags, str):
+        tags = re.split(r"[,\s]+", tags)
+    cleaned = {
+        str(tag).strip().lower()
+        for tag in tags
+        if str(tag).strip() and re.fullmatch(r"[\w+#.\-/ ]{1,40}", str(tag).strip())
+    }
+    return sorted(cleaned)
+
+
+class NormalizedJob(BaseModel):
+    """A single job row, schema-compatible with ``db_schema.sql``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(min_length=24, max_length=24)
+    content_hash: str = Field(min_length=64, max_length=64)
+    source: Source
+    external_id: str = ""
+    company: str
+    company_slug: str = ""
+    title: str
+    location: str = "Remote"
+    work_mode: WorkMode = "unknown"
+    region: Region = "global"
+    role_category: RoleCategory = "other"
+    tags: list[str] = Field(default_factory=list)
+    salary_min: int | None = None
+    salary_max: int | None = None
+    salary_currency: str | None = None
+    apply_url: str
+    source_url: str = ""
+    description_snippet: str = ""
+    description_html: str = ""
+    posted_at: str
+    first_seen_at: str
+    last_seen_at: str
+    is_active: bool = True
+
+    @field_validator("tags", mode="before")
+    @classmethod
+    def _validate_tags(cls, value: Any) -> list[str]:
+        return _normalize_tags(value)
+
+    @field_validator("description_snippet")
+    @classmethod
+    def _validate_snippet(cls, value: str) -> str:
+        return sanitize.truncate_text(value, 360)
+
+    @field_validator("salary_min", "salary_max")
+    @classmethod
+    def _validate_salary(cls, value: int | None) -> int | None:
+        if value is None:
+            return None
+        parsed = int(value)
+        if parsed < 0 or parsed > 100_000_000:
+            return None
+        return parsed
+
+    @field_validator("salary_currency")
+    @classmethod
+    def _validate_currency(cls, value: str | None) -> str | None:
+        return value.upper() if value else None
+
+    @property
+    def tags_json(self) -> str:
+        return json.dumps(self.tags, separators=(",", ":"), ensure_ascii=False)
+
+    @property
+    def tags_text(self) -> str:
+        return " ".join(self.tags)
+
+    def content_hash_inputs(self) -> dict[str, Any]:
+        return {field: getattr(self, field) for field in CONTENT_HASH_FIELDS}
+
+    def compute_content_hash(self) -> str:
+        blob = json.dumps(
+            self.content_hash_inputs(),
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+        )
+        return hashlib.sha256(blob.encode()).hexdigest()
+
+    def to_record(self) -> dict[str, Any]:
+        """Serialize to a row dict matching the D1 schema (ints for booleans)."""
+
+        record = self.model_dump()
+        record["tags_json"] = self.tags_json
+        record["tags_text"] = self.tags_text
+        record["is_active"] = 1 if self.is_active else 0
+        record.pop("tags", None)
+        return record
+
+    def to_payload(self) -> dict[str, Any]:
+        """Serialize for the ``/api/ingest`` JSON contract."""
+
+        payload = self.to_record()
+        payload["tags"] = self.tags[:64]
+        payload["is_active"] = bool(self.is_active)
+        return payload
+
+    @classmethod
+    def build(
+        cls,
+        *,
+        source: Source,
+        title: str,
+        company: str,
+        apply_url: str | None = None,
+        source_url: str = "",
+        external_id: str = "",
+        company_slug: str = "",
+        location: str = "Remote",
+        description_html: str = "",
+        description_plain: str | None = None,
+        posted_at: Any = None,
+        tags: Any = None,
+        salary_min: int | None = None,
+        salary_max: int | None = None,
+        salary_currency: str | None = None,
+        work_mode: WorkMode | None = None,
+        region: Region | None = None,
+        role_category: RoleCategory | None = None,
+        now: datetime | None = None,
+    ) -> NormalizedJob:
+        """Construct a normalized job with sanitization, taxonomy, and hashing."""
+
+        timestamp = now or utcnow()
+        cleaned_html = sanitize.sanitize_html(description_html)[:19_500]
+        plain = description_plain if description_plain is not None else cleaned_html
+        snippet = sanitize.plain_snippet(plain, 360)
+        text = " ".join(part for part in (title, plain, source) if part)
+
+        analysis = taxonomy.analyze(
+            title=title,
+            location=location,
+            description=text,
+            base_tags=tags,
+        )
+
+        resolved_source_url = canonicalize_url(source_url)
+        resolved_apply = canonicalize_url(apply_url or "") or resolved_source_url
+        if not resolved_apply:
+            raise ValueError("a non-empty apply_url or source_url is required")
+        if not resolved_source_url:
+            resolved_source_url = resolved_apply
+
+        merged_tags = _normalize_tags([*analysis.tags, *(tags or [])])[:64]
+        resolved_salary_min = salary_min if salary_min is not None else analysis.salary_min
+        resolved_salary_max = salary_max if salary_max is not None else analysis.salary_max
+        if (
+            resolved_salary_min is not None
+            and resolved_salary_max is not None
+            and resolved_salary_min > resolved_salary_max
+        ):
+            resolved_salary_min, resolved_salary_max = resolved_salary_max, resolved_salary_min
+
+        posted = parse_timestamp(posted_at, default=timestamp)
+        iso_now = to_iso(timestamp)
+        resolved_currency = (salary_currency or analysis.salary_currency)
+        if resolved_currency:
+            resolved_currency = resolved_currency[:8]
+
+        draft = cls(
+            id=deterministic_id(source, resolved_apply),
+            content_hash="0" * 64,
+            source=source,
+            external_id=str(external_id)[:256],
+            company=(company.strip() or company_slug or source)[:250],
+            company_slug=company_slug[:250],
+            title=(title.strip() or "Untitled role")[:500],
+            location=((location or "Remote").strip())[:250],
+            work_mode=work_mode or analysis.work_mode,
+            region=region or analysis.region,
+            role_category=role_category or analysis.role_category,
+            tags=merged_tags,
+            salary_min=resolved_salary_min,
+            salary_max=resolved_salary_max,
+            salary_currency=resolved_currency,
+            apply_url=resolved_apply[:2048],
+            source_url=resolved_source_url[:2048],
+            description_snippet=snippet,
+            description_html=cleaned_html,
+            posted_at=to_iso(posted),
+            first_seen_at=iso_now,
+            last_seen_at=iso_now,
+            is_active=True,
+        )
+        return draft.model_copy(update={"content_hash": draft.compute_content_hash()})

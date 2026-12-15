@@ -1,0 +1,216 @@
+"""Hacker News 'Ask HN: Who is hiring?' discovery adapter."""
+
+from __future__ import annotations
+
+import re
+from datetime import datetime
+from typing import Any
+
+from ..http import HttpClient
+from ..models import NormalizedJob
+from ..sanitize import strip_to_text
+from ..taxonomy import analyze
+from .ashby import AshbyAdapter
+from .base import Adapter, FetchResult, fetch_payload
+from .greenhouse import GreenhouseAdapter
+from .lever import LeverAdapter
+
+STORIES_URL = "https://hn.algolia.com/api/v1/search_by_date"
+COMMENTS_URL = "https://hn.algolia.com/api/v1/search"
+HN_ITEM_URL = "https://news.ycombinator.com/item?id={}"
+
+_ATS_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"https?://boards\.greenhouse\.io/([A-Za-z0-9_-]+)", re.I), "greenhouse"),
+    (re.compile(r"https?://jobs\.lever\.co/([A-Za-z0-9_-]+)", re.I), "lever"),
+    (re.compile(r"https?://jobs\.ashbyhq\.com/([A-Za-z0-9_-]+)", re.I), "ashby"),
+)
+
+_URL_RE = re.compile(r"https?://[^\s<>()\"']+", re.I)
+_SALARY_RE = re.compile(r"[\$€£₹¥]\s*\d|\b\d{2,4}(?:\.\d{3})*\s*k\b|\b\d{kK}\b", re.I)
+_PIPE_RE = re.compile(r"\s*\|\s*")
+
+
+def _board_adapter(source: str, token: str, label: str) -> Adapter:
+    factories = {
+        "greenhouse": GreenhouseAdapter,
+        "lever": LeverAdapter,
+        "ashby": AshbyAdapter,
+    }
+    factory = factories[source]
+    return factory(token, label)
+
+
+def _parse_line(line: str) -> dict[str, str]:
+    parts = [part.strip() for part in _PIPE_RE.split(line) if part.strip()]
+    if len(parts) < 2:
+        return {}
+    fields: dict[str, str] = {"company": parts[0], "role": parts[1]}
+    if len(parts) >= 3:
+        fields["location"] = parts[2]
+    url = ""
+    salary = ""
+    for token in parts[2:]:
+        if not url and token.lower().startswith("http"):
+            url = token
+        elif not salary and _SALARY_RE.search(token):
+            salary = token
+    for match in _URL_RE.findall(line):
+        if not url:
+            url = match
+    if salary:
+        fields["salary"] = salary
+    if url:
+        fields["url"] = url
+    return fields
+
+
+def parse_hn_comments(
+    payload: dict[str, Any],
+    *,
+    story_id: str | int,
+    now: datetime | None = None,
+) -> tuple[list[NormalizedJob], list[tuple[str, str]]]:
+    """Parse top-level who-is-hiring comments into jobs plus discovered ATS tokens."""
+
+    hits = payload.get("hits") or []
+    story_id_str = str(story_id)
+    jobs: list[NormalizedJob] = []
+    discovered: list[tuple[str, str]] = []
+    seen_ids: set[str] = set()
+
+    for hit in hits:
+        if not isinstance(hit, dict):
+            continue
+        parent = hit.get("parent_id")
+        if parent is not None and str(parent) != story_id_str:
+            continue
+        object_id = hit.get("objectID")
+        if object_id is None or str(object_id) in seen_ids:
+            continue
+        seen_ids.add(str(object_id))
+
+        raw_html = hit.get("comment_text") or ""
+        text = strip_to_text(raw_html)
+        if not text:
+            continue
+
+        for line in text.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            fields = _parse_line(line)
+            if not fields or not fields.get("company") or not fields.get("role"):
+                continue
+            if "|" not in line and "url" not in fields:
+                continue
+            apply_url = fields.get("url", "") or HN_ITEM_URL.format(object_id)
+            blob = " ".join(
+                part
+                for part in (fields.get("role", ""), fields.get("location", ""), fields.get("salary", ""), text)
+                if part
+            )
+            base_tags = ["hn", "whoishiring"]
+            analysis = analyze(
+                title=fields.get("role", ""),
+                location=fields.get("location", ""),
+                description=blob,
+                base_tags=base_tags,
+            )
+            try:
+                job = NormalizedJob.build(
+                    source="hn",
+                    title=fields.get("role") or "Untitled role",
+                    company=fields["company"],
+                    external_id=str(object_id),
+                    location=fields.get("location") or "Remote",
+                    description_html=raw_html,
+                    posted_at=hit.get("created_at_i"),
+                    apply_url=apply_url,
+                    source_url=apply_url,
+                    tags=base_tags,
+                    now=now,
+                )
+            except ValueError:
+                continue
+            job = job.model_copy(
+                update={
+                    "tags": sorted({*analysis.tags, *job.tags, "hn", "whoishiring"}),
+                    "work_mode": analysis.work_mode,
+                    "region": analysis.region,
+                    "role_category": analysis.role_category,
+                }
+            )
+            jobs.append(job)
+
+        for pattern, source in _ATS_PATTERNS:
+            for match in pattern.finditer(raw_html):
+                token = match.group(1)
+                if (source, token) not in discovered:
+                    discovered.append((source, token))
+
+    return jobs, discovered
+
+
+class HackerNewsHiringAdapter(Adapter):
+    """Discovers postings from the latest 'Ask HN: Who is hiring?' story."""
+
+    adapter = "hn"
+
+    def __init__(
+        self,
+        key: str = "hn",
+        label: str | None = None,
+        max_discovered_boards: int = 10,
+    ) -> None:
+        super().__init__(key=key or "hn", label=label or "Hacker News Who Is Hiring")
+        self.max_discovered_boards = max_discovered_boards
+
+    async def fetch(
+        self,
+        client: HttpClient,
+        *,
+        cache: dict[str, dict[str, Any]] | None = None,
+        now: datetime | None = None,
+    ) -> FetchResult:
+        try:
+            payload, meta = await fetch_payload(
+                client,
+                STORIES_URL,
+                params={"tags": "author_whoishiring,story", "hitsPerPage": 5},
+                cache=cache,
+                as_json=True,
+            )
+        except Exception as exc:  # noqa: BLE001 - surfaced as source status
+            return FetchResult(key=self.key, status="error", error=str(exc))
+        meta.key = self.key
+        if payload is None:
+            return meta
+        hits = payload.get("hits") or []
+        if not hits:
+            return meta
+        story = hits[0]
+        story_id = story.get("objectID")
+        if not story_id:
+            return meta
+        try:
+            comments, _ = await fetch_payload(
+                client,
+                f"{COMMENTS_URL}?tags=comment,story_{story_id}&hitsPerPage=250",
+                cache=cache,
+                as_json=True,
+            )
+        except Exception as exc:  # noqa: BLE001
+            return FetchResult(key=self.key, status="error", error=str(exc))
+        meta.key = self.key
+        if comments is None:
+            return meta
+        jobs, discovered = parse_hn_comments(comments, story_id=story_id, now=now)
+        for source, token in discovered[: self.max_discovered_boards]:
+            try:
+                adapter = _board_adapter(source, token, label=f"{source}:{token}")
+                sub_result = await adapter.fetch(client, cache=cache, now=now)
+                jobs.extend(sub_result.jobs)
+            except Exception:  # noqa: BLE001 - discovery is best effort
+                continue
+        meta.jobs = jobs
+        return meta

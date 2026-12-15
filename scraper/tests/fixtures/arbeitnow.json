@@ -1,0 +1,15 @@
+{
+  "data": [
+    {
+      "slug": "senior-python-engineer-berlin",
+      "title": "Senior Python Engineer",
+      "company_name": "Beispiel GmbH",
+      "description": "<p>Django, Postgres, Docker. Hybrid role in Berlin.</p>",
+      "remote": false,
+      "location": "Berlin, Germany",
+      "url": "https://www.arbeitnow.com/jobs/senior-python-engineer-berlin",
+      "tags": ["python", "django"],
+      "created_at": 1765000000
+    }
+  ]
+}

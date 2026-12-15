@@ -1,0 +1,359 @@
+"""CLI entrypoint for the Jobot scraper and delta sync."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import os
+import sys
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from .adapters import (
+    AshbyAdapter,
+    FeedAdapter,
+    FetchResult,
+    GreenhouseAdapter,
+    HackerNewsHiringAdapter,
+    LeverAdapter,
+    SmartRecruitersAdapter,
+    YCombinatorAdapter,
+)
+from .diff_sync import (
+    DEFAULT_CHUNK_SIZE,
+    DEFAULT_EXPIRE_DAYS,
+    IngestState,
+    compute_delta,
+    fetch_state,
+    run_sync,
+)
+from .http import HttpClient, load_cache_file, save_cache_file
+from .models import NormalizedJob, utcnow
+from .notify import NotifySettings, filter_jobs, notify
+
+DEFAULT_BASE_URL = "http://127.0.0.1:8787"
+DEFAULT_CACHE = Path(__file__).resolve().parents[2] / ".cache" / "etags.json"
+DEFAULT_SOURCES = Path(__file__).resolve().parents[2] / "sources.json"
+
+
+@dataclass
+class RunStats:
+    dry_run: bool = False
+    adapter_count: int = 0
+    fetched_count: int = 0
+    unique_count: int = 0
+    inserted: int = 0
+    updated: int = 0
+    expired: int = 0
+    batches: int = 0
+    adapters: list[dict[str, Any]] = field(default_factory=list)
+    notify: dict[str, Any] = field(default_factory=dict)
+    errors: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "dry_run": self.dry_run,
+            "adapter_count": self.adapter_count,
+            "fetched_count": self.fetched_count,
+            "unique_count": self.unique_count,
+            "inserted": self.inserted,
+            "updated": self.updated,
+            "expired": self.expired,
+            "batches": self.batches,
+            "adapters": self.adapters,
+            "notify": self.notify,
+            "errors": self.errors,
+        }
+
+
+def parse_shard(spec: str | None) -> tuple[int, int] | None:
+    """Parse a 1-indexed ``i/N`` shard specification."""
+
+    if not spec:
+        return None
+    try:
+        left, right = spec.split("/", 1)
+        index = int(left)
+        total = int(right)
+    except (ValueError, AttributeError) as exc:
+        raise ValueError(f"invalid shard {spec!r}; expected i/N") from exc
+    if total <= 0 or index <= 0 or index > total:
+        raise ValueError(f"invalid shard {spec!r}; expected 1 <= i <= N")
+    return index, total
+
+
+def load_sources(path: str | os.PathLike[str] | None = None) -> dict[str, Any]:
+    source_path = Path(path) if path else DEFAULT_SOURCES
+    with source_path.open(encoding="utf-8") as handle:
+        data = json.load(handle)
+    if not isinstance(data, dict):
+        raise ValueError("sources.json must contain a JSON object")
+    return data
+
+
+def build_adapters(
+    config: dict[str, Any],
+    *,
+    sources: Sequence[str] | None = None,
+    shard: str | None = None,
+) -> list[Any]:
+    adapters: list[Any] = []
+    factories = {
+        "greenhouse": GreenhouseAdapter,
+        "lever": LeverAdapter,
+        "ashby": AshbyAdapter,
+        "smartrecruiters": SmartRecruitersAdapter,
+        "hn": HackerNewsHiringAdapter,
+        "yc": YCombinatorAdapter,
+    }
+    for adapter_name, factory in factories.items():
+        for entry in config.get(adapter_name, []) or []:
+            if isinstance(entry, str):
+                entry = {"token": entry}
+            token = entry.get("token")
+            if not token:
+                continue
+            adapters.append(factory(token, entry.get("label")))
+    for entry in config.get("feeds", []) or []:
+        if isinstance(entry, str):
+            continue
+        key = entry.get("key") or f"feed:{entry.get('kind')}"
+        adapters.append(
+            FeedAdapter(
+                key=key,
+                kind=entry.get("kind", ""),
+                url=entry.get("url", ""),
+                label=entry.get("label") or key,
+            )
+        )
+
+    if sources:
+        tokens = {token.strip().lower() for token in sources if token.strip()}
+        adapters = [adapter for adapter in adapters if _matches_source(adapter, tokens)]
+
+    shard_spec = parse_shard(shard)
+    if shard_spec:
+        index, total = shard_spec
+        adapters = adapters[index - 1 :: total]
+    return adapters
+
+
+def _matches_source(adapter: Any, tokens: set[str]) -> bool:
+    candidates = {adapter.key.lower(), adapter.adapter.lower()}
+    if ":" in adapter.key:
+        candidates.add(adapter.key.split(":", 1)[1].lower())
+    if isinstance(adapter, FeedAdapter):
+        candidates.add(adapter.kind.lower())
+    return bool(candidates & tokens)
+
+
+def _flatten_sources(values: Sequence[str] | None) -> list[str]:
+    if not values:
+        return []
+    flattened: list[str] = []
+    for value in values:
+        flattened.extend(part.strip() for part in value.split(",") if part.strip())
+    return flattened
+
+
+def collect_jobs(
+    results: Sequence[FetchResult | BaseException],
+    *,
+    limit: int = 0,
+) -> tuple[list[NormalizedJob], list[dict[str, Any]], list[str]]:
+    by_id: dict[str, NormalizedJob] = {}
+    statuses: list[dict[str, Any]] = []
+    errors: list[str] = []
+    for result in results:
+        if isinstance(result, BaseException):
+            errors.append(str(result))
+            statuses.append({"key": "unknown", "status": "error", "error": str(result)})
+            continue
+        statuses.append(
+            {
+                "key": result.key,
+                "status": result.status,
+                "count": result.count,
+                "not_modified": result.not_modified,
+                "error": result.error,
+            }
+        )
+        if result.error:
+            errors.append(f"{result.key}: {result.error}")
+        for job in result.jobs:
+            by_id.setdefault(job.id, job)
+    jobs = list(by_id.values())
+    if limit and limit > 0:
+        jobs = jobs[:limit]
+    return jobs, statuses, errors
+
+
+async def _fetch_all(
+    adapters: Sequence[Any],
+    *,
+    cache: dict[str, dict[str, Any]],
+    now: datetime,
+    concurrency: int,
+) -> list[FetchResult | BaseException]:
+    async with HttpClient(concurrency=concurrency) as client:
+        return await asyncio.gather(
+            *(adapter.fetch(client, cache=cache, now=now) for adapter in adapters),
+            return_exceptions=True,
+        )
+
+
+async def run(args: argparse.Namespace) -> RunStats:
+    now = utcnow()
+    config = load_sources(args.sources_file)
+    sources = _flatten_sources(args.source)
+    adapters = build_adapters(config, sources=sources, shard=args.shard)
+
+    cache_path = Path(args.cache_file) if args.cache_file else Path(
+        os.environ.get("JOBOT_ETAG_CACHE", str(DEFAULT_CACHE))
+    )
+    cache = load_cache_file(str(cache_path))
+    results = await _fetch_all(
+        adapters, cache=cache, now=now, concurrency=args.concurrency
+    )
+
+    jobs, statuses, errors = collect_jobs(results, limit=args.limit)
+    stats = RunStats(
+        dry_run=args.dry_run,
+        adapter_count=len(adapters),
+        fetched_count=sum(status.get("count", 0) for status in statuses),
+        unique_count=len(jobs),
+        adapters=statuses,
+        errors=errors,
+    )
+
+    base_url = os.environ.get("JOBOT_BASE_URL", DEFAULT_BASE_URL)
+    secret = os.environ.get("INGEST_SECRET", "")
+    if not args.dry_run and not secret:
+        raise RuntimeError("INGEST_SECRET is required unless --dry-run is set")
+
+    timeout = httpx.Timeout(15.0)
+    async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
+        state = IngestState()
+        if not args.dry_run:
+            state = await fetch_state(client, base_url=base_url, secret=secret)
+        source_names = sorted({job.source for job in jobs})
+        delta = compute_delta(
+            jobs,
+            state,
+            now=now,
+            expire_days=args.expire_days,
+            sources=source_names,
+        )
+        iso_now = now.replace(microsecond=0).isoformat().replace("+00:00", "Z")
+        source_stats_payload = [
+            {
+                "key": status["key"][:128],
+                "adapter": str(status["key"]).split(":", 1)[0][:64],
+                "label": status["key"][:256],
+                "enabled": True,
+                "last_run_at": iso_now,
+                "last_status": (
+                    status["status"]
+                    if status.get("status") in {"ok", "not_modified", "error", "pending"}
+                    else "ok"
+                ),
+                "last_error": (str(status["error"])[:2000] if status.get("error") else None),
+                "active_count": int(status.get("count") or 0),
+            }
+            for status in statuses
+            if status.get("key")
+        ]
+        run_summary_payload = {
+            "started_at": iso_now,
+            "finished_at": utcnow().replace(microsecond=0).isoformat().replace("+00:00", "Z"),
+            "status": "partial" if errors else "ok",
+            "fetched_count": stats.fetched_count,
+            "inserted_count": len(delta.new),
+            "updated_count": len(delta.updated),
+            "expired_count": len(delta.expired),
+            "duration_ms": 0,
+        }
+        sync = await run_sync(
+            client,
+            base_url=base_url,
+            secret=secret,
+            local_jobs=jobs,
+            state=state,
+            now=now,
+            expire_days=args.expire_days,
+            chunk_size=args.chunk_size,
+            dry_run=args.dry_run,
+            sources=source_names,
+            shard=args.shard,
+            source_stats=source_stats_payload,
+            run_summary=run_summary_payload,
+        )
+        if not args.dry_run:
+            save_cache_file(str(cache_path), cache)
+        stats.inserted = sync.inserted
+        stats.updated = sync.updated
+        stats.expired = sync.expired
+        stats.batches = sync.batches
+
+        if args.notify:
+            settings = NotifySettings.from_env()
+            selected = filter_jobs(
+                delta.new,
+                tags=_split_env(args.notify_tags, "JOBOT_NOTIFY_TAGS"),
+                roles=_split_env(args.notify_roles, "JOBOT_NOTIFY_ROLES"),
+                modes=_split_env(args.notify_modes, "JOBOT_NOTIFY_MODES"),
+            )
+            outcome = await notify(client, selected, settings, limit=args.notify_limit)
+            stats.notify = outcome.to_dict()
+    return stats
+
+
+def _split_env(values: Sequence[str] | None, env_name: str) -> list[str]:
+    raw = list(values or [])
+    if not raw:
+        raw = [os.environ.get(env_name, "")]
+    return _flatten_sources(raw)
+
+
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Jobot ATS scraper + delta sync")
+    parser.add_argument("--dry-run", action="store_true", help="Diff only; do not POST ingest")
+    parser.add_argument("--shard", help="Process only shard i/N (1-indexed), e.g. 1/4")
+    parser.add_argument(
+        "--source",
+        action="append",
+        help="Only run matching source/key (repeatable, comma-separated)",
+    )
+    parser.add_argument("--limit", type=int, default=0, help="Max jobs to keep (0 = all)")
+    parser.add_argument("--notify", action="store_true", help="Send digest for new jobs")
+    parser.add_argument("--notify-limit", type=int, default=10, help="Max jobs in digest")
+    parser.add_argument("--notify-tags", action="append", help="Filter digest by tags")
+    parser.add_argument("--notify-roles", action="append", help="Filter digest by role category")
+    parser.add_argument("--notify-modes", action="append", help="Filter digest by work mode")
+    parser.add_argument("--sources-file", help="Path to sources.json")
+    parser.add_argument("--cache-file", help="Path to ETag cache JSON")
+    parser.add_argument("--concurrency", type=int, default=8, help="Max concurrent requests")
+    parser.add_argument("--expire-days", type=int, default=DEFAULT_EXPIRE_DAYS)
+    parser.add_argument("--chunk-size", type=int, default=DEFAULT_CHUNK_SIZE)
+    return parser.parse_args(argv)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = parse_args(argv)
+    try:
+        stats = asyncio.run(run(args))
+    except (RuntimeError, ValueError, httpx.HTTPError) as exc:
+        print(json.dumps({"status": "error", "error": str(exc)}), file=sys.stderr)
+        return 1
+    print(json.dumps({"status": "ok", **stats.to_dict()}, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

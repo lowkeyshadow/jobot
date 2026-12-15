@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>We Work Remotely: Remote Programming Jobs</title>
+    <link>https://weworkremotely.com/categories/remote-programming-jobs</link>
+    <description>Remote programming jobs</description>
+    <item>
+      <title>Acme Corp: Senior Frontend Engineer</title>
+      <link>https://weworkremotely.com/remote-jobs/acme-senior-frontend-engineer</link>
+      <guid>https://weworkremotely.com/remote-jobs/acme-senior-frontend-engineer</guid>
+      <pubDate>Mon, 08 Dec 2026 10:00:00 +0000</pubDate>
+      <description><![CDATA[<p>React, TypeScript, and Tailwind. Fully remote worldwide.</p>]]></description>
+      <category>Front-End Programming</category>
+    </item>
+  </channel>
+</rss>

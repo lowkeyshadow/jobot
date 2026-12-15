@@ -1,0 +1,57 @@
+[
+  {
+    "name": "Acme Corp",
+    "slug": "acme",
+    "batch": "S25",
+    "isHiring": true,
+    "regions": ["Remote", "USA"],
+    "all_locations": ["Remote", "San Francisco, CA"],
+    "tags": ["AI", "B2B"],
+    "website": "https://acme.example",
+    "one_liner": "AI agents for customer support"
+  },
+  {
+    "name": "Globex",
+    "slug": "globex",
+    "batch": "W25",
+    "isHiring": true,
+    "regions": ["USA"],
+    "all_locations": ["San Francisco, CA"],
+    "tags": ["SaaS"],
+    "website": "https://globex.example",
+    "one_liner": "Onsite SaaS platform"
+  },
+  {
+    "name": "Stash",
+    "slug": "stash",
+    "batch": "S25",
+    "isHiring": true,
+    "regions": ["Worldwide"],
+    "all_locations": ["Remote"],
+    "tags": ["Mobile"],
+    "website": "https://stash.example",
+    "one_liner": "Remote-first mobile tooling"
+  },
+  {
+    "name": "OldCo",
+    "slug": "oldco",
+    "batch": "S23",
+    "isHiring": true,
+    "regions": ["Remote"],
+    "all_locations": ["Remote"],
+    "tags": ["API"],
+    "website": "https://oldco.example",
+    "one_liner": "Older batch API startup"
+  },
+  {
+    "name": "Not Hiring",
+    "slug": "nohiring",
+    "batch": "S26",
+    "isHiring": false,
+    "regions": ["Remote"],
+    "all_locations": ["Remote"],
+    "tags": ["AI"],
+    "website": "https://nohiring.example",
+    "one_liner": "Not hiring this cycle"
+  }
+]

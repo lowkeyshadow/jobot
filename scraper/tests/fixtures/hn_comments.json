@@ -1,0 +1,39 @@
+{
+  "hits": [
+    {
+      "objectID": "c1",
+      "story_id": "41012345",
+      "parent_id": null,
+      "author": "alice",
+      "comment_text": "<p>Acme Corp | Senior Backend Engineer | REMOTE, US | $150k-$200k | https://boards.greenhouse.io/acme/jobs/1</p>",
+      "created_at_i": 1797000100
+    },
+    {
+      "objectID": "c2",
+      "story_id": "41012345",
+      "parent_id": null,
+      "author": "bob",
+      "comment_text": "Globex | Frontend Engineer | Berlin (onsite) | \u20ac60k-\u20ac80k | https://jobs.lever.co/globex/jobs/444",
+      "created_at_i": 1797000150
+    },
+    {
+      "objectID": "c3",
+      "story_id": "41012345",
+      "parent_id": "c1",
+      "author": "reply",
+      "comment_text": "<p>Great place to work, apply now.</p>",
+      "created_at_i": 1797000200
+    },
+    {
+      "objectID": "c4",
+      "story_id": "41012345",
+      "parent_id": null,
+      "author": "carol",
+      "comment_text": "Stash | Mobile Engineer | Worldwide | https://jobs.ashbyhq.com/stash",
+      "created_at_i": 1797000250
+    }
+  ],
+  "nbHits": 4,
+  "page": 0,
+  "hitsPerPage": 250
+}

@@ -1,0 +1,21 @@
+{
+  "jobs": [
+    {
+      "id": 101,
+      "title": "Senior Backend Engineer",
+      "company_name": "Stripe",
+      "updated_at": "2026-12-10T09:30:00Z",
+      "location": { "name": "Remote - US" },
+      "absolute_url": "https://boards.greenhouse.io/stripe/jobs/101",
+      "content": "<p>Build payment APIs with Python, Postgres, and AWS.</p><script>alert('x')</script><p>Salary: $150,000 - $190,000</p>"
+    },
+    {
+      "id": 102,
+      "title": "Frontend Engineer",
+      "updated_at": "2026-12-11T12:00:00Z",
+      "location": { "name": "Berlin, Germany" },
+      "absolute_url": "https://boards.greenhouse.io/stripe/jobs/102?utm_source=feed",
+      "content": "&lt;p&gt;React and TypeScript for hybrid teams.&lt;/p&gt;"
+    }
+  ]
+}

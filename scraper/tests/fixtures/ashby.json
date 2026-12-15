@@ -1,0 +1,23 @@
+{
+  "jobs": [
+    {
+      "id": "ashby-1",
+      "title": "Machine Learning Engineer",
+      "organizationName": "OpenAI",
+      "location": "San Francisco, CA",
+      "publishedAt": "2026-12-01T08:00:00Z",
+      "jobUrl": "https://jobs.ashbyhq.com/openai/ashby-1",
+      "descriptionHtml": "<p>PyTorch, LLM fine-tuning, Python.</p>",
+      "descriptionPlain": "PyTorch, LLM fine-tuning, Python."
+    },
+    {
+      "id": "ashby-2",
+      "title": "Product Manager",
+      "location": "Remote",
+      "isRemote": true,
+      "publishedAt": "2026-12-05T08:00:00Z",
+      "jobUrl": "https://jobs.ashbyhq.com/openai/ashby-2",
+      "descriptionPlain": "Own roadmap for developer tools."
+    }
+  ]
+}

@@ -1,0 +1,60 @@
+{
+  "greenhouse": [
+    { "token": "stripe", "label": "Stripe" },
+    { "token": "figma", "label": "Figma" },
+    { "token": "datadog", "label": "Datadog" },
+    { "token": "reddit", "label": "Reddit" },
+    { "token": "gitlab", "label": "GitLab" },
+    { "token": "duolingo", "label": "Duolingo" },
+    { "token": "cloudflare", "label": "Cloudflare" }
+  ],
+  "lever": [
+    { "token": "palantir", "label": "Palantir" }
+  ],
+  "ashby": [
+    { "token": "openai", "label": "OpenAI" },
+    { "token": "linear", "label": "Linear" },
+    { "token": "ramp", "label": "Ramp" },
+    { "token": "vanta", "label": "Vanta" },
+    { "token": "posthog", "label": "PostHog" },
+    { "token": "notion", "label": "Notion" }
+  ],
+  "smartrecruiters": [
+    { "token": "visa", "label": "Visa" },
+    { "token": "mcdonalds", "label": "McDonald's" },
+    { "token": "bosch", "label": "Bosch" },
+    { "token": "square", "label": "Square" }
+  ],
+  "feeds": [
+    {
+      "key": "feed:arbeitnow",
+      "kind": "arbeitnow",
+      "label": "Arbeitnow",
+      "url": "https://www.arbeitnow.com/api/job-board-api"
+    },
+    {
+      "key": "feed:jobicy",
+      "kind": "jobicy",
+      "label": "Jobicy",
+      "url": "https://jobicy.com/api/v2/remote-jobs?count=50"
+    },
+    {
+      "key": "feed:remoteok",
+      "kind": "remoteok",
+      "label": "Remote OK",
+      "url": "https://remoteok.com/api"
+    },
+    {
+      "key": "feed:wwr",
+      "kind": "wwr",
+      "label": "We Work Remotely",
+      "url": "https://weworkremotely.com/categories/remote-programming-jobs.rss"
+    }
+  ],
+  "hn": [
+    { "token": "hn", "label": "Hacker News Who Is Hiring" }
+  ],
+  "yc": [
+    { "token": "yc", "label": "Y Combinator Hiring" }
+  ]
+}
