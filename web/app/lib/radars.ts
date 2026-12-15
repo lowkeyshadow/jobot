@@ -1,0 +1,595 @@
+import { stripControlCharacters } from "./format";
+import {
+  FRESHNESS_DAYS,
+  REGIONS,
+  ROLE_CATEGORIES,
+  WORK_MODES,
+  parseJobsQuery,
+  type FreshnessDays,
+  type Region,
+  type RoleCategory,
+  type WorkMode,
+} from "./validation";
+
+export type RadarView = "all" | "saved" | "hidden";
+export type ThemeMode = "dark" | "light";
+
+export interface RadarFilters {
+  q: string;
+  mode: WorkMode | "";
+  role: RoleCategory | "";
+  region: Region | "";
+  tags: string[];
+  days: FreshnessDays | null;
+  salaryOnly: boolean;
+}
+
+export interface Radar {
+  id: string;
+  name: string;
+  filters: RadarFilters;
+  builtin: boolean;
+  createdAt: string;
+}
+
+export interface StorageLike {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem(key: string): void;
+}
+
+export const STORAGE_KEYS = {
+  radars: "jobot.radars.v1",
+  savedIds: "jobot.saved.v1",
+  hiddenIds: "jobot.hidden.v1",
+  theme: "jobot.theme.v1",
+} as const;
+
+const MAX_TAGS = 10;
+const MAX_IDS = 2_000;
+const MAX_RADARS = 50;
+const TAG_PATTERN = /^[\p{L}\p{N}_+#.-]{1,64}$/u;
+const ID_PATTERN = /^[A-Za-z0-9:._-]{1,128}$/;
+const STARTER_CREATED_AT = "2026-01-01T00:00:00.000Z";
+
+export const STARTER_RADARS: readonly Radar[] = [
+  {
+    id: "starter-remote-ts-rust",
+    name: "Remote TS / Rust",
+    builtin: true,
+    createdAt: STARTER_CREATED_AT,
+    filters: {
+      q: "",
+      mode: "remote",
+      role: "",
+      region: "",
+      tags: ["typescript", "rust"],
+      days: 7,
+      salaryOnly: false,
+    },
+  },
+  {
+    id: "starter-india-backend",
+    name: "India Backend",
+    builtin: true,
+    createdAt: STARTER_CREATED_AT,
+    filters: {
+      q: "",
+      mode: "",
+      role: "backend",
+      region: "india",
+      tags: [],
+      days: 14,
+      salaryOnly: false,
+    },
+  },
+  {
+    id: "starter-fresh-ai-ml",
+    name: "Fresh AI / ML",
+    builtin: true,
+    createdAt: STARTER_CREATED_AT,
+    filters: {
+      q: "",
+      mode: "remote",
+      role: "ai_ml",
+      region: "",
+      tags: ["llm", "pytorch"],
+      days: 3,
+      salaryOnly: true,
+    },
+  },
+];
+
+export function emptyRadarFilters(): RadarFilters {
+  return {
+    q: "",
+    mode: "",
+    role: "",
+    region: "",
+    tags: [],
+    days: null,
+    salaryOnly: false,
+  };
+}
+
+export function cloneFilters(filters: RadarFilters): RadarFilters {
+  return {
+    q: filters.q,
+    mode: filters.mode,
+    role: filters.role,
+    region: filters.region,
+    tags: [...filters.tags],
+    days: filters.days,
+    salaryOnly: filters.salaryOnly,
+  };
+}
+
+export function cloneRadar(radar: Radar): Radar {
+  return {
+    id: radar.id,
+    name: radar.name,
+    filters: cloneFilters(radar.filters),
+    builtin: radar.builtin,
+    createdAt: radar.createdAt,
+  };
+}
+
+export function getBrowserStorage(): StorageLike | null {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) {
+      return null;
+    }
+    return window.localStorage;
+  } catch {
+    return null;
+  }
+}
+
+export function getRadars(
+  storage: StorageLike | null = getBrowserStorage(),
+): Radar[] {
+  return [
+    ...STARTER_RADARS.map(cloneRadar),
+    ...loadCustomRadars(storage).map(cloneRadar),
+  ];
+}
+
+export function loadCustomRadars(
+  storage: StorageLike | null = getBrowserStorage(),
+): Radar[] {
+  const raw = readJson<unknown>(storage, STORAGE_KEYS.radars, []);
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+
+  const seen = new Set<string>();
+  const radars: Radar[] = [];
+
+  for (const entry of raw) {
+    const radar = normalizeRadar(entry);
+    if (!radar || seen.has(radar.id)) {
+      continue;
+    }
+    seen.add(radar.id);
+    radars.push(radar);
+    if (radars.length >= MAX_RADARS) {
+      break;
+    }
+  }
+
+  return radars;
+}
+
+export function addRadar(
+  filters: RadarFilters,
+  name: string,
+  storage: StorageLike | null = getBrowserStorage(),
+): Radar {
+  const radar: Radar = {
+    id: createId(),
+    name: sanitizeName(name),
+    filters: cloneFilters(normalizeFilters(filters)),
+    builtin: false,
+    createdAt: new Date().toISOString(),
+  };
+
+  const custom = loadCustomRadars(storage);
+  custom.push(radar);
+  writeJson(storage, STORAGE_KEYS.radars, custom.slice(-MAX_RADARS));
+
+  return radar;
+}
+
+export function removeRadar(
+  id: string,
+  storage: StorageLike | null = getBrowserStorage(),
+): Radar[] {
+  const custom = loadCustomRadars(storage).filter((radar) => radar.id !== id);
+  writeJson(storage, STORAGE_KEYS.radars, custom);
+  return getRadars(storage);
+}
+
+export function loadSavedIds(
+  storage: StorageLike | null = getBrowserStorage(),
+): Set<string> {
+  return loadIdSet(STORAGE_KEYS.savedIds, storage);
+}
+
+export function loadHiddenIds(
+  storage: StorageLike | null = getBrowserStorage(),
+): Set<string> {
+  return loadIdSet(STORAGE_KEYS.hiddenIds, storage);
+}
+
+export function saveIdSet(
+  key: string,
+  ids: Iterable<string>,
+  storage: StorageLike | null = getBrowserStorage(),
+): void {
+  writeJson(storage, key, Array.from(ids).slice(0, MAX_IDS));
+}
+
+export function toggleId(ids: ReadonlySet<string>, id: string): Set<string> {
+  const next = new Set(ids);
+  if (next.has(id)) {
+    next.delete(id);
+  } else {
+    next.add(id);
+  }
+  return next;
+}
+
+export function toggleSavedId(
+  id: string,
+  storage: StorageLike | null = getBrowserStorage(),
+): Set<string> {
+  if (!ID_PATTERN.test(id)) {
+    return loadSavedIds(storage);
+  }
+  const next = toggleId(loadSavedIds(storage), id);
+  saveIdSet(STORAGE_KEYS.savedIds, next, storage);
+  return next;
+}
+
+export function toggleHiddenId(
+  id: string,
+  storage: StorageLike | null = getBrowserStorage(),
+): Set<string> {
+  if (!ID_PATTERN.test(id)) {
+    return loadHiddenIds(storage);
+  }
+  const next = toggleId(loadHiddenIds(storage), id);
+  saveIdSet(STORAGE_KEYS.hiddenIds, next, storage);
+  return next;
+}
+
+export function clearHiddenIds(
+  storage: StorageLike | null = getBrowserStorage(),
+): Set<string> {
+  const empty = new Set<string>();
+  saveIdSet(STORAGE_KEYS.hiddenIds, empty, storage);
+  return empty;
+}
+
+export function loadTheme(
+  storage: StorageLike | null = getBrowserStorage(),
+): ThemeMode | null {
+  const value = readString(storage, STORAGE_KEYS.theme);
+  return value === "light" || value === "dark" ? value : null;
+}
+
+export function saveTheme(
+  theme: ThemeMode,
+  storage: StorageLike | null = getBrowserStorage(),
+): void {
+  writeString(storage, STORAGE_KEYS.theme, theme);
+}
+
+export function resolveTheme(
+  storage: StorageLike | null = getBrowserStorage(),
+): ThemeMode {
+  return loadTheme(storage) ?? "dark";
+}
+
+export function applyThemeClass(
+  theme: ThemeMode,
+  doc: Document | null = typeof document === "undefined" ? null : document,
+): void {
+  if (!doc) {
+    return;
+  }
+  const root = doc.documentElement;
+  root.classList.toggle("light", theme === "light");
+  root.dataset.theme = theme;
+}
+
+export function radarFiltersToSearchParams(
+  filters: RadarFilters,
+): URLSearchParams {
+  const params = new URLSearchParams();
+  const normalized = normalizeFilters(filters);
+  if (normalized.q) {
+    params.set("q", normalized.q);
+  }
+  if (normalized.mode) {
+    params.set("mode", normalized.mode);
+  }
+  if (normalized.role) {
+    params.set("role", normalized.role);
+  }
+  if (normalized.region) {
+    params.set("region", normalized.region);
+  }
+  if (normalized.tags.length > 0) {
+    params.set("tags", normalized.tags.join(","));
+  }
+  if (normalized.days) {
+    params.set("days", String(normalized.days));
+  }
+  if (normalized.salaryOnly) {
+    params.set("salary", "1");
+  }
+  return params;
+}
+
+export function searchParamsToRadarFilters(
+  params: URLSearchParams,
+): RadarFilters {
+  const parsed = parseJobsQuery(params);
+  return {
+    q: parsed.q ?? "",
+    mode: parsed.mode ?? "",
+    role: parsed.role ?? "",
+    region: parsed.region ?? "",
+    tags: parsed.tags,
+    days: parsed.days ?? null,
+    salaryOnly: parsed.salaryOnly,
+  };
+}
+
+export function parseTagList(value: string | null | undefined): string[] {
+  if (!value) {
+    return [];
+  }
+  return Array.from(
+    new Set(
+      value
+        .split(",")
+        .map((tag) => tag.trim().toLowerCase())
+        .filter((tag) => TAG_PATTERN.test(tag)),
+    ),
+  ).slice(0, MAX_TAGS);
+}
+
+export function sameFilters(a: RadarFilters, b: RadarFilters): boolean {
+  const left = normalizeFilters(a);
+  const right = normalizeFilters(b);
+  return (
+    left.q === right.q &&
+    left.mode === right.mode &&
+    left.role === right.role &&
+    left.region === right.region &&
+    left.days === right.days &&
+    left.salaryOnly === right.salaryOnly &&
+    left.tags.length === right.tags.length &&
+    left.tags.every((tag, index) => tag === right.tags[index])
+  );
+}
+
+export function countActiveFilters(filters: RadarFilters): number {
+  const normalized = normalizeFilters(filters);
+  return [
+    normalized.q,
+    normalized.mode,
+    normalized.role,
+    normalized.region,
+    normalized.tags.length > 0 ? "tags" : "",
+    normalized.days ? "days" : "",
+    normalized.salaryOnly ? "salary" : "",
+  ].filter(Boolean).length;
+}
+
+export function suggestRadarName(filters: RadarFilters): string {
+  const normalized = normalizeFilters(filters);
+  const parts = [
+    normalized.q,
+    normalized.role ? titleCase(normalized.role) : "",
+    normalized.region ? titleCase(normalized.region) : "",
+    normalized.mode ? titleCase(normalized.mode) : "",
+    ...normalized.tags.slice(0, 2),
+    normalized.days ? `${normalized.days}d` : "",
+    normalized.salaryOnly ? "salary" : "",
+  ].filter(Boolean);
+
+  return sanitizeName(parts.slice(0, 4).join(" · ") || "Custom radar");
+}
+
+export function normalizeFilters(input: unknown): RadarFilters {
+  const record = isRecord(input) ? input : {};
+  return {
+    q: typeof record.q === "string" ? record.q.trim().slice(0, 200) : "",
+    mode: normalizeEnum<WorkMode>(record.mode, WORK_MODES),
+    role: normalizeEnum<RoleCategory>(record.role, ROLE_CATEGORIES),
+    region: normalizeEnum<Region>(record.region, REGIONS),
+    tags: normalizeTags(record.tags),
+    days: normalizeDays(record.days),
+    salaryOnly: record.salaryOnly === true,
+  };
+}
+
+function normalizeRadar(value: unknown): Radar | null {
+  if (!isRecord(value)) {
+    return null;
+  }
+  if (typeof value.id !== "string" || typeof value.name !== "string") {
+    return null;
+  }
+
+  const id = value.id.trim().slice(0, 64);
+  const name = sanitizeName(value.name);
+  if (!ID_PATTERN.test(id) || !name) {
+    return null;
+  }
+
+  return {
+    id,
+    name,
+    filters: normalizeFilters(value.filters),
+    builtin: false,
+    createdAt:
+      typeof value.createdAt === "string"
+        ? value.createdAt.slice(0, 32)
+        : STARTER_CREATED_AT,
+  };
+}
+
+function normalizeEnum<T extends string>(
+  value: unknown,
+  allowed: readonly T[],
+): T | "" {
+  if (typeof value !== "string") {
+    return "";
+  }
+  const normalized = value.trim().toLowerCase();
+  return (allowed as readonly string[]).includes(normalized)
+    ? (normalized as T)
+    : "";
+}
+
+function normalizeDays(value: unknown): FreshnessDays | null {
+  const parsed =
+    typeof value === "number"
+      ? value
+      : typeof value === "string"
+        ? Number.parseInt(value, 10)
+        : Number.NaN;
+  return (FRESHNESS_DAYS as readonly number[]).includes(parsed)
+    ? (parsed as FreshnessDays)
+    : null;
+}
+
+function normalizeTags(value: unknown): string[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  const tags: string[] = [];
+  for (const entry of value) {
+    if (typeof entry !== "string") {
+      continue;
+    }
+    const tag = entry.trim().toLowerCase();
+    if (TAG_PATTERN.test(tag) && !tags.includes(tag)) {
+      tags.push(tag);
+    }
+    if (tags.length >= MAX_TAGS) {
+      break;
+    }
+  }
+  return tags;
+}
+
+function normalizeIdList(value: unknown): string[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  const ids: string[] = [];
+  for (const entry of value) {
+    if (typeof entry === "string" && ID_PATTERN.test(entry)) {
+      ids.push(entry);
+    }
+    if (ids.length >= MAX_IDS) {
+      break;
+    }
+  }
+  return ids;
+}
+
+function loadIdSet(
+  key: string,
+  storage: StorageLike | null,
+): Set<string> {
+  return new Set(normalizeIdList(readJson<unknown>(storage, key, [])));
+}
+
+function sanitizeName(value: string): string {
+  return (
+    stripControlCharacters(value)
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 80) || "Custom radar"
+  );
+}
+
+function titleCase(value: string): string {
+  return value
+    .split(/[_\s-]+/)
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(" ");
+}
+
+function createId(): string {
+  const cryptoApi = globalThis.crypto;
+  if (cryptoApi && typeof cryptoApi.randomUUID === "function") {
+    return cryptoApi.randomUUID();
+  }
+  const random = Math.random().toString(36).slice(2, 12);
+  return `radar-${Date.now().toString(36)}-${random}`;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function readString(
+  storage: StorageLike | null,
+  key: string,
+): string | null {
+  if (!storage) {
+    return null;
+  }
+  try {
+    return storage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function writeString(
+  storage: StorageLike | null,
+  key: string,
+  value: string,
+): void {
+  if (!storage) {
+    return;
+  }
+  try {
+    storage.setItem(key, value);
+  } catch {
+    // Ignore quota or privacy-mode failures: radars remain session-local.
+  }
+}
+
+function readJson<T>(
+  storage: StorageLike | null,
+  key: string,
+  fallback: T,
+): T {
+  const raw = readString(storage, key);
+  if (!raw) {
+    return fallback;
+  }
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeJson(
+  storage: StorageLike | null,
+  key: string,
+  value: unknown,
+): void {
+  writeString(storage, key, JSON.stringify(value));
+}

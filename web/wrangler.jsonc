@@ -1,0 +1,31 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "jobot",
+  "main": "./workers/app.ts",
+  "compatibility_date": "2025-09-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": {
+    "directory": "./build/client",
+    "binding": "ASSETS"
+  },
+  "observability": {
+    "enabled": true
+  },
+  "triggers": {
+    "crons": ["15 20 * * *"]
+  },
+  "vars": {
+    "GITHUB_OWNER": "lowky-shadow",
+    "GITHUB_REPO": "jobot",
+    "GITHUB_WORKFLOW": "scrape.yml",
+    "GITHUB_REF": "main"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "jobot-db",
+      "database_id": "57a0d44e-6a5a-4258-a07b-ec8da8b039da",
+      "migrations_dir": "migrations"
+    }
+  ]
+}

@@ -1,0 +1,98 @@
+@import "tailwindcss" source(".");
+
+:root {
+  color-scheme: dark;
+  --bg-surface: oklch(0.16 0.014 264);
+  --bg-surface-1: oklch(0.205 0.016 264);
+  --bg-surface-2: oklch(0.25 0.018 264);
+  --bg-surface-hover: oklch(0.29 0.02 264);
+  --border-subtle: oklch(0.34 0.016 264);
+  --border-strong: oklch(0.46 0.02 264);
+  --text-heading: oklch(0.97 0.006 264);
+  --text-body: oklch(0.88 0.008 264);
+  --text-muted: oklch(0.67 0.012 264);
+  --accent: oklch(0.78 0.16 155);
+  --accent-soft: oklch(0.78 0.16 155 / 0.16);
+  --accent-fg: oklch(0.16 0.02 264);
+  --signal-fresh: oklch(0.8 0.17 150);
+  --signal-remote: oklch(0.79 0.12 230);
+  --signal-warn: oklch(0.82 0.15 85);
+  --signal-danger: oklch(0.7 0.19 25);
+}
+
+:root.light {
+  color-scheme: light;
+  --bg-surface: oklch(0.985 0.003 264);
+  --bg-surface-1: oklch(1 0 0);
+  --bg-surface-2: oklch(0.96 0.006 264);
+  --bg-surface-hover: oklch(0.93 0.01 264);
+  --border-subtle: oklch(0.89 0.008 264);
+  --border-strong: oklch(0.76 0.014 264);
+  --text-heading: oklch(0.21 0.016 264);
+  --text-body: oklch(0.32 0.014 264);
+  --text-muted: oklch(0.52 0.014 264);
+  --accent: oklch(0.56 0.15 155);
+  --accent-soft: oklch(0.56 0.15 155 / 0.14);
+  --accent-fg: oklch(0.99 0.004 264);
+  --signal-fresh: oklch(0.56 0.15 150);
+  --signal-remote: oklch(0.55 0.13 230);
+  --signal-warn: oklch(0.62 0.14 85);
+  --signal-danger: oklch(0.59 0.19 25);
+}
+
+@theme inline {
+  --color-surface: var(--bg-surface);
+  --color-surface-1: var(--bg-surface-1);
+  --color-surface-2: var(--bg-surface-2);
+  --color-surface-hover: var(--bg-surface-hover);
+  --color-hairline: var(--border-subtle);
+  --color-hairline-strong: var(--border-strong);
+  --color-heading: var(--text-heading);
+  --color-body: var(--text-body);
+  --color-muted: var(--text-muted);
+  --color-accent: var(--accent);
+  --color-accent-soft: var(--accent-soft);
+  --color-accent-fg: var(--accent-fg);
+  --color-fresh: var(--signal-fresh);
+  --color-remote: var(--signal-remote);
+  --color-warn: var(--signal-warn);
+  --color-danger: var(--signal-danger);
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, "SFMono-Regular", "JetBrains Mono", Menlo, monospace;
+}
+
+@layer base {
+  * {
+    border-color: var(--border-subtle);
+  }
+
+  html {
+    background-color: var(--bg-surface);
+  }
+
+  body {
+    min-height: 100vh;
+    margin: 0;
+    background-color: var(--bg-surface);
+    color: var(--text-body);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  ::selection {
+    background-color: var(--accent-soft);
+    color: var(--text-heading);
+  }
+
+  input,
+  select,
+  button {
+    font: inherit;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+}

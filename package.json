@@ -1,0 +1,25 @@
+{
+  "name": "jobot",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.14.0",
+  "engines": {
+    "node": ">=20"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild",
+      "workerd"
+    ]
+  },
+  "scripts": {
+    "dev": "pnpm --filter @jobot/web dev",
+    "build": "pnpm --filter @jobot/web build",
+    "typecheck": "pnpm --filter @jobot/web typecheck",
+    "lint": "pnpm --filter @jobot/web lint",
+    "validate:migrations": "node scripts/validate-d1-migrations.mjs",
+    "test": "node scripts/run-tests.mjs",
+    "scrape:dry": "uv run --project scraper jobot-scraper --dry-run"
+  }
+}
