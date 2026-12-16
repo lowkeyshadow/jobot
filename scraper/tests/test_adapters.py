@@ -20,11 +20,13 @@ from jobot_scraper.adapters.feeds import (
     parse_workingnomads,
 )
 from jobot_scraper.adapters.greenhouse import GreenhouseAdapter, parse_greenhouse
+from jobot_scraper.adapters.hn import HackerNewsHiringAdapter
 from jobot_scraper.adapters.lever import parse_lever
 from jobot_scraper.adapters.recruitee import parse_recruitee
 from jobot_scraper.adapters.rippling import parse_rippling
 from jobot_scraper.adapters.smartrecruiters import parse_smartrecruiters
 from jobot_scraper.adapters.workable import parse_workable
+from jobot_scraper.adapters.yc import YCombinatorAdapter
 from jobot_scraper.http import DEFAULT_USER_AGENT, HttpClient
 
 NOW = datetime(2026, 12, 15, 20, 15, 0, tzinfo=UTC)
@@ -559,4 +561,60 @@ def test_parse_rss_wwr_stays_remote_despite_description_noise() -> None:
 def test_greenhouse_url_requests_content() -> None:
     adapter = GreenhouseAdapter("stripe", "Stripe")
     assert "?content=true" in adapter.url
+
+
+async def test_yc_skips_companies_in_known_tokens() -> None:
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json={})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as raw:
+        probe = HttpClient(client=raw)
+        adapter = YCombinatorAdapter(known_tokens={"greenhouse": {"acme"}})
+        jobs = await adapter._probe_companies(
+            probe,
+            [{"slug": "Acme", "name": "Acme", "batch": "W25", "isHiring": True}],
+            now=NOW,
+        )
+
+    assert jobs == []
+    assert requests == []
+
+
+async def test_hn_skips_discovered_boards_in_known_tokens() -> None:
+    story = {"hits": [{"objectID": 12345}]}
+    comments = {
+        "hits": [
+            {
+                "objectID": 999,
+                "parent_id": 12345,
+                "created_at_i": 1765836000,
+                "comment_text": (
+                    "Acme | Backend Engineer | Remote | https://boards.greenhouse.io/acme"
+                ),
+            }
+        ]
+    }
+    requested: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requested.append(str(request.url))
+        if request.url.host == "hn.algolia.com" and request.url.path.endswith(
+            "/search_by_date"
+        ):
+            return httpx.Response(200, json=story)
+        if request.url.host == "hn.algolia.com":
+            return httpx.Response(200, json=comments)
+        raise AssertionError(f"unexpected request {request.url}")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as raw:
+        client = HttpClient(client=raw)
+        adapter = HackerNewsHiringAdapter(known_tokens={"greenhouse": {"acme"}})
+        result = await adapter.fetch(client, cache={}, now=NOW)
+
+    assert result.status == "ok"
+    assert result.count == 1
+    assert all("boards-api.greenhouse.io" not in url for url in requested)
 

@@ -312,9 +312,16 @@ class NormalizedJob(BaseModel):
         """Construct a normalized job with sanitization, taxonomy, and hashing."""
 
         timestamp = now or utcnow()
-        cleaned_html = sanitize.sanitize_html(description_html)[:19_500]
-        plain = description_plain if description_plain is not None else cleaned_html
-        snippet = sanitize.plain_snippet(plain, 360)
+        if description_plain is not None:
+            cleaned_html = sanitize.sanitize_html(description_html)[:19_500]
+            plain = description_plain
+            snippet = sanitize.plain_snippet(plain, 360)
+        else:
+            cleaned_html, snippet = sanitize.sanitize_html_and_snippet(
+                description_html, max_chars=360
+            )
+            cleaned_html = cleaned_html[:19_500]
+            plain = cleaned_html
         text = " ".join(part for part in (title, plain, source) if part)
 
         analysis = taxonomy.analyze(

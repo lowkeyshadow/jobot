@@ -7,6 +7,7 @@ import asyncio
 import json
 import os
 import sys
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -171,6 +172,21 @@ def build_adapters(
     shard: str | None = None,
 ) -> list[Any]:
     adapters: list[Any] = []
+    known_tokens: dict[str, set[str]] = {}
+    for adapter_name in (
+        "greenhouse",
+        "lever",
+        "ashby",
+        "workable",
+        "rippling",
+        "recruitee",
+    ):
+        tokens = known_tokens.setdefault(adapter_name, set())
+        for entry in config.get(adapter_name, []) or []:
+            token = _entry_token(entry)
+            if token:
+                tokens.add(token.lower())
+
     factories = {
         "greenhouse": GreenhouseAdapter,
         "lever": LeverAdapter,
@@ -189,7 +205,12 @@ def build_adapters(
             token = entry.get("token")
             if not token:
                 continue
-            adapters.append(factory(token, entry.get("label")))
+            if adapter_name in {"hn", "yc"}:
+                adapters.append(
+                    factory(token, entry.get("label"), known_tokens=known_tokens)
+                )
+            else:
+                adapters.append(factory(token, entry.get("label")))
     for entry in config.get("feeds", []) or []:
         if isinstance(entry, str):
             continue
@@ -279,6 +300,7 @@ async def _fetch_all(
 
 
 async def run(args: argparse.Namespace) -> RunStats:
+    start_time = time.monotonic()
     now = utcnow()
     config = load_sources(args.sources_file)
     sources = _flatten_sources(args.source)
@@ -307,7 +329,7 @@ async def run(args: argparse.Namespace) -> RunStats:
     if not args.dry_run and not secret:
         raise RuntimeError("INGEST_SECRET is required unless --dry-run is set")
 
-    timeout = httpx.Timeout(15.0)
+    timeout = httpx.Timeout(30.0)
     async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
         state = IngestState()
         if not args.dry_run:
@@ -347,7 +369,7 @@ async def run(args: argparse.Namespace) -> RunStats:
             "inserted_count": len(delta.new),
             "updated_count": len(delta.updated),
             "expired_count": len(delta.expired),
-            "duration_ms": 0,
+            "duration_ms": int((time.monotonic() - start_time) * 1000),
         }
         sync = await run_sync(
             client,

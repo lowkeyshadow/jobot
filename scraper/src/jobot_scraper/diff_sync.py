@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -14,7 +15,11 @@ from .models import NormalizedJob, parse_timestamp, utcnow
 STATE_PATH = "/api/ingest/state"
 INGEST_PATH = "/api/ingest"
 DEFAULT_EXPIRE_DAYS = 14
-DEFAULT_CHUNK_SIZE = 50
+DEFAULT_CHUNK_SIZE = 100
+SOURCE_STATS_CHUNK = 200
+RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
+MAX_ATTEMPTS = 3
+BISECT_MIN_JOBS = 10
 
 
 @dataclass
@@ -166,7 +171,20 @@ def compute_delta(
         if last_seen < cutoff:
             delta.expired.append(job_id)
     delta.expired.sort()
+    delta.new.sort(key=_sync_order)
+    delta.updated.sort(key=_sync_order)
     return delta
+
+
+def _sync_order(job: NormalizedJob) -> tuple[int, float]:
+    if job.work_mode == "remote":
+        mode_rank = 0
+    elif job.work_mode == "hybrid":
+        mode_rank = 1
+    else:
+        mode_rank = 2
+    posted = parse_timestamp(job.posted_at).timestamp()
+    return (mode_rank, -posted)
 
 
 def chunked(items: Sequence[NormalizedJob], size: int = DEFAULT_CHUNK_SIZE) -> Iterator[list[NormalizedJob]]:
@@ -222,15 +240,32 @@ async def post_ingest(
     payload: dict[str, Any],
 ) -> dict[str, Any]:
     url = f"{base_url.rstrip('/')}{INGEST_PATH}"
-    response = await client.post(url, json=payload, headers=_auth_headers(secret))
-    response.raise_for_status()
-    if not response.content:
-        return {}
-    try:
-        data = response.json()
-    except ValueError:
-        return {}
-    return data if isinstance(data, dict) else {}
+    for attempt in range(MAX_ATTEMPTS):
+        try:
+            response = await client.post(url, json=payload, headers=_auth_headers(secret))
+        except httpx.TransportError:
+            if attempt >= MAX_ATTEMPTS - 1:
+                raise
+            await asyncio.sleep(0.5 * (2**attempt))
+            continue
+        if response.status_code in RETRY_STATUSES and attempt < MAX_ATTEMPTS - 1:
+            await asyncio.sleep(0.5 * (2**attempt))
+            continue
+        if response.status_code >= 400:
+            body = response.text[:400]
+            raise httpx.HTTPStatusError(
+                f"ingest failed with {response.status_code}: {body}",
+                request=response.request,
+                response=response,
+            )
+        if not response.content:
+            return {}
+        try:
+            data = response.json()
+        except ValueError:
+            return {}
+        return data if isinstance(data, dict) else {}
+    raise RuntimeError("post_ingest exhausted attempts without a response")  # pragma: no cover
 
 
 async def run_sync(
@@ -265,17 +300,56 @@ async def run_sync(
         dry_run=dry_run,
     )
 
-    if not delta.changed and not delta.expired:
-        if not dry_run and (source_stats or run_summary is not None):
-            payload = build_payload(
-                [],
-                [],
-                source_stats=source_stats[:200],
-                run=run_summary,
-            )
-            await post_ingest(client, base_url=base_url, secret=secret, payload=payload)
+    source_arg = source_list[0] if source_list and len(source_list) == 1 else None
+
+    async def deliver(
+        jobs: Sequence[NormalizedJob],
+        expired_ids: Sequence[str],
+        stats_chunk: Sequence[dict[str, Any]],
+        run: dict[str, Any] | None,
+    ) -> None:
+        payload = build_payload(
+            jobs,
+            expired_ids,
+            source=source_arg,
+            shard=shard,
+            source_stats=stats_chunk,
+            run=run,
+        )
+        if dry_run:
             result.payloads.append(payload)
-            result.batches += 1
+            return
+        try:
+            await post_ingest(client, base_url=base_url, secret=secret, payload=payload)
+        except httpx.HTTPStatusError as exc:
+            status = exc.response.status_code if exc.response is not None else 0
+            if (status == 413 or status >= 500) and len(jobs) > BISECT_MIN_JOBS:
+                middle = len(jobs) // 2
+                await deliver(jobs[:middle], expired_ids, [], None)
+                await deliver(jobs[middle:], [], stats_chunk, run)
+                return
+            raise
+        result.payloads.append(payload)
+        result.batches += 1
+
+    stats_chunks = [
+        list(source_stats[start : start + SOURCE_STATS_CHUNK])
+        for start in range(0, len(source_stats), SOURCE_STATS_CHUNK)
+    ]
+
+    if not delta.changed and not delta.expired:
+        if dry_run or (not source_stats and run_summary is None):
+            return result
+        if not stats_chunks:
+            stats_chunks = [[]]
+        last_stats = len(stats_chunks) - 1
+        for index, chunk in enumerate(stats_chunks):
+            await deliver(
+                [],
+                [],
+                chunk,
+                run_summary if index == last_stats else None,
+            )
         return result
 
     batches = list(chunked(delta.changed, chunk_size)) or [[]]
@@ -283,20 +357,17 @@ async def run_sync(
     for index, batch in enumerate(batches):
         expired_for_batch = list(delta.expired) if index == 0 else []
         is_last = index == last_index
-        if not batch and not expired_for_batch and not is_last:
-            continue
-        payload = build_payload(
-            batch,
-            expired_for_batch,
-            source=source_list[0] if source_list and len(source_list) == 1 else None,
-            shard=shard,
-            source_stats=source_stats[:200] if is_last else (),
-            run=run_summary if is_last else None,
+        batch_stats = stats_chunks[0] if is_last and stats_chunks else []
+        run = run_summary if is_last and len(stats_chunks) <= 1 else None
+        await deliver(batch, expired_for_batch, batch_stats, run)
+
+    followups = stats_chunks[1:]
+    last_followup = len(followups) - 1
+    for index, chunk in enumerate(followups):
+        await deliver(
+            [],
+            [],
+            chunk,
+            run_summary if index == last_followup else None,
         )
-        if dry_run:
-            result.payloads.append(payload)
-            continue
-        await post_ingest(client, base_url=base_url, secret=secret, payload=payload)
-        result.payloads.append(payload)
-        result.batches += 1
     return result

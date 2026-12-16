@@ -6,13 +6,16 @@ import json
 from datetime import UTC, datetime
 
 import httpx
+import pytest
 
+from jobot_scraper import diff_sync
 from jobot_scraper.diff_sync import (
     IngestState,
     RemoteJobState,
     chunked,
     compute_delta,
     parse_state,
+    post_ingest,
     run_sync,
 )
 from jobot_scraper.models import NormalizedJob
@@ -20,7 +23,14 @@ from jobot_scraper.models import NormalizedJob
 NOW = datetime(2026, 12, 15, 20, 15, 0, tzinfo=UTC)
 
 
-def _job(slug: str, *, title: str = "Backend Engineer", token: str = "acme") -> NormalizedJob:
+def _job(
+    slug: str,
+    *,
+    title: str = "Backend Engineer",
+    token: str = "acme",
+    work_mode: str | None = None,
+    posted_at: str = "2026-12-01T00:00:00Z",
+) -> NormalizedJob:
     return NormalizedJob.build(
         source="greenhouse",
         title=title,
@@ -30,7 +40,8 @@ def _job(slug: str, *, title: str = "Backend Engineer", token: str = "acme") -> 
         source_url=f"https://boards.greenhouse.io/{token}/jobs/{slug}",
         location="Remote",
         description_html="<p>Python and AWS.</p>",
-        posted_at="2026-12-01T00:00:00Z",
+        posted_at=posted_at,
+        work_mode=work_mode,
         now=NOW,
     )
 
@@ -199,3 +210,159 @@ async def test_run_sync_dry_run_makes_no_requests() -> None:
     assert result.batches == 0
     assert result.inserted == 2
     assert len(result.payloads) == 1
+
+
+def test_compute_delta_orders_remote_and_newest_first() -> None:
+    onsite_old = _job("onsite-old", work_mode="onsite", posted_at="2026-12-01T00:00:00Z")
+    remote_old = _job("remote-old", work_mode="remote", posted_at="2026-12-01T00:00:00Z")
+    remote_new = _job("remote-new", work_mode="remote", posted_at="2026-12-10T00:00:00Z")
+    hybrid_mid = _job("hybrid-mid", work_mode="hybrid", posted_at="2026-12-05T00:00:00Z")
+    delta = compute_delta(
+        [onsite_old, remote_old, remote_new, hybrid_mid], IngestState(), now=NOW
+    )
+    assert [job.id for job in delta.new] == [
+        remote_new.id,
+        remote_old.id,
+        hybrid_mid.id,
+        onsite_old.id,
+    ]
+
+
+async def test_post_ingest_retries_transient_then_succeeds(monkeypatch) -> None:
+    sleeps: list[float] = []
+
+    async def fake_sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    monkeypatch.setattr(diff_sync.asyncio, "sleep", fake_sleep)
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        if len(calls) < 3:
+            return httpx.Response(503, text="busy")
+        return httpx.Response(200, json={"ok": True})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        result = await post_ingest(
+            client, base_url="https://jobot.example", secret="s", payload={"jobs": []}
+        )
+
+    assert result == {"ok": True}
+    assert len(calls) == 3
+    assert sleeps == [0.5, 1.0]
+
+
+async def test_post_ingest_final_error_includes_status_and_truncated_body(monkeypatch) -> None:
+    async def fake_sleep(delay: float) -> None:
+        return None
+
+    monkeypatch.setattr(diff_sync.asyncio, "sleep", fake_sleep)
+    body = "D1_ERROR: constraint failed " + ("x" * 500)
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(500, text=body)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(httpx.HTTPStatusError) as exc_info:
+            await post_ingest(
+                client, base_url="https://jobot.example", secret="s", payload={"jobs": []}
+            )
+
+    message = str(exc_info.value)
+    assert len(calls) == 3
+    assert "500" in message
+    assert body[:400] in message
+    assert body[:401] not in message
+
+
+async def test_run_sync_bisects_large_batch_on_5xx(monkeypatch) -> None:
+    async def fake_sleep(delay: float) -> None:
+        return None
+
+    monkeypatch.setattr(diff_sync.asyncio, "sleep", fake_sleep)
+    jobs = [_job(str(index)) for index in range(20)]
+    payload_sizes: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        size = len(payload["jobs"])
+        payload_sizes.append(size)
+        if size > 10:
+            return httpx.Response(500, text="too big")
+        return httpx.Response(200, json={"ok": True})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        result = await run_sync(
+            client,
+            base_url="https://jobot.example",
+            secret="s3cret",
+            local_jobs=jobs,
+            state=IngestState(),
+            now=NOW,
+            chunk_size=50,
+        )
+
+    assert result.inserted == 20
+    assert payload_sizes[:3] == [20, 20, 20]
+    assert payload_sizes[3:] == [10, 10]
+    assert result.batches == 2
+
+
+async def test_run_sync_chunks_source_stats_over_200() -> None:
+    stats = [{"key": f"src-{index}"} for index in range(250)]
+    payloads: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payloads.append(json.loads(request.content))
+        return httpx.Response(200, json={"ok": True})
+
+    run_summary = {"duration_ms": 1}
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        result = await run_sync(
+            client,
+            base_url="https://jobot.example",
+            secret="s3cret",
+            local_jobs=[],
+            state=IngestState(),
+            now=NOW,
+            source_stats=stats,
+            run_summary=run_summary,
+        )
+
+    assert [len(payload["source_stats"]) for payload in payloads] == [200, 50]
+    assert payloads[0].get("run") is None
+    assert payloads[1]["run"] == run_summary
+    assert result.batches == 2
+
+
+async def test_run_sync_posts_remaining_source_stats_as_followups() -> None:
+    stats = [{"key": f"src-{index}"} for index in range(250)]
+    payloads: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payloads.append(json.loads(request.content))
+        return httpx.Response(200, json={"ok": True})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        result = await run_sync(
+            client,
+            base_url="https://jobot.example",
+            secret="s3cret",
+            local_jobs=[_job("1")],
+            state=IngestState(),
+            now=NOW,
+            source_stats=stats,
+            run_summary={"duration_ms": 2},
+        )
+
+    assert len(payloads) == 2
+    assert len(payloads[0]["jobs"]) == 1
+    assert len(payloads[0]["source_stats"]) == 200
+    assert payloads[0].get("run") is None
+    assert payloads[1]["jobs"] == []
+    assert len(payloads[1]["source_stats"]) == 50
+    assert payloads[1]["run"] == {"duration_ms": 2}
+    assert result.batches == 2

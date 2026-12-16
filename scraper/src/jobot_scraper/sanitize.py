@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import html
 import re
+import warnings
 
-from bs4 import BeautifulSoup, Comment
+from bs4 import BeautifulSoup, Comment, MarkupResemblesLocatorWarning
 
 BLOCKED_TAGS = (
     "script",
@@ -52,13 +53,21 @@ def _clean_attributes(tag) -> None:
         tag.attrs["rel"] = "noopener noreferrer"
 
 
+def _parse_html(text: str) -> BeautifulSoup:
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", MarkupResemblesLocatorWarning)
+        return BeautifulSoup(text, "html.parser")
+
+
 def sanitize_html(raw: str | None) -> str:
     """Strip scripts, styles, iframes, event handlers, and unsafe URLs."""
 
     if not raw:
         return ""
     text = html.unescape(raw) if _looks_escaped(raw) else raw
-    soup = BeautifulSoup(text, "html.parser")
+    if "<" not in text:
+        return text.strip()
+    soup = _parse_html(text)
     for tag in soup.find_all(BLOCKED_TAGS):
         tag.decompose()
     for comment in soup.find_all(string=lambda node: isinstance(node, Comment)):
@@ -74,12 +83,37 @@ def strip_to_text(raw: str | None) -> str:
     if not raw:
         return ""
     text = html.unescape(raw) if _looks_escaped(raw) else raw
-    soup = BeautifulSoup(text, "html.parser")
+    if "<" not in text:
+        return _WHITESPACE_RE.sub(" ", text).strip()
+    soup = _parse_html(text)
     for tag in soup.find_all(BLOCKED_TAGS):
         tag.decompose()
     for comment in soup.find_all(string=lambda node: isinstance(node, Comment)):
         comment.extract()
     return _WHITESPACE_RE.sub(" ", soup.get_text(separator=" ")).strip()
+
+
+def sanitize_html_and_snippet(
+    raw: str | None, *, max_chars: int = 360
+) -> tuple[str, str]:
+    """Parse once to return both sanitized HTML and a plain-text snippet."""
+
+    if not raw:
+        return "", ""
+    text = html.unescape(raw) if _looks_escaped(raw) else raw
+    if "<" not in text:
+        cleaned = text.strip()
+        return cleaned, truncate_text(cleaned, max_chars)
+    soup = _parse_html(text)
+    for tag in soup.find_all(BLOCKED_TAGS):
+        tag.decompose()
+    for comment in soup.find_all(string=lambda node: isinstance(node, Comment)):
+        comment.extract()
+    for tag in soup.find_all(True):
+        _clean_attributes(tag)
+    cleaned = str(soup).strip()
+    plain = _WHITESPACE_RE.sub(" ", soup.get_text(separator=" ")).strip()
+    return cleaned, truncate_text(plain, max_chars)
 
 
 def truncate_text(text: str, max_chars: int = 360) -> str:

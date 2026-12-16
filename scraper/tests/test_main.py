@@ -132,3 +132,25 @@ def test_build_adapters_registers_new_ats() -> None:
         "rippling:rippling",
         "recruitee:personio",
     ]
+
+
+def test_build_adapters_passes_known_tokens_to_yc_and_hn() -> None:
+    config = {
+        "greenhouse": [{"token": "Acme", "label": "Acme"}],
+        "lever": [{"token": "leverco"}],
+        "workable": [{"token": "workco"}],
+        "rippling": [{"token": "rippleco"}],
+        "recruitee": [{"token": "recruitco"}],
+        "ashby": [{"token": "ashbyco"}],
+        "yc": [{"token": "yc"}],
+        "hn": [{"token": "hn"}],
+    }
+    adapters = {adapter.key: adapter for adapter in build_adapters(config)}
+    for key in ("yc", "hn"):
+        known = adapters[key].known_tokens
+        assert known["greenhouse"] == {"acme"}
+        assert known["lever"] == {"leverco"}
+        assert known["workable"] == {"workco"}
+        assert known["rippling"] == {"rippleco"}
+        assert known["recruitee"] == {"recruitco"}
+        assert known["ashby"] == {"ashbyco"}

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 from datetime import datetime
 from typing import Any
@@ -214,9 +215,11 @@ class HackerNewsHiringAdapter(Adapter):
         key: str = "hn",
         label: str | None = None,
         max_discovered_boards: int = 25,
+        known_tokens: dict[str, set[str]] | None = None,
     ) -> None:
         super().__init__(key=key or "hn", label=label or "Hacker News Who Is Hiring")
         self.max_discovered_boards = max_discovered_boards
+        self.known_tokens = known_tokens or {}
 
     async def fetch(
         self,
@@ -258,12 +261,23 @@ class HackerNewsHiringAdapter(Adapter):
         if comments is None:
             return meta
         jobs, discovered = parse_hn_comments(comments, story_id=story_id, now=now)
-        for source, token in discovered[: self.max_discovered_boards]:
-            try:
-                adapter = _board_adapter(source, token, label=f"{source}:{token}")
-                sub_result = await adapter.fetch(client, cache=cache, now=now)
-                jobs.extend(sub_result.jobs)
-            except Exception:  # noqa: BLE001 - discovery is best effort
+        candidates = [
+            (source, token)
+            for source, token in discovered
+            if token.lower() not in self.known_tokens.get(source, set())
+        ][: self.max_discovered_boards]
+
+        async def fetch_board(source: str, token: str) -> FetchResult:
+            adapter = _board_adapter(source, token, label=f"{source}:{token}")
+            return await adapter.fetch(client, cache=cache, now=now)
+
+        results = await asyncio.gather(
+            *(fetch_board(source, token) for source, token in candidates),
+            return_exceptions=True,
+        )
+        for sub_result in results:
+            if isinstance(sub_result, BaseException):
                 continue
+            jobs.extend(sub_result.jobs)
         meta.jobs = jobs
         return meta

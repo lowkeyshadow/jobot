@@ -46,10 +46,24 @@ export async function action({ request, context }: Route.ActionArgs) {
     );
   }
 
-  const result = await applyIngestBatch(getDb(env.DB), parsed.data);
+  try {
+    const result = await applyIngestBatch(getDb(env.DB), parsed.data);
 
-  return Response.json(
-    { ok: true, ...result },
-    { headers: NO_STORE },
-  );
+    return Response.json(
+      { ok: true, ...result },
+      { headers: NO_STORE },
+    );
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.error("ingest_failed", {
+      message,
+      jobs: parsed.data.jobs.length,
+      expireIds: parsed.data.expire_ids.length,
+      sourceStats: parsed.data.source_stats.length,
+    });
+    return Response.json(
+      { error: "ingest_failed", message: message.slice(0, 500) },
+      { status: 500, headers: NO_STORE },
+    );
+  }
 }

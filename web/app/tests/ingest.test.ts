@@ -1,9 +1,13 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { applyIngestBatch, getDb, queryJobs } from "../db/queries";
 import {
   EXPERIENCE_LEVELS,
   ingestPayloadSchema,
   parseJobsQuery,
+  type IngestPayload,
 } from "../lib/validation";
+import { action as ingestAction } from "../routes/api.ingest";
+import { createD1Mock, type D1Mock } from "./d1Mock";
 
 const validJob = {
   id: "abc123def456",
@@ -185,5 +189,363 @@ describe("ingestPayloadSchema", () => {
     if (!result.success) return;
     expect(result.data.run?.status).toBe("ok");
     expect(result.data.source_stats[0]?.enabled).toBe(true);
+  });
+});
+
+function buildIngestPayload(input: Record<string, unknown>): IngestPayload {
+  return ingestPayloadSchema.parse(input);
+}
+
+function makeIngestContext(db: D1Database, secret = "test-ingest-secret") {
+  return {
+    cloudflare: {
+      env: {
+        DB: db,
+        INGEST_SECRET: secret,
+      } as unknown as Env,
+      ctx: {
+        waitUntil: () => {},
+        passThroughOnException: () => {},
+      },
+    },
+  };
+}
+
+function makeActionArgs(request: Request, db: D1Database, secret?: string): any {
+  return {
+    request,
+    params: {},
+    context: makeIngestContext(db, secret),
+  };
+}
+
+describe("applyIngestBatch", () => {
+  let mock: D1Mock | null = null;
+
+  afterEach(() => {
+    mock?.close();
+    mock = null;
+  });
+
+  it("inserts jobs into jobs and jobs_fts so FTS MATCH queries find them", async () => {
+    mock = createD1Mock();
+    const db = getDb(mock.d1);
+
+    const payload = buildIngestPayload({
+      jobs: [
+        {
+          ...validJob,
+          id: "job-fts-1",
+          title: "Distributed Systems Engineer",
+          company: "Nebula Labs",
+          tags: ["Rust", "Postgres"],
+          location: "Remote - US",
+          description_snippet: "Build fault-tolerant storage engines.",
+        },
+      ],
+    });
+
+    const result = await applyIngestBatch(db, payload);
+    expect(result.jobs_upserted).toBe(1);
+    expect(result.jobs_expired).toBe(0);
+
+    const storedRows = mock.raw
+      .prepare("SELECT id, title, company, tags_text, is_active FROM jobs WHERE id = ?")
+      .all("job-fts-1") as Array<Record<string, unknown>>;
+    expect(storedRows).toEqual([
+      {
+        id: "job-fts-1",
+        title: "Distributed Systems Engineer",
+        company: "Nebula Labs",
+        tags_text: "rust postgres",
+        is_active: 1,
+      },
+    ]);
+
+    const ftsByTitle = mock.raw
+      .prepare(
+        "SELECT j.id FROM jobs j JOIN jobs_fts f ON f.rowid = j.rowid WHERE jobs_fts MATCH ?",
+      )
+      .all("Distributed") as Array<{ id: string }>;
+    expect(ftsByTitle).toEqual([{ id: "job-fts-1" }]);
+
+    const ftsByTag = mock.raw
+      .prepare(
+        "SELECT j.id FROM jobs j JOIN jobs_fts f ON f.rowid = j.rowid WHERE jobs_fts MATCH ?",
+      )
+      .all("rust") as Array<{ id: string }>;
+    expect(ftsByTag).toEqual([{ id: "job-fts-1" }]);
+
+    const page = await queryJobs(db, parseJobsQuery(new URLSearchParams("q=Nebula")));
+    expect(page.total).toBe(1);
+    expect(page.jobs[0]?.id).toBe("job-fts-1");
+  });
+
+  it("treats re-ingesting with unchanged content_hash while active as a no-op", async () => {
+    mock = createD1Mock();
+    const db = getDb(mock.d1);
+
+    await applyIngestBatch(
+      db,
+      buildIngestPayload({
+        jobs: [
+          {
+            ...validJob,
+            id: "job-noop-1",
+            content_hash: "hash-unchanged",
+            last_seen_at: "2026-12-02T00:00:00.000Z",
+          },
+        ],
+      }),
+    );
+
+    await applyIngestBatch(
+      db,
+      buildIngestPayload({
+        jobs: [
+          {
+            ...validJob,
+            id: "job-noop-1",
+            content_hash: "hash-unchanged",
+            last_seen_at: "2026-12-10T12:34:56.000Z",
+          },
+        ],
+      }),
+    );
+
+    const row = mock.raw
+      .prepare("SELECT content_hash, last_seen_at, is_active FROM jobs WHERE id = ?")
+      .get("job-noop-1") as Record<string, unknown>;
+    expect(row).toEqual({
+      content_hash: "hash-unchanged",
+      last_seen_at: "2026-12-02T00:00:00.000Z",
+      is_active: 1,
+    });
+
+    const ftsMatches = mock.raw
+      .prepare(
+        "SELECT j.id FROM jobs j JOIN jobs_fts f ON f.rowid = j.rowid WHERE jobs_fts MATCH ?",
+      )
+      .all("Backend") as Array<{ id: string }>;
+    expect(ftsMatches).toEqual([{ id: "job-noop-1" }]);
+  });
+
+  it("updates jobs and jobs_fts when re-ingesting with a changed content_hash", async () => {
+    mock = createD1Mock();
+    const db = getDb(mock.d1);
+
+    await applyIngestBatch(
+      db,
+      buildIngestPayload({
+        jobs: [
+          {
+            ...validJob,
+            id: "job-update-1",
+            content_hash: "hash-v1",
+            title: "Backend Engineer",
+            tags: ["golang"],
+            description_snippet: "Maintain legacy billing workers.",
+            last_seen_at: "2026-12-02T00:00:00.000Z",
+          },
+        ],
+      }),
+    );
+
+    await applyIngestBatch(
+      db,
+      buildIngestPayload({
+        jobs: [
+          {
+            ...validJob,
+            id: "job-update-1",
+            content_hash: "hash-v2",
+            title: "Staff Platform Architect",
+            tags: ["elixir"],
+            description_snippet: "Design multi-region inference pipelines.",
+            last_seen_at: "2026-12-08T00:00:00.000Z",
+          },
+        ],
+      }),
+    );
+
+    const row = mock.raw
+      .prepare(
+        "SELECT content_hash, title, tags_text, last_seen_at FROM jobs WHERE id = ?",
+      )
+      .get("job-update-1") as Record<string, unknown>;
+    expect(row).toEqual({
+      content_hash: "hash-v2",
+      title: "Staff Platform Architect",
+      tags_text: "elixir",
+      last_seen_at: "2026-12-08T00:00:00.000Z",
+    });
+
+    const ftsNew = mock.raw
+      .prepare(
+        "SELECT j.id FROM jobs j JOIN jobs_fts f ON f.rowid = j.rowid WHERE jobs_fts MATCH ?",
+      )
+      .all("elixir") as Array<{ id: string }>;
+    expect(ftsNew).toEqual([{ id: "job-update-1" }]);
+
+    const ftsOld = mock.raw
+      .prepare(
+        "SELECT j.id FROM jobs j JOIN jobs_fts f ON f.rowid = j.rowid WHERE jobs_fts MATCH ?",
+      )
+      .all("golang") as Array<{ id: string }>;
+    expect(ftsOld).toEqual([]);
+  });
+
+  it("expires jobs via expire_ids setting is_active = 0 without breaking jobs_fts", async () => {
+    mock = createD1Mock();
+    const db = getDb(mock.d1);
+
+    await applyIngestBatch(
+      db,
+      buildIngestPayload({
+        jobs: [
+          {
+            ...validJob,
+            id: "job-exp-1",
+            title: "Kubernetes Infrastructure Engineer",
+            tags: ["kubernetes"],
+          },
+          {
+            ...validJob,
+            id: "job-exp-2",
+            title: "Kubernetes Security Engineer",
+            tags: ["kubernetes"],
+          },
+        ],
+      }),
+    );
+
+    const expireResult = await applyIngestBatch(
+      db,
+      buildIngestPayload({
+        jobs: [],
+        expire_ids: ["job-exp-1"],
+      }),
+    );
+    expect(expireResult.jobs_expired).toBe(1);
+
+    const activeStates = mock.raw
+      .prepare("SELECT id, is_active FROM jobs ORDER BY id ASC")
+      .all() as Array<{ id: string; is_active: number }>;
+    expect(activeStates).toEqual([
+      { id: "job-exp-1", is_active: 0 },
+      { id: "job-exp-2", is_active: 1 },
+    ]);
+
+    expect(() =>
+      mock?.raw.exec("INSERT INTO jobs_fts(jobs_fts) VALUES('integrity-check');"),
+    ).not.toThrow();
+
+    const activeFtsMatches = mock.raw
+      .prepare(
+        "SELECT j.id FROM jobs j JOIN jobs_fts f ON f.rowid = j.rowid WHERE jobs_fts MATCH ? AND j.is_active = 1",
+      )
+      .all("kubernetes") as Array<{ id: string }>;
+    expect(activeFtsMatches).toEqual([{ id: "job-exp-2" }]);
+
+    const page = await queryJobs(
+      db,
+      parseJobsQuery(new URLSearchParams("q=kubernetes")),
+    );
+    expect(page.total).toBe(1);
+    expect(page.jobs[0]?.id).toBe("job-exp-2");
+  });
+});
+
+describe("api.ingest action", () => {
+  let mock: D1Mock | null = null;
+
+  afterEach(() => {
+    mock?.close();
+    mock = null;
+    vi.restoreAllMocks();
+  });
+
+  it("ingests a valid authenticated request and returns 200 JSON", async () => {
+    mock = createD1Mock();
+    const request = new Request("https://jobot.example/api/ingest", {
+      method: "POST",
+      headers: {
+        authorization: "Bearer test-ingest-secret",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        jobs: [{ ...validJob, id: "api-job-1", title: "Cloudflare Worker Engineer" }],
+      }),
+    });
+
+    const response = await ingestAction(makeActionArgs(request, mock.d1));
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+
+    const body = (await response.json()) as Record<string, unknown>;
+    expect(body).toMatchObject({
+      ok: true,
+      jobs_upserted: 1,
+      jobs_expired: 0,
+      sources_updated: 0,
+      run_recorded: false,
+    });
+
+    const ftsMatches = mock.raw
+      .prepare(
+        "SELECT j.id FROM jobs j JOIN jobs_fts f ON f.rowid = j.rowid WHERE jobs_fts MATCH ?",
+      )
+      .all("Cloudflare") as Array<{ id: string }>;
+    expect(ftsMatches).toEqual([{ id: "api-job-1" }]);
+  });
+
+  it("returns 500 JSON { error: 'ingest_failed', message } when D1 throws an error", async () => {
+    const consoleErrorSpy = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => {});
+
+    const failingDb = {
+      prepare() {
+        return {
+          bind() {
+            return this;
+          },
+        };
+      },
+      async batch() {
+        throw new Error("D1_ERROR: SQLITE_FULL database or disk is full");
+      },
+      async exec() {
+        throw new Error("D1_ERROR: SQLITE_FULL database or disk is full");
+      },
+    } as unknown as D1Database;
+
+    const request = new Request("https://jobot.example/api/ingest", {
+      method: "POST",
+      headers: {
+        authorization: "Bearer test-ingest-secret",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        jobs: [{ ...validJob, id: "fail-job-1" }],
+      }),
+    });
+
+    const response = await ingestAction(makeActionArgs(request, failingDb));
+    expect(response.status).toBe(500);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+
+    const body = (await response.json()) as { error: string; message: string };
+    expect(body).toEqual({
+      error: "ingest_failed",
+      message: "D1_ERROR: SQLITE_FULL database or disk is full",
+    });
+    expect(consoleErrorSpy).toHaveBeenCalledWith(
+      "ingest_failed",
+      expect.objectContaining({
+        message: "D1_ERROR: SQLITE_FULL database or disk is full",
+        jobs: 1,
+      }),
+    );
   });
 });

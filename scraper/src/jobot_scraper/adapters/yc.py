@@ -7,7 +7,6 @@ import re
 from datetime import datetime
 from typing import Any
 
-from ..diff_sync import chunked
 from ..http import HttpClient
 from ..models import NormalizedJob, utcnow
 from ..taxonomy import analyze
@@ -35,7 +34,6 @@ BOARD_URLS: dict[str, str] = {
 }
 MAX_COMPANIES = 150
 PROBE_TIMEOUT = 8.0
-PROBE_CHUNK = 20
 
 _BATCH_RE = re.compile(
     r"\A(?:([SW])(\d{2})|(winter|spring|summer|fall)\s+(\d{4}))\Z",
@@ -177,10 +175,12 @@ class YCombinatorAdapter(Adapter):
         label: str | None = None,
         probe_client: HttpClient | None = None,
         max_companies: int = MAX_COMPANIES,
+        known_tokens: dict[str, set[str]] | None = None,
     ) -> None:
         super().__init__(key=key or "yc", label=label or "Y Combinator Hiring")
         self._probe_client = probe_client
         self.max_companies = max_companies
+        self.known_tokens = known_tokens or {}
 
     async def fetch(
         self,
@@ -197,7 +197,9 @@ class YCombinatorAdapter(Adapter):
         if payload is None:
             return meta
         companies = select_companies(payload, now=now, max_companies=self.max_companies)
-        probe = self._probe_client or HttpClient(timeout=PROBE_TIMEOUT)
+        probe = self._probe_client or HttpClient(
+            concurrency=24, timeout=PROBE_TIMEOUT, max_retries=0
+        )
         own_probe = self._probe_client is None
         try:
             jobs = await self._probe_companies(probe, companies, now=now)
@@ -210,11 +212,13 @@ class YCombinatorAdapter(Adapter):
     async def _probe_companies(
         self, probe: HttpClient, companies: list[dict[str, Any]], *, now: datetime | None
     ) -> list[NormalizedJob]:
-        jobs: list[NormalizedJob] = []
+        def _known(slug: str) -> bool:
+            lowered = slug.lower()
+            return any(lowered in tokens for tokens in self.known_tokens.values())
 
         async def probe_company(company: dict[str, Any]) -> list[NormalizedJob]:
             slug = str(company.get("slug") or "").strip()
-            if not slug:
+            if not slug or _known(slug):
                 return []
             results = await asyncio.gather(
                 *(self._probe_board(probe, source, slug) for source in BOARD_PRIORITY),
@@ -231,14 +235,14 @@ class YCombinatorAdapter(Adapter):
                     ]
             return []
 
-        for chunk in chunked(companies, PROBE_CHUNK):
-            outcomes = await asyncio.gather(
-                *(probe_company(company) for company in chunk), return_exceptions=True
-            )
-            for outcome in outcomes:
-                if isinstance(outcome, BaseException):
-                    continue
-                jobs.extend(outcome)
+        outcomes = await asyncio.gather(
+            *(probe_company(company) for company in companies), return_exceptions=True
+        )
+        jobs: list[NormalizedJob] = []
+        for outcome in outcomes:
+            if isinstance(outcome, BaseException):
+                continue
+            jobs.extend(outcome)
         return jobs
 
     async def _probe_board(

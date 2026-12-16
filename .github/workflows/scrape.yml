@@ -51,7 +51,7 @@ jobs:
           fi
 
       - name: Run scraper + delta sync
-        run: uv run jobot-scraper --notify
+        run: uv run jobot-scraper --notify --concurrency 24
         env:
           JOBOT_BASE_URL: ${{ vars.JOBOT_BASE_URL || secrets.JOBOT_BASE_URL }}
           INGEST_SECRET: ${{ secrets.INGEST_SECRET }}

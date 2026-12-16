@@ -2,7 +2,17 @@
 
 from __future__ import annotations
 
-from jobot_scraper.sanitize import plain_snippet, sanitize_html, strip_to_text, truncate_text
+import warnings
+
+from bs4 import MarkupResemblesLocatorWarning
+
+from jobot_scraper.sanitize import (
+    plain_snippet,
+    sanitize_html,
+    sanitize_html_and_snippet,
+    strip_to_text,
+    truncate_text,
+)
 
 
 def test_sanitize_removes_script_and_style_content() -> None:
@@ -55,3 +65,33 @@ def test_sanitize_blank_input() -> None:
     assert sanitize_html(None) == ""
     assert sanitize_html("") == ""
     assert strip_to_text(None) == ""
+
+
+def test_no_markup_locator_warning_for_urls_or_plain_text() -> None:
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        sanitize_html("https://example.com/jobs/backend-engineer")
+        strip_to_text("https://example.com/jobs/backend-engineer")
+        sanitize_html("Plain text description without tags")
+        strip_to_text("Plain text description without tags")
+    locator_warnings = [
+        warning
+        for warning in caught
+        if issubclass(warning.category, MarkupResemblesLocatorWarning)
+    ]
+    assert locator_warnings == []
+
+
+def test_sanitize_html_and_snippet_returns_cleaned_and_capped_snippet() -> None:
+    raw = "<script>bad()</script><p>" + ("Python and AWS " * 60) + "</p>"
+    cleaned, snippet = sanitize_html_and_snippet(raw, max_chars=360)
+    assert "script" not in cleaned.lower()
+    assert "Python and AWS" in snippet
+    assert len(snippet) <= 360
+    assert snippet.endswith("…")
+
+
+def test_sanitize_html_and_snippet_fast_paths_plain_text() -> None:
+    cleaned, snippet = sanitize_html_and_snippet("https://example.com/jobs/1")
+    assert cleaned == "https://example.com/jobs/1"
+    assert snippet == "https://example.com/jobs/1"
