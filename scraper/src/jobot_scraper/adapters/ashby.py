@@ -7,7 +7,7 @@ from typing import Any
 
 from ..http import HttpClient
 from ..models import NormalizedJob
-from .base import Adapter, FetchResult, fetch_payload
+from .base import Adapter, FetchResult, fetch_payload, map_workplace_type
 
 BOARD_URL = "https://api.ashbyhq.com/posting-api/job-board/{token}"
 
@@ -25,6 +25,9 @@ def parse_ashby(
         if not apply_url:
             continue
         location = item.get("location") or ("Remote" if item.get("isRemote") else "Remote")
+        work_mode = map_workplace_type(item.get("workplaceType"))
+        if work_mode is None and item.get("isRemote") is True:
+            work_mode = "remote"
         try:
             job = NormalizedJob.build(
                 source="ashby",
@@ -40,6 +43,7 @@ def parse_ashby(
                 posted_at=item.get("publishedAt") or item.get("updatedAt"),
                 apply_url=apply_url,
                 source_url=apply_url,
+                work_mode=work_mode,
                 now=now,
             )
         except ValueError:

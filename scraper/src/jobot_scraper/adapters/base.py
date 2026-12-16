@@ -8,7 +8,23 @@ from datetime import datetime
 from typing import Any
 
 from ..http import CacheEntry, HttpClient, cache_get, cache_set
-from ..models import NormalizedJob
+from ..models import NormalizedJob, WorkMode
+
+_WORKPLACE_TYPE_MODES: dict[str, WorkMode] = {
+    "remote": "remote",
+    "hybrid": "hybrid",
+    "onsite": "onsite",
+    "on_site": "onsite",
+    "on-site": "onsite",
+}
+
+
+def map_workplace_type(value: Any) -> WorkMode | None:
+    """Map an ATS workplaceType value to a canonical work mode."""
+
+    if not value:
+        return None
+    return _WORKPLACE_TYPE_MODES.get(str(value).strip().lower())
 
 
 @dataclass

@@ -221,3 +221,84 @@ def test_build_digest_sorts_remote_first() -> None:
     assert remote_lines[0].startswith("- Remote A")
     assert remote_lines[1].startswith("- Remote C")
     assert remote_lines[2].startswith("- Onsite B")
+
+
+def test_yc_batch_key_parses_short_and_full_batches() -> None:
+    from jobot_scraper.adapters.yc import _batch_key
+
+    assert _batch_key("W24") == (2024, 1)
+    assert _batch_key("S25") == (2025, 2)
+    assert _batch_key("Winter 2026") == (2026, 1)
+    assert _batch_key("Spring 2025") == (2025, 2)
+    assert _batch_key("Summer 2026") == (2026, 3)
+    assert _batch_key("Fall 2025") == (2025, 4)
+    assert _batch_key("bogus") == (0, 0)
+
+
+def test_select_companies_orders_full_batches() -> None:
+    payload = [
+        {"name": "WinterCo", "slug": "winterco", "batch": "Winter 2026", "isHiring": True,
+         "regions": ["Remote"], "all_locations": ["Remote"]},
+        {"name": "SummerCo", "slug": "summerco", "batch": "Summer 2026", "isHiring": True,
+         "regions": ["Remote"], "all_locations": ["Remote"]},
+        {"name": "FallCo", "slug": "fallco", "batch": "Fall 2025", "isHiring": True,
+         "regions": ["Remote"], "all_locations": ["Remote"]},
+        {"name": "SpringCo", "slug": "springco", "batch": "Spring 2025", "isHiring": True,
+         "regions": ["Remote"], "all_locations": ["Remote"]},
+    ]
+    names = [company["name"] for company in select_companies(payload, now=NOW)]
+    assert names == ["SummerCo", "WinterCo", "FallCo", "SpringCo"]
+
+
+async def test_yc_probes_rippling_and_recruitee(load_fixture) -> None:
+    hiring = [
+        {"name": "RipplingCo", "slug": "ripplingco", "batch": "S25", "isHiring": True,
+         "regions": ["Remote"], "all_locations": ["Remote"]},
+        {"name": "RecruiteeCo", "slug": "recruiteeco", "batch": "S25", "isHiring": True,
+         "regions": ["Remote"], "all_locations": ["Remote"]},
+    ]
+    rippling = load_fixture("rippling.json")
+    recruitee = load_fixture("recruitee.json")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "yc-oss.github.io" in url:
+            return httpx.Response(200, json=hiring)
+        if "api.rippling.com" in url and "/ripplingco" in url:
+            return httpx.Response(200, json=rippling)
+        if "recruiteeco.recruitee.com" in url:
+            return httpx.Response(200, json=recruitee)
+        return httpx.Response(404)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as raw:
+        client = HttpClient(client=raw)
+        adapter = YCombinatorAdapter("yc", "YC Hiring", probe_client=client)
+        result = await adapter.fetch(client, cache={}, now=NOW)
+
+    assert result.status == "ok"
+    assert {job.company for job in result.jobs} == {"RipplingCo", "RecruiteeCo"}
+    assert all(job.source == "yc" for job in result.jobs)
+
+
+def test_parse_hn_comments_discovers_new_ats() -> None:
+    payload = {
+        "hits": [
+            {
+                "objectID": "c20",
+                "parent_id": "77",
+                "comment_text": (
+                    "<p>WorkCo | Backend Engineer | Remote | "
+                    "https://apply.workable.com/workco/jobs/1 and "
+                    "https://apply.workable.com/j/81B46579FE and "
+                    "https://ats.rippling.com/ripplingco and "
+                    "https://acme.recruitee.com/o/engineer</p>"
+                ),
+                "created_at_i": 1797000300,
+            }
+        ]
+    }
+    _, discovered = parse_hn_comments(payload, story_id="77", now=NOW)
+    assert ("workable", "workco") in discovered
+    assert ("workable", "j") not in discovered
+    assert ("rippling", "ripplingco") in discovered
+    assert ("recruitee", "acme") in discovered

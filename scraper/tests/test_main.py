@@ -118,3 +118,17 @@ def test_load_sources_reads_default_file() -> None:
     config = load_sources()
     assert "greenhouse" in config
     assert config["feeds"]
+
+
+def test_build_adapters_registers_new_ats() -> None:
+    config = {
+        "workable": [{"token": "huggingface", "label": "Hugging Face"}],
+        "rippling": [{"token": "rippling", "label": "Rippling"}],
+        "recruitee": [{"token": "personio", "label": "Personio"}],
+    }
+    adapters = build_adapters(config)
+    assert [adapter.key for adapter in adapters] == [
+        "workable:huggingface",
+        "rippling:rippling",
+        "recruitee:personio",
+    ]

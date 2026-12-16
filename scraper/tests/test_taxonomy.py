@@ -30,6 +30,53 @@ def test_detect_work_mode() -> None:
     assert detect_work_mode("Berlin office") == "unknown"
 
 
+def test_detect_work_mode_ignores_technical_hybrid_phrases() -> None:
+    assert detect_work_mode("Experience with hybrid cloud deployments.") == "unknown"
+    assert detect_work_mode("Build hybrid search and retrieval pipelines.") == "unknown"
+    assert detect_work_mode("We use a hybrid architecture and hybrid databases.") == "unknown"
+    assert detect_work_mode("Hybrid mobile app experience required.") == "unknown"
+    assert detect_work_mode("Knowledge of hybrid model inference.") == "unknown"
+    assert detect_work_mode("Familiarity with hybrid cloud and hybrid vector systems.") == "unknown"
+    assert detect_work_mode("No hybrid experience needed.") == "unknown"
+    assert detect_work_mode("Not a hybrid role.") == "unknown"
+    assert detect_work_mode("Unlike hybrid setups, this is fully remote.") == "remote"
+
+
+def test_detect_work_mode_explicit_title_and_location_win() -> None:
+    assert (
+        detect_work_mode(
+            "We run a hybrid cloud stack and host an annual on-site retreat.",
+            title="Software Engineer",
+            location="Remote",
+        )
+        == "remote"
+    )
+    assert (
+        detect_work_mode(
+            "Our hybrid cloud platform powers the product.",
+            title="Senior Engineer (Remote)",
+            location="San Francisco, CA",
+        )
+        == "remote"
+    )
+    assert (
+        detect_work_mode(
+            "Annual on-site retreat in Hawaii. Hybrid cloud is a plus.",
+            title="Engineer",
+            location="Hybrid - Berlin",
+        )
+        == "hybrid"
+    )
+    assert (
+        detect_work_mode(
+            "This role is fully remote with flexible hours.",
+            title="Engineer",
+            location="Hybrid - Berlin",
+        )
+        == "hybrid"
+    )
+
+
 def test_detect_region() -> None:
     assert detect_region("Bengaluru, India") == "india"
     assert detect_region("Remote - US") == "us"
@@ -152,11 +199,26 @@ def test_detect_experience_level_title_and_description() -> None:
     assert detect_experience_level("Associate Product Manager") == "entry"
     assert detect_experience_level("Mid-Level Full Stack Engineer") == "mid"
 
+    assert detect_experience_level("Early Career Software Engineer") == "entry"
+    assert detect_experience_level("University Grad Engineer") == "entry"
+    assert detect_experience_level("College Graduate Developer") == "entry"
+    assert detect_experience_level("Graduate Software Engineer") == "entry"
+    assert detect_experience_level("Trainee Developer") == "entry"
+    assert detect_experience_level("Rotational Software Engineer") == "entry"
+    assert detect_experience_level("Software Engineer I") == "entry"
+    assert detect_experience_level("Backend Developer 1") == "entry"
+    assert detect_experience_level("SWE I") == "entry"
+    assert detect_experience_level("SDE-1") == "entry"
+    assert detect_experience_level("L3 Engineer") == "entry"
+
     # Description fallback when title has no seniority signal
     assert detect_experience_level("Software Engineer", "0 years of experience required.") == "entry"
     assert detect_experience_level("Software Engineer", "0-1 yrs of experience.") == "entry"
     assert detect_experience_level("Software Engineer", "New grad welcome to apply.") == "entry"
     assert detect_experience_level("Software Engineer", "No prior experience needed.") == "entry"
+    assert detect_experience_level("Software Engineer", "Early career candidates welcome.") == "entry"
+    assert detect_experience_level("Software Engineer", "University grad program.") == "entry"
+    assert detect_experience_level("Software Engineer", "Recent graduate program.") == "entry"
 
     assert detect_experience_level("Software Engineer", "1-2 years of experience") == "junior_mid"
     assert detect_experience_level("Software Engineer", "1-3 yrs in Python") == "junior_mid"
@@ -234,3 +296,28 @@ def test_analyze_combines_outputs() -> None:
         110000,
         "USD",
     )
+
+
+def test_web3_tag_aliases() -> None:
+    tags = extract_tags(
+        "Web3 blockchain Ethereum EVM Solana DeFi smart contracts Foundry Hardhat "
+        "wagmi viem zero knowledge zk rollup Layer 2 crypto"
+    )
+    assert {
+        "web3",
+        "blockchain",
+        "crypto",
+        "ethereum",
+        "evm",
+        "solana",
+        "defi",
+        "smart-contract",
+        "foundry",
+        "hardhat",
+        "wagmi",
+        "viem",
+        "zero-knowledge",
+        "zk",
+        "rollup",
+        "layer-2",
+    } <= set(tags)

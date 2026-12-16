@@ -1,0 +1,21 @@
+{
+  "jobs": [
+    {
+      "guid": "https://himalayas.app/jobs/1001",
+      "applicationLink": "https://himalayas.app/jobs/1001/apply",
+      "title": "Blockchain Engineer",
+      "companyName": "Himalaya Web3",
+      "companySlug": "himalaya-web3",
+      "pubDate": "2026-12-12T00:00:00Z",
+      "locationRestrictions": ["Worldwide", "Europe"],
+      "minSalary": 100000,
+      "maxSalary": 140000,
+      "currency": "USD",
+      "salaryPeriod": "annual",
+      "parentCategories": ["Engineering"],
+      "categories": ["Blockchain"],
+      "seniority": ["Senior"],
+      "description": "<p>Solidity and Ethereum.</p>"
+    }
+  ]
+}

@@ -9,7 +9,7 @@ from ..http import HttpClient
 from ..models import NormalizedJob
 from .base import Adapter, FetchResult, fetch_payload
 
-BOARD_URL = "https://boards-api.greenhouse.io/v1/boards/{token}/jobs"
+BOARD_URL = "https://boards-api.greenhouse.io/v1/boards/{token}/jobs?content=true"
 
 
 def parse_greenhouse(

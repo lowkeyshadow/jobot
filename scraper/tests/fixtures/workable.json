@@ -1,0 +1,21 @@
+{
+  "name": "Hugging Face",
+  "jobs": [
+    {
+      "shortcode": "ABC123",
+      "title": "Senior Backend Engineer",
+      "city": "New York",
+      "state": "NY",
+      "country": "USA",
+      "telecommuting": true,
+      "department": "Engineering",
+      "function": "Software",
+      "industry": "AI",
+      "employment_type": "Full-time",
+      "published_on": "2026-12-10T10:00:00Z",
+      "application_url": "https://apply.workable.com/huggingface/jobs/ABC123/apply",
+      "url": "https://apply.workable.com/huggingface/jobs/ABC123",
+      "description": "<p>Python, Rust and machine learning.</p>"
+    }
+  ]
+}

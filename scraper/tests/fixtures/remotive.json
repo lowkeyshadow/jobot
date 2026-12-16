@@ -1,0 +1,16 @@
+{
+  "jobs": [
+    {
+      "id": 9001,
+      "title": "Senior Python Engineer",
+      "company_name": "Remotive Labs",
+      "url": "https://remotive.com/remote-jobs/9001",
+      "candidate_required_location": "Worldwide",
+      "publication_date": "2026-12-11T08:00:00Z",
+      "category": "Software Development",
+      "tags": ["python", "aws"],
+      "salary": "$120k - $150k",
+      "description": "<p>Python and AWS.</p>"
+    }
+  ]
+}

@@ -38,6 +38,25 @@ TAG_ALIASES: dict[str, str] = {
     "elixir": "elixir",
     "clojure": "clojure",
     "solidity": "solidity",
+    # Web3 / crypto / blockchain
+    "web3": "web3",
+    "blockchain": "blockchain",
+    "crypto": "crypto",
+    "cryptocurrency": "crypto",
+    "ethereum": "ethereum",
+    "evm": "evm",
+    "solana": "solana",
+    "defi": "defi",
+    "smart contract": "smart-contract",
+    "smart contracts": "smart-contract",
+    "foundry": "foundry",
+    "hardhat": "hardhat",
+    "wagmi": "wagmi",
+    "viem": "viem",
+    "zero knowledge": "zero-knowledge",
+    "zk": "zk",
+    "rollup": "rollup",
+    "layer 2": "layer-2",
     # Frontend
     "react": "react",
     "react.js": "react",
@@ -115,8 +134,44 @@ _TAG_PATTERNS = [
     for alias, tag in sorted(TAG_ALIASES.items(), key=lambda item: -len(item[0]))
 ]
 
+_HYBRID_WORD_RE = re.compile(r"\bhybrid\b", re.I)
+_HYBRID_DEFINITE_RE = re.compile(r"\bpartially remote\b|\b\d+\s*days? in[- ]office", re.I)
+_HYBRID_NEGATIONS = frozenset({"no", "not", "without", "unlike", "non"})
+_HYBRID_TECH_FOLLOWERS = frozenset(
+    {
+        "cloud",
+        "clouds",
+        "search",
+        "architecture",
+        "architectures",
+        "app",
+        "apps",
+        "mobile",
+        "database",
+        "databases",
+        "model",
+        "models",
+        "ai",
+        "ml",
+        "infra",
+        "infrastructure",
+        "infrastructures",
+        "storage",
+        "retrieval",
+        "inference",
+        "system",
+        "systems",
+        "network",
+        "networks",
+        "networking",
+        "vector",
+        "vectors",
+        "approach",
+        "approaches",
+    }
+)
+
 _WORK_MODE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("hybrid", re.compile(r"\bhybrid\b|\bpartially remote\b|\b\d+\s*days? in[- ]office", re.I)),
     (
         "remote",
         re.compile(
@@ -263,14 +318,21 @@ _EXP_SENIOR_RE = re.compile(
 )
 _EXP_ENTRY_TITLE_RE = re.compile(
     r"\bjunior\b|\bjr(?![A-Za-z0-9])|\bentry[- ]level\b|\bnew\s+grad(?:uate)?\b|"
-    r"\bfreshers?\b|\bassociate\b",
+    r"\bfreshers?\b|\bassociate\b|\bearly[- ]career\b|"
+    r"\buniversity\s+grad(?:uate)?\b|\bcollege\s+grad(?:uate)?\b|"
+    r"\bgraduate\s+(?:software|engineer|developer|analyst|data|product)\b|"
+    r"\btrainee\b|\brotational\b|"
+    r"\b(?:software|backend|frontend|fullstack|full-stack|data|platform)\s+"
+    r"(?:engineer|developer)\s+(?:i|1)\b|"
+    r"\bswe\s*[- ]?(?:i|1)\b|\bsde\s*[- ]?(?:i|1)\b|\bl3\b",
     re.I,
 )
 _EXP_MID_TITLE_RE = re.compile(r"\bmid[- ]?level\b", re.I)
 
 _EXP_ENTRY_DESC_RE = re.compile(
     r"\bno\s+(?:prior\s+|previous\s+)?experience(?:\s+(?:required|needed|necessary))?\b|"
-    r"\bnew\s+grad(?:uate)?s?\b|\bfreshers?\b|\bentry[- ]level\b",
+    r"\bnew\s+grad(?:uate)?s?\b|\bfreshers?\b|\bentry[- ]level\b|"
+    r"\bearly[- ]career\b|\buniversity\s+grad(?:uate)?\b|\brecent\s+grad(?:uate)?\b",
     re.I,
 )
 _EXP_NEGATED_ENTRY_RE = re.compile(r"\b(?:not|no)\s+(?:an?\s+)?(?:entry[- ]level|new\s+grad)\b", re.I)
@@ -401,13 +463,41 @@ def extract_tags(text: str) -> list[str]:
     return sorted(found)
 
 
-def detect_work_mode(text: str) -> str:
+def _has_work_mode_hybrid(text: str) -> bool:
+    if _HYBRID_DEFINITE_RE.search(text):
+        return True
+    for match in _HYBRID_WORD_RE.finditer(text):
+        before = text[: match.start()]
+        preceding = re.findall(r"[A-Za-z']+", before.lower())
+        if any(word in _HYBRID_NEGATIONS for word in preceding[-2:]):
+            continue
+        after = text[match.end() :]
+        follower = re.match(r"\s*(?:[-/]\s*)?([A-Za-z][A-Za-z0-9+]*)", after)
+        if follower and follower.group(1).lower() in _HYBRID_TECH_FOLLOWERS:
+            continue
+        return True
+    return False
+
+
+def _match_work_mode(text: str) -> str:
     if not text:
         return "unknown"
+    if _has_work_mode_hybrid(text):
+        return "hybrid"
     for mode, pattern in _WORK_MODE_PATTERNS:
         if pattern.search(text):
             return mode
     return "unknown"
+
+
+def detect_work_mode(text: str, *, title: str = "", location: str = "") -> str:
+    """Detect work mode, giving explicit title/location priority over description noise."""
+
+    for segment in (title, location):
+        mode = _match_work_mode(segment)
+        if mode != "unknown":
+            return mode
+    return _match_work_mode(text)
 
 
 def _match_location_region(text: str) -> str | None:
@@ -683,7 +773,7 @@ def analyze(
     salary_min, salary_max, salary_currency = parse_salary(mode_text)
     return TaxonomyResult(
         tags=ordered,
-        work_mode=detect_work_mode(mode_text),
+        work_mode=detect_work_mode(description, title=title, location=location),
         region=detect_region(location, description),
         role_category=detect_role_category(title, ordered, description),
         experience_level=detect_experience_level(title, description),

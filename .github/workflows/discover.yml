@@ -1,0 +1,48 @@
+name: Discover Sources
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 19 * * 0"
+
+concurrency:
+  group: discover-sources
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  discover:
+    name: Discover and verify ATS boards
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: scraper
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup uv + Python
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.12"
+          enable-cache: true
+          working-directory: scraper
+
+      - name: Run ATS board discovery
+        run: uv run jobot-discover --output discovered_sources.json
+
+      - name: Commit discovered_sources.json if changed
+        working-directory: .
+        run: |
+          if git diff --quiet -- scraper/discovered_sources.json && [ -z "$(git status --porcelain -- scraper/discovered_sources.json)" ]; then
+            echo "No changes to scraper/discovered_sources.json"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add scraper/discovered_sources.json
+          git commit -m "chore(scraper): refresh discovered ATS sources"
+          git push

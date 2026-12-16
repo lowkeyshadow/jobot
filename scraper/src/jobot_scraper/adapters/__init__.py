@@ -8,12 +8,18 @@ from .feeds import FeedAdapter
 from .greenhouse import GreenhouseAdapter
 from .hn import HackerNewsHiringAdapter
 from .lever import LeverAdapter
+from .recruitee import RecruiteeAdapter
+from .rippling import RipplingAdapter
 from .smartrecruiters import SmartRecruitersAdapter
+from .workable import WorkableAdapter
 from .yc import YCombinatorAdapter
 
 SOURCE_ADAPTERS = {
     "greenhouse": GreenhouseAdapter,
     "lever": LeverAdapter,
+    "workable": WorkableAdapter,
+    "rippling": RipplingAdapter,
+    "recruitee": RecruiteeAdapter,
     "ashby": AshbyAdapter,
     "smartrecruiters": SmartRecruitersAdapter,
     "hn": HackerNewsHiringAdapter,
@@ -28,8 +34,11 @@ __all__ = [
     "GreenhouseAdapter",
     "HackerNewsHiringAdapter",
     "LeverAdapter",
+    "RecruiteeAdapter",
+    "RipplingAdapter",
     "SmartRecruitersAdapter",
     "SOURCE_ADAPTERS",
+    "WorkableAdapter",
     "YCombinatorAdapter",
     "build_adapter",
 ]

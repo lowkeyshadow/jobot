@@ -14,6 +14,9 @@ from .ashby import AshbyAdapter
 from .base import Adapter, FetchResult, fetch_payload
 from .greenhouse import GreenhouseAdapter
 from .lever import LeverAdapter
+from .recruitee import RecruiteeAdapter
+from .rippling import RipplingAdapter
+from .workable import WorkableAdapter
 
 STORIES_URL = "https://hn.algolia.com/api/v1/search_by_date"
 COMMENTS_URL = "https://hn.algolia.com/api/v1/search"
@@ -23,6 +26,9 @@ _ATS_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"https?://boards\.greenhouse\.io/([A-Za-z0-9_-]+)", re.I), "greenhouse"),
     (re.compile(r"https?://jobs\.lever\.co/([A-Za-z0-9_-]+)", re.I), "lever"),
     (re.compile(r"https?://jobs\.ashbyhq\.com/([A-Za-z0-9_-]+)", re.I), "ashby"),
+    (re.compile(r"https?://apply\.workable\.com/(?!j/|api/)([A-Za-z0-9_-]+)", re.I), "workable"),
+    (re.compile(r"https?://ats\.rippling\.com/(?!api/)([A-Za-z0-9_-]+)", re.I), "rippling"),
+    (re.compile(r"https?://([A-Za-z0-9_-]+)\.recruitee\.com", re.I), "recruitee"),
 )
 
 _URL_RE = re.compile(r"https?://[^\s<>()\"']+", re.I)
@@ -76,6 +82,9 @@ def _board_adapter(source: str, token: str, label: str) -> Adapter:
         "greenhouse": GreenhouseAdapter,
         "lever": LeverAdapter,
         "ashby": AshbyAdapter,
+        "workable": WorkableAdapter,
+        "rippling": RipplingAdapter,
+        "recruitee": RecruiteeAdapter,
     }
     factory = factories[source]
     return factory(token, label)
@@ -204,7 +213,7 @@ class HackerNewsHiringAdapter(Adapter):
         self,
         key: str = "hn",
         label: str | None = None,
-        max_discovered_boards: int = 10,
+        max_discovered_boards: int = 25,
     ) -> None:
         super().__init__(key=key or "hn", label=label or "Hacker News Who Is Hiring")
         self.max_discovered_boards = max_discovered_boards

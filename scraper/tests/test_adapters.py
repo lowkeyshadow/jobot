@@ -10,13 +10,21 @@ from jobot_scraper.adapters.ashby import parse_ashby
 from jobot_scraper.adapters.feeds import (
     FeedAdapter,
     parse_arbeitnow,
+    parse_himalayas,
     parse_jobicy,
     parse_remoteok,
+    parse_remotive,
     parse_rss,
+    parse_simplify,
+    parse_speedyapply,
+    parse_workingnomads,
 )
 from jobot_scraper.adapters.greenhouse import GreenhouseAdapter, parse_greenhouse
 from jobot_scraper.adapters.lever import parse_lever
+from jobot_scraper.adapters.recruitee import parse_recruitee
+from jobot_scraper.adapters.rippling import parse_rippling
 from jobot_scraper.adapters.smartrecruiters import parse_smartrecruiters
+from jobot_scraper.adapters.workable import parse_workable
 from jobot_scraper.http import DEFAULT_USER_AGENT, HttpClient
 
 NOW = datetime(2026, 12, 15, 20, 15, 0, tzinfo=UTC)
@@ -161,3 +169,394 @@ async def test_feed_adapter_rss_fetch(load_fixture) -> None:
 
 def test_default_user_agent_is_explicit() -> None:
     assert "JobotRadar/1.0" in DEFAULT_USER_AGENT
+
+
+def test_parse_workable(load_fixture) -> None:
+    jobs = parse_workable(
+        load_fixture("workable.json"), token="huggingface", label="Hugging Face", now=NOW
+    )
+    assert len(jobs) == 1
+    job = jobs[0]
+    assert job.source == "workable"
+    assert job.company == "Hugging Face"
+    assert job.external_id == "ABC123"
+    assert "New York, NY, USA" in job.location
+    assert "Remote" in job.location
+    assert job.region == "us"
+    assert {"engineering", "software", "ai", "full-time", "remote"} <= set(job.tags)
+    assert job.apply_url.endswith("/apply")
+    assert not job.source_url.endswith("/apply")
+    assert job.posted_at.startswith("2026-12-10")
+
+
+def test_parse_rippling(load_fixture) -> None:
+    jobs = parse_rippling(load_fixture("rippling.json"), token="rippling", now=NOW)
+    assert len(jobs) == 2
+    first, second = jobs
+    assert first.source == "rippling"
+    assert first.company == "Rippling"
+    assert first.external_id == "rp-1"
+    assert first.location == "Remote - US"
+    assert "engineering" in first.tags
+    assert first.apply_url == first.source_url
+    assert second.location == "Remote"
+    assert second.tags == []
+
+
+def test_parse_recruitee(load_fixture) -> None:
+    jobs = parse_recruitee(load_fixture("recruitee.json"), token="personio", now=NOW)
+    assert len(jobs) == 1
+    job = jobs[0]
+    assert job.source == "recruitee"
+    assert job.company == "Personio"
+    assert job.external_id == "123"
+    assert job.location == "Munich, Germany (Remote)"
+    assert job.region == "eu"
+    assert {"engineering", "react", "typescript"} <= set(job.tags)
+    assert job.apply_url.endswith("/apply")
+    assert not job.source_url.endswith("/apply")
+    assert job.posted_at.startswith("2026-12-05")
+
+
+def test_parse_remotive(load_fixture) -> None:
+    jobs = parse_remotive(load_fixture("remotive.json"), now=NOW)
+    assert len(jobs) == 1
+    job = jobs[0]
+    assert job.source == "remotive"
+    assert job.company == "Remotive Labs"
+    assert job.location == "Worldwide"
+    assert job.region == "global"
+    assert (job.salary_min, job.salary_max, job.salary_currency) == (
+        120_000,
+        150_000,
+        "USD",
+    )
+    assert {"python", "aws"} <= set(job.tags)
+
+
+def test_parse_himalayas(load_fixture) -> None:
+    jobs = parse_himalayas(load_fixture("himalayas.json"), now=NOW)
+    assert len(jobs) == 1
+    job = jobs[0]
+    assert job.source == "himalayas"
+    assert job.company == "Himalaya Web3"
+    assert job.company_slug == "himalaya-web3"
+    assert job.location == "Worldwide, Europe"
+    assert (job.salary_min, job.salary_max, job.salary_currency) == (
+        100_000,
+        140_000,
+        "USD",
+    )
+    assert {"engineering", "blockchain", "senior", "solidity", "ethereum"} <= set(job.tags)
+
+
+def test_parse_simplify_filters_sorts_and_maps(load_fixture) -> None:
+    jobs = parse_simplify(load_fixture("simplify_newgrad.json"), now=NOW)
+    assert len(jobs) == 3
+    assert [job.external_id for job in jobs] == ["1", "5", "4"]
+    first = jobs[0]
+    assert first.source == "simplify_newgrad"
+    assert first.company == "Acme"
+    assert first.location == "New York, NY; Remote"
+    assert first.apply_url == "https://example.com/acme/1"
+    assert first.source_url == "https://example.com/acme"
+    assert first.experience_level == "entry"
+    assert {"new-grad", "entry-level", "sponsorship"} <= set(first.tags)
+    assert "computer science" in first.tags
+    assert jobs[1].location == "Remote"
+    assert jobs[1].experience_level == "internship"
+    assert jobs[1].company == "Intern Co"
+    assert jobs[2].experience_level == "senior"
+    assert "sponsorship" not in jobs[2].tags
+
+
+def test_parse_simplify_limit_and_internships_kind(load_fixture) -> None:
+    payload = load_fixture("simplify_newgrad.json")
+    limited = parse_simplify(payload, limit=1, now=NOW)
+    assert len(limited) == 1
+    assert limited[0].external_id == "1"
+
+    jobs = parse_simplify(payload, kind="simplify_internships", label="Simplify Internships", now=NOW)
+    assert jobs[0].source == "simplify_internships"
+    assert all(job.experience_level == "internship" for job in jobs)
+    assert all("internship" in job.tags for job in jobs)
+    assert all("new-grad" not in job.tags for job in jobs)
+
+
+def test_parse_speedyapply_markdown_rows(load_fixture) -> None:
+    jobs = parse_speedyapply(
+        load_fixture("speedyapply.md"),
+        kind="speedyapply_newgrad",
+        label="SpeedyApply New Grad USA",
+        source_url="https://raw.githubusercontent.com/speedyapply/2026-SWE-College-Jobs/main/NEW_GRAD_USA.md",
+        now=NOW,
+    )
+    assert len(jobs) == 5
+    assert [job.company for job in jobs] == [
+        "Acme",
+        "Initech",
+        "Intern Co",
+        "Umbrella",
+        "Globex",
+    ]
+    first = jobs[0]
+    assert first.source == "speedyapply"
+    assert first.experience_level == "entry"
+    assert {"new-grad", "early-career"} <= set(first.tags)
+    assert first.apply_url == "https://jobs.example.com/acme/1"
+    assert first.posted_at == "2026-12-15T20:15:00Z"
+    initech = jobs[1]
+    assert (initech.salary_min, initech.salary_max, initech.salary_currency) == (
+        120_000,
+        150_000,
+        "USD",
+    )
+    assert "$120,000 - $150,000" in initech.description_snippet
+    intern = jobs[2]
+    assert intern.experience_level == "internship"
+    assert "internship" in intern.tags
+    assert "new-grad" not in intern.tags
+    umbrella = jobs[3]
+    assert (umbrella.salary_min, umbrella.salary_max, umbrella.salary_currency) == (
+        60_000,
+        80_000,
+        "EUR",
+    )
+    senior = jobs[4]
+    assert senior.experience_level == "senior"
+    assert "utm_source" not in senior.apply_url
+    assert senior.posted_at == "2026-12-01T20:15:00Z"
+
+
+def test_parse_speedyapply_limit_and_international_internships(load_fixture) -> None:
+    limited = parse_speedyapply(
+        load_fixture("speedyapply.md"),
+        kind="speedyapply_newgrad",
+        label="SpeedyApply New Grad USA",
+        source_url="https://raw.githubusercontent.com/speedyapply/2026-SWE-College-Jobs/main/NEW_GRAD_USA.md",
+        limit=2,
+        now=NOW,
+    )
+    assert [job.company for job in limited] == ["Acme", "Initech"]
+
+    jobs = parse_speedyapply(
+        load_fixture("speedyapply.md"),
+        kind="speedyapply_internships",
+        label="SpeedyApply Internships Intl",
+        source_url="https://raw.githubusercontent.com/speedyapply/2026-SWE-College-Jobs/main/INTERN_INTL.md",
+        now=NOW,
+    )
+    assert all(job.experience_level == "internship" for job in jobs)
+    assert all("internship" in job.tags for job in jobs)
+    assert all("international" in job.tags for job in jobs)
+    assert all("new-grad" not in job.tags for job in jobs)
+
+
+def test_parse_vanshb_internships_via_simplify(load_fixture) -> None:
+    jobs = parse_simplify(
+        load_fixture("simplify_newgrad.json"),
+        kind="vanshb_internships",
+        label="VanshB03 Internships",
+        now=NOW,
+    )
+    assert len(jobs) == 3
+    assert all(job.source == "vanshb" for job in jobs)
+    assert [job.external_id for job in jobs] == ["1", "5", "4"]
+
+
+def test_parse_himalayas_seniority_mapping() -> None:
+    seniority_levels = {
+        "intern": "internship",
+        "Internship": "internship",
+        "entry-level": "entry",
+        "entry level": "entry",
+        "junior": "junior_mid",
+        "mid-level": "mid",
+        "mid level": "mid",
+        "senior": "senior",
+        "lead": "senior",
+        "staff": "senior",
+        "director": "senior",
+        "executive": "senior",
+    }
+    payload = {
+        "jobs": [
+            {
+                "guid": f"https://himalayas.app/jobs/{index}",
+                "title": "Blockchain Engineer",
+                "companyName": "Acme",
+                "seniority": [value],
+            }
+            for index, value in enumerate(seniority_levels)
+        ]
+    }
+    jobs = parse_himalayas(payload, now=NOW)
+    assert len(jobs) == len(seniority_levels)
+    for job, expected in zip(jobs, seniority_levels.values(), strict=True):
+        assert job.experience_level == expected
+
+    unknown = parse_himalayas(
+        {
+            "jobs": [
+                {
+                    "guid": "https://himalayas.app/jobs/unknown",
+                    "title": "Blockchain Engineer",
+                    "companyName": "Acme",
+                    "seniority": ["Unknown"],
+                }
+            ]
+        },
+        now=NOW,
+    )
+    assert unknown[0].experience_level == "unspecified"
+
+
+def test_parse_workingnomads(load_fixture) -> None:
+    jobs = parse_workingnomads(load_fixture("workingnomads.json"), now=NOW)
+    assert len(jobs) == 1
+    job = jobs[0]
+    assert job.source == "workingnomads"
+    assert job.company == "Nomad Cloud"
+    assert job.location == "Remote - Europe"
+    assert job.region == "eu"
+    assert {"devops", "kubernetes", "terraform"} <= set(job.tags)
+
+
+def test_parse_rss_cryptocurrencyjobs(load_fixture) -> None:
+    jobs = parse_rss(
+        load_fixture("cryptocurrencyjobs.rss"),
+        source="cryptocurrencyjobs",
+        label="Cryptocurrency Jobs",
+        now=NOW,
+    )
+    assert len(jobs) == 1
+    job = jobs[0]
+    assert job.company == "Acme Protocol"
+    assert job.title == "Smart Contract Engineer"
+    assert {"web3", "crypto", "solidity", "ethereum", "defi"} <= set(job.tags)
+
+
+def test_parse_rss_cryptojobslist(load_fixture) -> None:
+    jobs = parse_rss(
+        load_fixture("cryptojobslist.rss"),
+        source="cryptojobslist",
+        label="CryptoJobsList",
+        now=NOW,
+    )
+    assert len(jobs) == 1
+    job = jobs[0]
+    assert job.company == "Web3 Labs"
+    assert job.location == "Remote - Worldwide"
+    assert "ref=" not in job.source_url
+    assert {"web3", "crypto", "rust", "solana", "zero-knowledge"} <= set(job.tags)
+
+
+def test_parse_ashby_is_remote_overrides_city_location() -> None:
+    payload = {
+        "jobs": [
+            {
+                "id": "a1",
+                "title": "Backend Engineer",
+                "location": "San Francisco, CA",
+                "isRemote": True,
+                "jobUrl": "https://jobs.ashbyhq.com/acme/a1",
+                "descriptionPlain": "Hybrid cloud experience a plus. Annual on-site retreat.",
+            }
+        ]
+    }
+    jobs = parse_ashby(payload, token="acme", now=NOW)
+    assert jobs[0].work_mode == "remote"
+
+
+def test_parse_ashby_workplace_type_mapping() -> None:
+    mapping = {
+        "remote": "remote",
+        "hybrid": "hybrid",
+        "onsite": "onsite",
+        "on_site": "onsite",
+        "on-site": "onsite",
+    }
+    for workplace_type, expected in mapping.items():
+        payload = {
+            "jobs": [
+                {
+                    "id": f"a-{workplace_type}",
+                    "title": "Engineer",
+                    "location": "San Francisco, CA",
+                    "workplaceType": workplace_type,
+                    "jobUrl": f"https://jobs.ashbyhq.com/acme/{workplace_type}",
+                    "descriptionPlain": "Hybrid cloud experience a plus.",
+                }
+            ]
+        }
+        jobs = parse_ashby(payload, token="acme", now=NOW)
+        assert jobs[0].work_mode == expected
+
+
+def test_parse_lever_workplace_type_overrides_city_location() -> None:
+    payload = [
+        {
+            "id": "l1",
+            "text": "Backend Engineer",
+            "hostedUrl": "https://jobs.lever.co/acme/l1",
+            "categories": {"location": "San Francisco, CA"},
+            "workplaceType": "remote",
+            "descriptionPlain": "Hybrid cloud and annual on-site retreat.",
+        }
+    ]
+    jobs = parse_lever(payload, token="acme", now=NOW)
+    assert jobs[0].work_mode == "remote"
+
+
+def test_parse_arbeitnow_remote_flag_overrides_city_location() -> None:
+    payload = {
+        "data": [
+            {
+                "slug": "remote-engineer",
+                "title": "Backend Engineer",
+                "company_name": "Acme",
+                "description": "Hybrid cloud experience. Annual on-site retreat.",
+                "remote": True,
+                "location": "San Francisco, CA",
+                "url": "https://www.arbeitnow.com/jobs/remote-engineer",
+            }
+        ]
+    }
+    jobs = parse_arbeitnow(payload, now=NOW)
+    assert jobs[0].work_mode == "remote"
+
+
+def test_parse_remoteok_stays_remote_despite_description_noise() -> None:
+    payload = [
+        {
+            "id": "remoteok-noise",
+            "position": "Backend Engineer",
+            "company": "Acme",
+            "location": "San Francisco, CA",
+            "description": "Hybrid cloud experience. Annual on-site retreat.",
+            "url": "https://remoteok.com/remote-jobs/remoteok-noise",
+            "apply_url": "https://remoteok.com/remote-jobs/remoteok-noise",
+        }
+    ]
+    jobs = parse_remoteok(payload, now=NOW)
+    assert jobs[0].work_mode == "remote"
+
+
+def test_parse_rss_wwr_stays_remote_despite_description_noise() -> None:
+    rss = """<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel><title>WWR</title>
+<item>
+  <title>Acme: Backend Engineer</title>
+  <link>https://weworkremotely.com/remote-jobs/acme-backend</link>
+  <guid>https://weworkremotely.com/remote-jobs/acme-backend</guid>
+  <description><![CDATA[<p>Hybrid cloud experience. Annual on-site retreat.</p>]]></description>
+</item>
+</channel></rss>"""
+    jobs = parse_rss(rss, source="wwr", label="We Work Remotely", now=NOW)
+    assert jobs[0].work_mode == "remote"
+
+
+def test_greenhouse_url_requests_content() -> None:
+    adapter = GreenhouseAdapter("stripe", "Stripe")
+    assert "?content=true" in adapter.url
+

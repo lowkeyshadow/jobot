@@ -20,6 +20,7 @@ dev = [
 
 [project.scripts]
 jobot-scraper = "jobot_scraper.main:main"
+jobot-discover = "jobot_scraper.discover:cli"
 
 [build-system]
 requires = ["hatchling"]

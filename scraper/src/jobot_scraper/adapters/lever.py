@@ -7,7 +7,7 @@ from typing import Any
 
 from ..http import HttpClient
 from ..models import NormalizedJob
-from .base import Adapter, FetchResult, fetch_payload
+from .base import Adapter, FetchResult, fetch_payload, map_workplace_type
 
 POSTINGS_URL = "https://api.lever.co/v0/postings/{token}?mode=json"
 
@@ -34,6 +34,7 @@ def parse_lever(
         if not apply_url:
             continue
         salary_min, salary_max, salary_currency = _salary(item)
+        work_mode = map_workplace_type(item.get("workplaceType"))
         try:
             job = NormalizedJob.build(
                 source="lever",
@@ -50,6 +51,7 @@ def parse_lever(
                 salary_min=salary_min,
                 salary_max=salary_max,
                 salary_currency=salary_currency,
+                work_mode=work_mode,
                 now=now,
             )
         except ValueError:

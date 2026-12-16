@@ -1,0 +1,20 @@
+{
+  "offers": [
+    {
+      "id": 123,
+      "title": "Frontend Engineer",
+      "company_name": "Personio",
+      "location": "Munich",
+      "city": "Munich",
+      "country": "Germany",
+      "remote": true,
+      "hybrid": false,
+      "department": "Engineering",
+      "tags": ["react", "typescript"],
+      "description": "<p>React and TypeScript.</p>",
+      "published_at": "2026-12-05T09:00:00Z",
+      "careers_url": "https://personio.recruitee.com/o/frontend-engineer",
+      "careers_apply_url": "https://personio.recruitee.com/o/frontend-engineer/apply"
+    }
+  ]
+}

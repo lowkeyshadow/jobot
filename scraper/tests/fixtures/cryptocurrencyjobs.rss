@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Cryptocurrency Jobs</title>
+    <link>https://cryptocurrencyjobs.co</link>
+    <description>Web3 jobs</description>
+    <item>
+      <title>Smart Contract Engineer at Acme Protocol</title>
+      <link>https://cryptocurrencyjobs.co/jobs/acme-smart-contract</link>
+      <guid>https://cryptocurrencyjobs.co/jobs/acme-smart-contract</guid>
+      <pubDate>Mon, 08 Dec 2026 10:00:00 +0000</pubDate>
+      <description><![CDATA[<p>Solidity, Ethereum, and DeFi.</p>]]></description>
+      <category>Engineering</category>
+    </item>
+  </channel>
+</rss>

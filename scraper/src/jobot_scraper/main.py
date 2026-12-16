@@ -22,7 +22,10 @@ from .adapters import (
     GreenhouseAdapter,
     HackerNewsHiringAdapter,
     LeverAdapter,
+    RecruiteeAdapter,
+    RipplingAdapter,
     SmartRecruitersAdapter,
+    WorkableAdapter,
     YCombinatorAdapter,
 )
 from .diff_sync import (
@@ -92,12 +95,72 @@ def parse_shard(spec: str | None) -> tuple[int, int] | None:
     return index, total
 
 
-def load_sources(path: str | os.PathLike[str] | None = None) -> dict[str, Any]:
+DISCOVERED_KEYS = (
+    "greenhouse",
+    "lever",
+    "ashby",
+    "smartrecruiters",
+    "workable",
+    "rippling",
+    "recruitee",
+)
+
+
+def _entry_token(entry: Any) -> str:
+    if isinstance(entry, str):
+        return entry.strip()
+    if isinstance(entry, dict):
+        return str(entry.get("token") or "").strip()
+    return ""
+
+
+def _merge_discovered(
+    config: dict[str, Any], discovered: dict[str, Any]
+) -> dict[str, Any]:
+    for adapter in DISCOVERED_KEYS:
+        extra = discovered.get(adapter)
+        if not isinstance(extra, list) or not extra:
+            continue
+        existing = config.get(adapter)
+        if not isinstance(existing, list):
+            existing = []
+            config[adapter] = existing
+        seen = {
+            token.lower()
+            for token in (_entry_token(entry) for entry in existing)
+            if token
+        }
+        for entry in extra:
+            token = _entry_token(entry)
+            if not token or token.lower() in seen:
+                continue
+            seen.add(token.lower())
+            existing.append(dict(entry) if isinstance(entry, dict) else {"token": entry})
+    return config
+
+
+def load_sources(
+    path: str | os.PathLike[str] | None = None,
+    discovered_path: str | os.PathLike[str] | None = None,
+) -> dict[str, Any]:
     source_path = Path(path) if path else DEFAULT_SOURCES
     with source_path.open(encoding="utf-8") as handle:
         data = json.load(handle)
     if not isinstance(data, dict):
         raise ValueError("sources.json must contain a JSON object")
+    sibling = (
+        Path(discovered_path)
+        if discovered_path
+        else source_path.with_name("discovered_sources.json")
+    )
+    if sibling.exists():
+        try:
+            with sibling.open(encoding="utf-8") as handle:
+                discovered = json.load(handle)
+        except (OSError, json.JSONDecodeError):
+            discovered = {}
+        if isinstance(discovered, dict):
+            _merge_discovered(data, discovered)
     return data
 
 
@@ -111,6 +174,9 @@ def build_adapters(
     factories = {
         "greenhouse": GreenhouseAdapter,
         "lever": LeverAdapter,
+        "workable": WorkableAdapter,
+        "rippling": RipplingAdapter,
+        "recruitee": RecruiteeAdapter,
         "ashby": AshbyAdapter,
         "smartrecruiters": SmartRecruitersAdapter,
         "hn": HackerNewsHiringAdapter,

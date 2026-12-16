@@ -1,0 +1,16 @@
+[
+  {
+    "uuid": "rp-1",
+    "name": "Platform Engineer",
+    "url": "https://ats.rippling.com/rippling/jobs/rp-1",
+    "workLocation": { "label": "Remote - US" },
+    "department": { "label": "Engineering" }
+  },
+  {
+    "uuid": "rp-2",
+    "name": "Product Manager",
+    "url": "https://ats.rippling.com/rippling/jobs/rp-2",
+    "workLocation": null,
+    "department": null
+  }
+]

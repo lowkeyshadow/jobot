@@ -1,0 +1,63 @@
+[
+  {
+    "id": 1,
+    "title": "Software Engineer",
+    "company_name": "Acme",
+    "url": "https://example.com/acme/1",
+    "company_url": "https://example.com/acme",
+    "locations": ["New York, NY", "Remote"],
+    "date_posted": 300,
+    "active": true,
+    "is_visible": true,
+    "category": "Software Engineering",
+    "degrees": ["Computer Science"],
+    "terms": ["Summer 2026"],
+    "sponsorship": "Offers Sponsorship"
+  },
+  {
+    "id": 2,
+    "title": "Inactive Role",
+    "company_name": "Inactive Co",
+    "url": "https://example.com/inactive/2",
+    "locations": ["Remote"],
+    "date_posted": 400,
+    "active": false
+  },
+  {
+    "id": 3,
+    "title": "Hidden Role",
+    "company_name": "Hidden Co",
+    "url": "https://example.com/hidden/3",
+    "locations": ["Remote"],
+    "date_posted": 350,
+    "active": true,
+    "is_visible": false
+  },
+  {
+    "id": 4,
+    "title": "Senior Software Engineer",
+    "company_name": "Senior Co",
+    "url": "https://example.com/senior/4",
+    "locations": ["Remote"],
+    "date_posted": 100,
+    "active": true,
+    "sponsorship": "Does Not Offer Sponsorship"
+  },
+  {
+    "id": 5,
+    "title": "Software Engineer Intern",
+    "company_name": "Intern Co",
+    "url": "https://example.com/intern/5",
+    "locations": [],
+    "date_posted": 200,
+    "active": true
+  },
+  {
+    "id": 6,
+    "title": "Missing URL",
+    "company_name": "No URL Co",
+    "locations": ["Remote"],
+    "date_posted": 500,
+    "active": true
+  }
+]

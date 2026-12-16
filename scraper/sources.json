@@ -6,10 +6,39 @@
     { "token": "reddit", "label": "Reddit" },
     { "token": "gitlab", "label": "GitLab" },
     { "token": "duolingo", "label": "Duolingo" },
-    { "token": "cloudflare", "label": "Cloudflare" }
+    { "token": "cloudflare", "label": "Cloudflare" },
+    { "token": "coinbase", "label": "Coinbase" },
+    { "token": "ripple", "label": "Ripple" },
+    { "token": "consensys", "label": "ConsenSys" },
+    { "token": "fireblocks", "label": "Fireblocks" },
+    { "token": "galaxy", "label": "Galaxy" },
+    { "token": "anthropic", "label": "Anthropic" },
+    { "token": "vercel", "label": "Vercel" },
+    { "token": "tailscale", "label": "Tailscale" },
+    { "token": "grafanalabs", "label": "Grafana Labs" },
+    { "token": "elastic", "label": "Elastic" },
+    { "token": "canonical", "label": "Canonical" },
+    { "token": "planetscale", "label": "PlanetScale" },
+    { "token": "airtable", "label": "Airtable" },
+    { "token": "discord", "label": "Discord" },
+    { "token": "groww", "label": "Groww" },
+    { "token": "mongodb", "label": "MongoDB" },
+    { "token": "okta", "label": "Okta" },
+    { "token": "airbnb", "label": "Airbnb" },
+    { "token": "scaleai", "label": "Scale AI" },
+    { "token": "lyft", "label": "Lyft" },
+    { "token": "pinterest", "label": "Pinterest" },
+    { "token": "twilio", "label": "Twilio" },
+    { "token": "dropbox", "label": "Dropbox" },
+    { "token": "cockroachlabs", "label": "Cockroach Labs" }
   ],
   "lever": [
-    { "token": "palantir", "label": "Palantir" }
+    { "token": "palantir", "label": "Palantir" },
+    { "token": "offchainlabs", "label": "Offchain Labs" },
+    { "token": "binance", "label": "Binance" },
+    { "token": "crypto", "label": "Crypto.com" },
+    { "token": "cred", "label": "CRED" },
+    { "token": "meesho", "label": "Meesho" }
   ],
   "ashby": [
     { "token": "openai", "label": "OpenAI" },
@@ -17,7 +46,32 @@
     { "token": "ramp", "label": "Ramp" },
     { "token": "vanta", "label": "Vanta" },
     { "token": "posthog", "label": "PostHog" },
-    { "token": "notion", "label": "Notion" }
+    { "token": "notion", "label": "Notion" },
+    { "token": "phantom", "label": "Phantom" },
+    { "token": "helius", "label": "Helius" },
+    { "token": "polymarket", "label": "Polymarket" },
+    { "token": "uniswap", "label": "Uniswap" },
+    { "token": "turnkey", "label": "Turnkey" },
+    { "token": "alchemy", "label": "Alchemy" },
+    { "token": "safe", "label": "Safe" },
+    { "token": "resend", "label": "Resend" },
+    { "token": "supabase", "label": "Supabase" },
+    { "token": "modal", "label": "Modal" },
+    { "token": "perplexity", "label": "Perplexity" },
+    { "token": "cohere", "label": "Cohere" },
+    { "token": "triggerdev", "label": "Trigger.dev" },
+    { "token": "elevenlabs", "label": "ElevenLabs" },
+    { "token": "ashby", "label": "Ashby" },
+    { "token": "replit", "label": "Replit" }
+  ],
+  "workable": [
+    { "token": "huggingface", "label": "Hugging Face" }
+  ],
+  "rippling": [
+    { "token": "rippling", "label": "Rippling" }
+  ],
+  "recruitee": [
+    { "token": "personio", "label": "Personio" }
   ],
   "smartrecruiters": [
     { "token": "visa", "label": "Visa" },
@@ -49,6 +103,114 @@
       "kind": "wwr",
       "label": "We Work Remotely",
       "url": "https://weworkremotely.com/categories/remote-programming-jobs.rss"
+    },
+    {
+      "key": "feed:wwr_fullstack",
+      "kind": "wwr_fullstack",
+      "label": "We Work Remotely: Full-Stack",
+      "url": "https://weworkremotely.com/categories/remote-full-stack-programming-jobs.rss"
+    },
+    {
+      "key": "feed:wwr_backend",
+      "kind": "wwr_backend",
+      "label": "We Work Remotely: Back-End",
+      "url": "https://weworkremotely.com/categories/remote-back-end-programming-jobs.rss"
+    },
+    {
+      "key": "feed:wwr_frontend",
+      "kind": "wwr_frontend",
+      "label": "We Work Remotely: Front-End",
+      "url": "https://weworkremotely.com/categories/remote-front-end-programming-jobs.rss"
+    },
+    {
+      "key": "feed:wwr_devops",
+      "kind": "wwr_devops",
+      "label": "We Work Remotely: DevOps",
+      "url": "https://weworkremotely.com/categories/remote-devops-sysadmin-jobs.rss"
+    },
+    {
+      "key": "feed:wwr_product",
+      "kind": "wwr_product",
+      "label": "We Work Remotely: Product",
+      "url": "https://weworkremotely.com/categories/remote-product-jobs.rss"
+    },
+    {
+      "key": "feed:remotive",
+      "kind": "remotive",
+      "label": "Remotive",
+      "url": "https://remotive.com/api/remote-jobs?limit=100"
+    },
+    {
+      "key": "feed:himalayas",
+      "kind": "himalayas",
+      "label": "Himalayas",
+      "url": "https://himalayas.app/jobs/api?limit=50"
+    },
+    {
+      "key": "feed:workingnomads",
+      "kind": "workingnomads",
+      "label": "Working Nomads",
+      "url": "https://www.workingnomads.com/api/exposed_jobs/"
+    },
+    {
+      "key": "feed:simplify_newgrad",
+      "kind": "simplify_newgrad",
+      "label": "Simplify New Grad",
+      "url": "https://raw.githubusercontent.com/SimplifyJobs/New-Grad-Positions/dev/.github/scripts/listings.json"
+    },
+    {
+      "key": "feed:simplify_internships",
+      "kind": "simplify_internships",
+      "label": "Simplify Internships",
+      "url": "https://raw.githubusercontent.com/SimplifyJobs/Summer2026-Internships/dev/.github/scripts/listings.json"
+    },
+    {
+      "key": "feed:cryptocurrencyjobs",
+      "kind": "cryptocurrencyjobs",
+      "label": "Cryptocurrency Jobs",
+      "url": "https://cryptocurrencyjobs.co/index.xml"
+    },
+    {
+      "key": "feed:cryptojobslist",
+      "kind": "cryptojobslist",
+      "label": "CryptoJobsList",
+      "url": "https://cryptojobslist.com/rss"
+    },
+    {
+      "key": "feed:remoteok_junior",
+      "kind": "remoteok",
+      "label": "Remote OK Junior",
+      "url": "https://remoteok.com/api?tag=junior"
+    },
+    {
+      "key": "feed:vanshb_internships",
+      "kind": "vanshb_internships",
+      "label": "VanshB03 Internships",
+      "url": "https://raw.githubusercontent.com/vanshb03/Summer2026-Internships/dev/.github/scripts/listings.json"
+    },
+    {
+      "key": "feed:speedyapply_newgrad_usa",
+      "kind": "speedyapply_newgrad",
+      "label": "SpeedyApply New Grad USA",
+      "url": "https://raw.githubusercontent.com/speedyapply/2026-SWE-College-Jobs/main/NEW_GRAD_USA.md"
+    },
+    {
+      "key": "feed:speedyapply_newgrad_intl",
+      "kind": "speedyapply_newgrad",
+      "label": "SpeedyApply New Grad Intl",
+      "url": "https://raw.githubusercontent.com/speedyapply/2026-SWE-College-Jobs/main/NEW_GRAD_INTL.md"
+    },
+    {
+      "key": "feed:speedyapply_intern_usa",
+      "kind": "speedyapply_internships",
+      "label": "SpeedyApply Internships USA",
+      "url": "https://raw.githubusercontent.com/speedyapply/2026-SWE-College-Jobs/main/README.md"
+    },
+    {
+      "key": "feed:speedyapply_intern_intl",
+      "kind": "speedyapply_internships",
+      "label": "SpeedyApply Internships Intl",
+      "url": "https://raw.githubusercontent.com/speedyapply/2026-SWE-College-Jobs/main/INTERN_INTL.md"
     }
   ],
   "hn": [

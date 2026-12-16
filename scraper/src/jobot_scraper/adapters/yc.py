@@ -15,27 +15,44 @@ from .ashby import parse_ashby
 from .base import Adapter, FetchResult, fetch_payload
 from .greenhouse import parse_greenhouse
 from .lever import parse_lever
+from .recruitee import parse_recruitee
+from .rippling import parse_rippling
 
 HIRING_URL = "https://yc-oss.github.io/api/companies/hiring.json"
-BOARD_PRIORITY: tuple[str, ...] = ("greenhouse", "lever", "ashby")
+BOARD_PRIORITY: tuple[str, ...] = (
+    "greenhouse",
+    "lever",
+    "ashby",
+    "rippling",
+    "recruitee",
+)
 BOARD_URLS: dict[str, str] = {
     "greenhouse": "https://boards-api.greenhouse.io/v1/boards/{slug}/jobs",
     "lever": "https://api.lever.co/v0/postings/{slug}?mode=json",
     "ashby": "https://api.ashbyhq.com/posting-api/job-board/{slug}",
+    "rippling": "https://api.rippling.com/platform/api/ats/v1/board/{slug}/jobs",
+    "recruitee": "https://{slug}.recruitee.com/api/offers/",
 }
-MAX_COMPANIES = 60
+MAX_COMPANIES = 150
 PROBE_TIMEOUT = 8.0
 PROBE_CHUNK = 20
 
-_BATCH_RE = re.compile(r"\A([SW])(\d{2})\Z", re.I)
+_BATCH_RE = re.compile(
+    r"\A(?:([SW])(\d{2})|(winter|spring|summer|fall)\s+(\d{4}))\Z",
+    re.I,
+)
+_FULL_SEASON_ORDER = {"winter": 1, "spring": 2, "summer": 3, "fall": 4}
 
 
 def _batch_key(batch: str) -> tuple[int, int]:
     match = _BATCH_RE.match(str(batch or ""))
     if not match:
         return (0, 0)
-    season, year = match.group(1).upper(), int(match.group(2))
-    return (2000 + year, 2 if season == "S" else 1)
+    short_season, short_year, full_season, full_year = match.groups()
+    if short_season:
+        season = short_season.upper()
+        return (2000 + int(short_year), 2 if season == "S" else 1)
+    return (int(full_year), _FULL_SEASON_ORDER[full_season.lower()])
 
 
 def _is_remote_friendly(company: dict[str, Any]) -> bool:
@@ -86,7 +103,13 @@ def select_companies(
 
 
 def _board_parser(source: str):
-    return {"greenhouse": parse_greenhouse, "lever": parse_lever, "ashby": parse_ashby}[source]
+    return {
+        "greenhouse": parse_greenhouse,
+        "lever": parse_lever,
+        "ashby": parse_ashby,
+        "rippling": parse_rippling,
+        "recruitee": parse_recruitee,
+    }[source]
 
 
 def _board_jobs(
