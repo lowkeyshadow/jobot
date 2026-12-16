@@ -5,6 +5,7 @@ import {
   verifySameOrigin,
 } from "../lib/google-oauth";
 import { deleteSessionByRequest } from "../lib/session";
+import { invalidateRouteCache } from "../lib/routeCache";
 import type { Route } from "./+types/auth.logout";
 
 const NO_STORE = { "cache-control": "no-store" } as const;
@@ -28,4 +29,11 @@ export async function action({ request, context }: Route.ActionArgs) {
 
 export function loader() {
   return redirect("/");
+}
+
+export async function clientAction({
+  serverAction,
+}: Route.ClientActionArgs) {
+  invalidateRouteCache();
+  return serverAction();
 }

@@ -20,6 +20,10 @@ interface FilterBarProps {
   showReset: boolean;
   searchInputRef: RefObject<HTMLInputElement | null>;
   sort: SortOrder;
+  signedIn: boolean;
+  hasInterests: boolean;
+  useInterests: boolean;
+  interestSummary: string | null;
 }
 
 const QUICK_TAGS = [
@@ -87,6 +91,10 @@ export function FilterBar({
   showReset,
   searchInputRef,
   sort,
+  signedIn,
+  hasInterests,
+  useInterests,
+  interestSummary,
 }: FilterBarProps) {
   const formRef = useRef<HTMLFormElement>(null);
   const tagsInputRef = useRef<HTMLInputElement>(null);
@@ -103,6 +111,7 @@ export function FilterBar({
     filters.days ?? "",
     filters.salaryOnly ? "1" : "0",
     sort,
+    useInterests ? "1" : "0",
   ].join("|");
 
   useEffect(() => {
@@ -159,6 +168,34 @@ export function FilterBar({
             </kbd>
           </span>
         </div>
+
+        {signedIn && hasInterests ? (
+          <label className="cursor-pointer">
+            <input
+              type="checkbox"
+              name="interests"
+              value="1"
+              defaultChecked={useInterests}
+              onChange={submit}
+              className="peer sr-only"
+            />
+            <span
+              className={`${pillClass} ${
+                useInterests ? pillActive : pillIdle
+              } peer-checked:border-accent peer-checked:bg-accent-soft peer-checked:text-accent`}
+            >
+              My Interests
+            </span>
+          </label>
+        ) : signedIn && !hasInterests ? (
+          <Link
+            to="/profile#interests"
+            prefetch="intent"
+            className="inline-flex h-7 items-center rounded-md border border-hairline bg-surface-1 px-2.5 font-mono text-[11px] text-heading hover:bg-surface-hover"
+          >
+            Set interests
+          </Link>
+        ) : null}
 
         <div
           role="group"
@@ -258,6 +295,19 @@ export function FilterBar({
           </select>
         </label>
       </div>
+
+      {useInterests && interestSummary ? (
+        <div className="flex w-full flex-wrap items-center gap-2 border border-hairline bg-surface-1 px-2 py-1.5 font-mono text-[11px] text-muted">
+          <span>Active interests: {interestSummary}</span>
+          <Link
+            to="/profile#interests"
+            prefetch="intent"
+            className="inline-flex h-5 items-center rounded border border-hairline bg-surface-2 px-1.5 font-mono text-[10px] text-heading hover:bg-surface-hover"
+          >
+            Edit
+          </Link>
+        </div>
+      ) : null}
 
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <div

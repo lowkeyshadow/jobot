@@ -1,9 +1,15 @@
-import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, sql, type SQL } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import { drizzle, type DrizzleD1Database } from "drizzle-orm/d1";
 import * as schema from "./schema";
 import { ingestRuns, jobs, sources, type JobRow, type NewJobRow } from "./schema";
 import { sanitizeFtsQuery } from "../lib/fts";
+import {
+  buildInterestFilterConditions,
+  buildOrFtsQuery,
+  hasConfiguredInterests,
+  type UserInterests,
+} from "../lib/interests";
 import type {
   IngestJob,
   IngestPayload,
@@ -12,10 +18,10 @@ import type {
 } from "../lib/validation";
 
 const JOB_COLUMNS_PER_ROW = 25;
-const MAX_BOUND_PARAMS = 100;
-const JOB_INSERT_CHUNK_SIZE = Math.floor(MAX_BOUND_PARAMS / JOB_COLUMNS_PER_ROW);
-const EXPIRE_CHUNK_SIZE = MAX_BOUND_PARAMS - 10;
-const BATCH_STATEMENT_LIMIT = 50;
+const SAFE_BOUND_PARAMS = 90;
+const JOB_INSERT_CHUNK_SIZE = Math.floor(SAFE_BOUND_PARAMS / JOB_COLUMNS_PER_ROW);
+const EXPIRE_CHUNK_SIZE = 80;
+const BATCH_STATEMENT_LIMIT = 25;
 
 export type Database = DrizzleD1Database<typeof schema>;
 
@@ -54,30 +60,77 @@ export interface JobPage {
   hasPrev: boolean;
 }
 
+export interface JobsQueryOptions {
+  excludeHiddenForUserId?: string;
+  interests?: UserInterests | null;
+}
+
 export async function queryJobs(
   db: Database,
   input: JobsQueryInput,
+  options: JobsQueryOptions = {},
 ): Promise<JobPage> {
-  const conditions = [eq(jobs.isActive, true)];
+  const conditions: SQL[] = [eq(jobs.isActive, true)];
+  let ftsQuery: string | undefined;
 
-  if (input.mode) {
-    conditions.push(eq(jobs.workMode, input.mode));
-  }
-  if (input.role) {
-    conditions.push(eq(jobs.roleCategory, input.role));
-  }
-  if (input.region) {
-    conditions.push(eq(jobs.region, input.region));
-  }
-  if (input.exp) {
-    if (input.exp === "beginner") {
+  const interests = options.interests ?? null;
+  const useInterests = Boolean(
+    interests && hasConfiguredInterests(interests),
+  );
+
+  if (useInterests && interests) {
+    const effective = mergeInputIntoInterests(input, interests);
+    const userFtsQuery = sanitizeFtsQuery([
+      input.q ?? "",
+      ...input.tags,
+    ].join(" "));
+    const skillsFtsQuery = buildOrFtsQuery(effective.skills);
+    const conditionInterests = { ...effective, skills: [] };
+    const interestConditions = buildInterestFilterConditions(
+      conditionInterests,
+    );
+    for (const condition of interestConditions) {
+      if (condition) {
+        conditions.push(condition);
+      }
+    }
+    if (userFtsQuery && skillsFtsQuery) {
+      ftsQuery = `(${userFtsQuery}) AND (${skillsFtsQuery})`;
+    } else if (userFtsQuery) {
+      ftsQuery = userFtsQuery;
+    } else if (skillsFtsQuery) {
+      ftsQuery = skillsFtsQuery;
+    }
+  } else {
+    if (input.mode) {
+      conditions.push(eq(jobs.workMode, input.mode));
+    }
+    if (input.role) {
+      conditions.push(eq(jobs.roleCategory, input.role));
+    }
+    if (input.region) {
+      conditions.push(eq(jobs.region, input.region));
+    }
+    if (input.exp) {
+      if (input.exp === "beginner") {
+        conditions.push(
+          inArray(jobs.experienceLevel, ["internship", "entry"]),
+        );
+      } else {
+        conditions.push(eq(jobs.experienceLevel, input.exp));
+      }
+    }
+    if (input.salaryOnly) {
       conditions.push(
-        inArray(jobs.experienceLevel, ["internship", "entry"]),
+        sql`(jobs.salary_min IS NOT NULL OR jobs.salary_max IS NOT NULL)`,
       );
-    } else {
-      conditions.push(eq(jobs.experienceLevel, input.exp));
+    }
+    const query = sanitizeFtsQuery([input.q ?? "", ...input.tags].join(" "));
+    if (query) {
+      ftsQuery = query;
     }
   }
+
   if (input.source) {
     conditions.push(eq(jobs.source, input.source));
   }
@@ -87,13 +140,13 @@ export async function queryJobs(
     ).toISOString();
     conditions.push(sql`jobs.posted_at >= ${cutoff}`);
   }
-  if (input.salaryOnly) {
+
+  if (options.excludeHiddenForUserId) {
     conditions.push(
-      sql`(jobs.salary_min IS NOT NULL OR jobs.salary_max IS NOT NULL)`,
+      sql`NOT EXISTS (SELECT 1 FROM user_job_states WHERE user_id = ${options.excludeHiddenForUserId} AND job_id = jobs.id AND state = 'hidden')`,
     );
   }
 
-  const ftsQuery = sanitizeFtsQuery([input.q ?? "", ...input.tags].join(" "));
   if (ftsQuery) {
     conditions.push(
       sql`jobs.rowid IN (SELECT rowid FROM jobs_fts WHERE jobs_fts MATCH ${ftsQuery})`,
@@ -141,6 +194,28 @@ export async function queryJobs(
   };
 }
 
+function mergeInputIntoInterests(
+  input: JobsQueryInput,
+  interests: UserInterests,
+): UserInterests {
+  const merged: UserInterests = { ...interests };
+  if (input.mode) {
+    merged.workModes = [input.mode];
+  }
+  if (input.role) {
+    merged.roles = [input.role];
+  }
+  if (input.region) {
+    merged.regions = [input.region];
+  }
+  if (input.exp) {
+    merged.experienceLevels =
+      input.exp === "beginner" ? ["internship", "entry"] : [input.exp];
+  }
+  merged.salaryOnly = input.salaryOnly || interests.salaryOnly;
+  return merged;
+}
+
 export interface RadarSourceSummary {
   key: string;
   label: string;
@@ -158,44 +233,95 @@ export interface RadarTelemetry {
   sources: RadarSourceSummary[];
 }
 
+export interface GetRadarTelemetryOptions {
+  includeSources?: boolean;
+  activeJobsCount?: number;
+}
+
+interface SourceAggregateRow {
+  totalSources: number;
+  activeSources: number;
+}
+
 export async function getRadarTelemetry(
   db: Database,
+  options: GetRadarTelemetryOptions = {},
 ): Promise<RadarTelemetry> {
-  const [activeRows, sourceRows, runRows] = await Promise.all([
-    db
-      .select({ count: sql<number>`count(*)` })
-      .from(jobs)
-      .where(eq(jobs.isActive, true)),
-    db
-      .select({
-        key: sources.key,
-        label: sources.label,
-        activeCount: sources.activeCount,
-        lastStatus: sources.lastStatus,
-        lastRunAt: sources.lastRunAt,
-      })
-      .from(sources)
-      .orderBy(desc(sources.activeCount), sources.key),
-    db
-      .select({
-        startedAt: ingestRuns.startedAt,
-        finishedAt: ingestRuns.finishedAt,
-        status: ingestRuns.status,
-      })
-      .from(ingestRuns)
-      .orderBy(desc(ingestRuns.startedAt))
-      .limit(1),
+  const includeSources = options.includeSources ?? true;
+
+  const activeJobsPromise: Promise<number> =
+    typeof options.activeJobsCount === "number"
+      ? Promise.resolve(options.activeJobsCount)
+      : (async () => {
+          const rows = await db
+            .select({ count: sql<number>`count(*)` })
+            .from(jobs)
+            .where(eq(jobs.isActive, true));
+          return Number(rows[0]?.count ?? 0);
+        })();
+
+  const sourceQuery = includeSources
+    ? db
+        .select({
+          key: sources.key,
+          label: sources.label,
+          activeCount: sources.activeCount,
+          lastStatus: sources.lastStatus,
+          lastRunAt: sources.lastRunAt,
+        })
+        .from(sources)
+        .orderBy(desc(sources.activeCount), sources.key)
+    : db
+        .select({
+          totalSources: sql<number>`count(*)`,
+          activeSources: sql<number>`coalesce(sum(case when ${sources.activeCount} > 0 then 1 else 0 end), 0)`,
+        })
+        .from(sources);
+
+  const runQuery = db
+    .select({
+      startedAt: ingestRuns.startedAt,
+      finishedAt: ingestRuns.finishedAt,
+      status: ingestRuns.status,
+    })
+    .from(ingestRuns)
+    .orderBy(desc(ingestRuns.startedAt))
+    .limit(1);
+
+  const [activeJobs, sourceResult, runResult] = await Promise.all([
+    activeJobsPromise,
+    sourceQuery,
+    runQuery,
   ]);
 
-  const lastRun = runRows[0];
+  const lastRun = runResult[0];
+
+  if (includeSources) {
+    const sourceRows = sourceResult as unknown as RadarSourceSummary[];
+    return {
+      lastIngestAt: lastRun?.finishedAt ?? lastRun?.startedAt ?? null,
+      lastIngestStatus: lastRun?.status ?? null,
+      activeJobs,
+      activeSources: sourceRows.filter((source) => source.activeCount > 0)
+        .length,
+      totalSources: sourceRows.length,
+      sources: sourceRows,
+    };
+  }
+
+  const aggregateRows = sourceResult as unknown as SourceAggregateRow[];
+  const aggregate = aggregateRows[0] ?? {
+    totalSources: 0,
+    activeSources: 0,
+  };
 
   return {
     lastIngestAt: lastRun?.finishedAt ?? lastRun?.startedAt ?? null,
     lastIngestStatus: lastRun?.status ?? null,
-    activeJobs: Number(activeRows[0]?.count ?? 0),
-    activeSources: sourceRows.filter((source) => source.activeCount > 0).length,
-    totalSources: sourceRows.length,
-    sources: sourceRows,
+    activeJobs,
+    activeSources: Number(aggregate.activeSources ?? 0),
+    totalSources: Number(aggregate.totalSources ?? 0),
+    sources: [],
   };
 }
 
@@ -221,6 +347,7 @@ export async function applyIngestBatch(
         .values(chunk.map(toJobRow))
         .onConflictDoUpdate({
           target: jobs.id,
+          setWhere: sql`excluded.content_hash != jobs.content_hash OR jobs.is_active = 0`,
           set: {
             contentHash: sql`excluded.content_hash`,
             source: sql`excluded.source`,

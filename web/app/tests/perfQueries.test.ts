@@ -1,0 +1,291 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { getDb, getRadarTelemetry } from "../db/queries";
+import { formatSalary } from "../lib/format";
+import {
+  emptyUserInterests,
+  findInterestRecommendationsForUser,
+  loadUserSavedJobs,
+  type UserInterests,
+} from "../lib/interests";
+import { emptyRadarFilters, type Radar } from "../lib/radars";
+import { loadUserSyncState } from "../lib/session";
+import { createD1Mock, type D1Mock } from "./d1Mock";
+
+const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
+
+function makeEnv(mock: D1Mock): Env {
+  return { DB: mock.d1 } as unknown as Env;
+}
+
+function insertUser(mock: D1Mock, id: string, theme = "dark"): void {
+  const now = new Date().toISOString();
+  mock.raw
+    .prepare(
+      `INSERT INTO users (id, email, theme, created_at, updated_at, last_login_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    )
+    .run(id, `${id}@example.com`, theme, now, now, now);
+}
+
+function insertJob(
+  mock: D1Mock,
+  seed: {
+    id: string;
+    company: string;
+    firstSeenAt: string;
+    descriptionHtml?: string;
+    descriptionSnippet?: string;
+    roleCategory?: string;
+    tags?: string[];
+  },
+): void {
+  const tags = seed.tags ?? [];
+  mock.raw
+    .prepare(
+      `INSERT INTO jobs (
+        id, content_hash, source, external_id, company, company_slug, title,
+        location, work_mode, region, role_category, experience_level,
+        tags_json, tags_text, salary_min, salary_max, salary_currency,
+        apply_url, source_url, description_snippet, description_html,
+        posted_at, first_seen_at, last_seen_at, is_active
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      seed.id,
+      `hash-${seed.id}`,
+      "greenhouse",
+      "",
+      seed.company,
+      seed.company.toLowerCase().replace(/\s+/g, "-"),
+      `${seed.company} Engineer`,
+      "Remote",
+      "remote",
+      "global",
+      seed.roleCategory ?? "backend",
+      "senior",
+      JSON.stringify(tags),
+      tags.join(" "),
+      null,
+      null,
+      null,
+      `https://example.com/apply/${seed.id}`,
+      "",
+      seed.descriptionSnippet ?? "Snippet",
+      seed.descriptionHtml ?? "<p>Full HTML description</p>",
+      seed.firstSeenAt,
+      seed.firstSeenAt,
+      seed.firstSeenAt,
+      1,
+    );
+}
+
+describe("DB & backend performance optimizations", () => {
+  let mock: D1Mock;
+  let env: Env;
+
+  beforeEach(() => {
+    mock = createD1Mock();
+    env = makeEnv(mock);
+  });
+
+  afterEach(() => {
+    mock.close();
+  });
+
+  it("getRadarTelemetry skips jobs count and source list when includeSources is false and activeJobsCount is provided", async () => {
+    mock.raw
+      .prepare(
+        `INSERT INTO sources (key, adapter, label, enabled, last_run_at, last_status, active_count)
+         VALUES (?, ?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        "src-a",
+        "greenhouse",
+        "Source A",
+        1,
+        "2026-06-01T10:00:00.000Z",
+        "ok",
+        10,
+        "src-b",
+        "ashby",
+        "Source B",
+        1,
+        "2026-06-01T10:00:00.000Z",
+        "ok",
+        0,
+      );
+    mock.raw
+      .prepare(
+        `INSERT INTO ingest_runs (started_at, finished_at, status, fetched_count, inserted_count, updated_count, expired_count, duration_ms)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        "2026-06-01T09:55:00.000Z",
+        "2026-06-01T10:00:00.000Z",
+        "success",
+        10,
+        2,
+        1,
+        0,
+        500,
+      );
+
+    const db = getDb(env.DB);
+    const before = mock.prepareCount();
+    const telemetry = await getRadarTelemetry(db, {
+      includeSources: false,
+      activeJobsCount: 42,
+    });
+    const preparesUsed = mock.prepareCount() - before;
+
+    expect(preparesUsed).toBe(2);
+    expect(telemetry).toEqual({
+      lastIngestAt: "2026-06-01T10:00:00.000Z",
+      lastIngestStatus: "success",
+      activeJobs: 42,
+      activeSources: 1,
+      totalSources: 2,
+      sources: [],
+    });
+
+    const fullBefore = mock.prepareCount();
+    const fullTelemetry = await getRadarTelemetry(db);
+    expect(mock.prepareCount() - fullBefore).toBe(3);
+    expect(fullTelemetry.sources).toHaveLength(2);
+    expect(fullTelemetry.activeJobs).toBe(0);
+  });
+
+  it("loadUserSavedJobs omits descriptionHtml when includeDescriptionHtml is false", async () => {
+    insertUser(mock, "user-1");
+    insertJob(mock, {
+      id: "job-saved-1",
+      company: "Acme",
+      firstSeenAt: "2026-05-01T00:00:00.000Z",
+      descriptionSnippet: "Short summary",
+      descriptionHtml: "<p>Heavy HTML body</p>",
+    });
+    mock.raw
+      .prepare(
+        `INSERT INTO user_job_states (user_id, job_id, state, updated_at)
+         VALUES (?, ?, ?, ?)`,
+      )
+      .run("user-1", "job-saved-1", "saved", "2026-05-02T00:00:00.000Z");
+
+    const slim = await loadUserSavedJobs(env, "user-1", {
+      includeDescriptionHtml: false,
+    });
+    expect(slim).toHaveLength(1);
+    expect(slim[0]?.job.descriptionHtml).toBe("");
+    expect(slim[0]?.job.descriptionSnippet).toBe("Short summary");
+    expect(slim[0]?.savedAt).toBe("2026-05-02T00:00:00.000Z");
+
+    const full = await loadUserSavedJobs(env, "user-1");
+    expect(full[0]?.job.descriptionHtml).toBe("<p>Heavy HTML body</p>");
+  });
+
+  it("findInterestRecommendationsForUser reuses interests/radars, omits descriptionHtml, and skips companyFirstSeen for jobs >7d old", async () => {
+    insertUser(mock, "user-1");
+    const now = Date.now();
+    const oldFirstSeen = new Date(now - 10 * DAY_MS).toISOString();
+    insertJob(mock, {
+      id: "job-old-1",
+      company: "OldCorp",
+      roleCategory: "backend",
+      tags: ["rust"],
+      firstSeenAt: oldFirstSeen,
+      descriptionSnippet: "Build Rust APIs",
+      descriptionHtml: "<p>Very large HTML payload</p>",
+    });
+
+    const interests: UserInterests = {
+      ...emptyUserInterests(),
+      roles: ["backend"],
+      companies: ["oldcorp"],
+    };
+    const radars: Radar[] = [
+      {
+        id: "radar-1",
+        name: "Rust",
+        builtin: false,
+        createdAt: oldFirstSeen,
+        filters: { ...emptyRadarFilters(), tags: ["rust"] },
+      },
+    ];
+
+    const beforeOld = mock.prepareCount();
+    const oldResult = await findInterestRecommendationsForUser(env, "user-1", {
+      includeDescriptionHtml: false,
+      interests,
+      radars,
+    });
+    const oldPrepares = mock.prepareCount() - beforeOld;
+
+    // Only the jobs query executes: interests, radars, and companyFirstSeen are skipped.
+    expect(oldPrepares).toBe(1);
+    expect(oldResult.jobs).toHaveLength(1);
+    expect(oldResult.jobs[0]?.job.id).toBe("job-old-1");
+    expect(oldResult.jobs[0]?.job.descriptionHtml).toBe("");
+    expect(oldResult.jobs[0]?.isNewCompany).toBe(false);
+    expect(oldResult.jobs[0]?.reasons).toContain("radar:Rust");
+
+    // When a matching job is within 7 days, companyFirstSeen query runs as expected.
+    insertJob(mock, {
+      id: "job-new-1",
+      company: "NewCorp",
+      roleCategory: "backend",
+      firstSeenAt: new Date(now - 2 * DAY_MS).toISOString(),
+    });
+    const recentInterests: UserInterests = {
+      ...emptyUserInterests(),
+      roles: ["backend"],
+    };
+
+    const beforeNew = mock.prepareCount();
+    const newResult = await findInterestRecommendationsForUser(env, "user-1", {
+      includeDescriptionHtml: false,
+      interests: recentInterests,
+      radars: [],
+    });
+    const newPrepares = mock.prepareCount() - beforeNew;
+
+    expect(newPrepares).toBe(2);
+    const newCorpEntry = newResult.jobs.find(
+      (entry) => entry.job.id === "job-new-1",
+    );
+    expect(newCorpEntry?.isNewCompany).toBe(true);
+    expect(newCorpEntry?.job.descriptionHtml).toBe("");
+  });
+
+  it("loadUserSyncState batches its 3 queries in a single db.batch call", async () => {
+    insertUser(mock, "user-1", "light");
+    const state = await loadUserSyncState(env, "user-1");
+
+    expect(state.theme).toBe("light");
+    expect(mock.batchSizes).toEqual([3]);
+  });
+
+  it("formatSalary formats valid and fallback currencies consistently", () => {
+    expect(
+      formatSalary({
+        salaryMin: 100_000,
+        salaryMax: 150_000,
+        salaryCurrency: "usd",
+      }),
+    ).toBe("$100K–$150K");
+    expect(
+      formatSalary({
+        salaryMin: 80_000,
+        salaryMax: null,
+        salaryCurrency: "EUR",
+      }),
+    ).toBe("€80K+");
+    expect(
+      formatSalary({
+        salaryMin: null,
+        salaryMax: 90_000,
+        salaryCurrency: "ZZZ",
+      }),
+    ).toBe("up to ZZZ 90K");
+  });
+});

@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, or, sql, type SQL } from "drizzle-orm";
 import { getDb } from "../db/queries";
 import {
   jobs,
@@ -26,9 +26,10 @@ const MAX_SKILLS = 50;
 const MAX_COMPANIES = 50;
 const MAX_SKILL_LENGTH = 64;
 const MAX_COMPANY_LENGTH = 256;
-const RECENT_CANDIDATE_LIMIT = 100;
-const FTS_CANDIDATE_LIMIT = 60;
 const MAX_RECOMMENDATIONS = 20;
+const MAX_COMPANY_FILTER = 35;
+const MAX_INTEREST_QUERY_LIMIT = 200;
+const MAX_SAMPLE_JOBS = 3;
 const COMPANY_LOOKUP_CHUNK_SIZE = 80;
 
 const HOUR_MS = 60 * 60 * 1000;
@@ -64,6 +65,16 @@ export interface UserInterests {
   updatedAt: string;
 }
 
+export interface SavedJobsOptions {
+  includeDescriptionHtml?: boolean;
+}
+
+export interface RecommendationOptions {
+  includeDescriptionHtml?: boolean;
+  interests?: UserInterests;
+  radars?: readonly Radar[];
+}
+
 export interface SavedJobEntry {
   job: JobRow;
   savedAt: string;
@@ -85,6 +96,27 @@ export interface ScoreJobOptions {
   now?: number;
   companyFirstSeenAt?: string | null;
   lastCheckedAt?: string | null;
+}
+
+export interface RecommendedCompany {
+  company: string;
+  companySlug: string;
+  matchCount: number;
+  topScore: number;
+  isNewCompany: boolean;
+  isWatched: boolean;
+  latestFirstSeenAt: string;
+  latestPostedAt: string;
+  workModes: WorkMode[];
+  regions: Region[];
+  roles: RoleCategory[];
+  reasons: string[];
+  sampleJobs: RecommendedJob[];
+}
+
+export interface InterestRecommendations {
+  jobs: RecommendedJob[];
+  companies: RecommendedCompany[];
 }
 
 export function emptyUserInterests(): UserInterests {
@@ -238,23 +270,169 @@ export async function markInterestsChecked(
   return nowIso;
 }
 
+type SlimJobRow = Omit<JobRow, "descriptionHtml">;
+
+function slimJobColumns() {
+  return {
+    id: jobs.id,
+    contentHash: jobs.contentHash,
+    source: jobs.source,
+    externalId: jobs.externalId,
+    company: jobs.company,
+    companySlug: jobs.companySlug,
+    title: jobs.title,
+    location: jobs.location,
+    workMode: jobs.workMode,
+    region: jobs.region,
+    roleCategory: jobs.roleCategory,
+    experienceLevel: jobs.experienceLevel,
+    tagsJson: jobs.tagsJson,
+    tagsText: jobs.tagsText,
+    salaryMin: jobs.salaryMin,
+    salaryMax: jobs.salaryMax,
+    salaryCurrency: jobs.salaryCurrency,
+    applyUrl: jobs.applyUrl,
+    sourceUrl: jobs.sourceUrl,
+    descriptionSnippet: jobs.descriptionSnippet,
+    postedAt: jobs.postedAt,
+    firstSeenAt: jobs.firstSeenAt,
+    lastSeenAt: jobs.lastSeenAt,
+    isActive: jobs.isActive,
+  };
+}
+
+function withEmptyDescriptionHtml(row: SlimJobRow): JobRow {
+  return { ...row, descriptionHtml: "" };
+}
+
 export async function loadUserSavedJobs(
   env: Env,
   userId: string,
+  options: SavedJobsOptions = {},
 ): Promise<SavedJobEntry[]> {
-  const rows = await getDb(env.DB)
-    .select({ job: jobs, savedAt: userJobStates.updatedAt })
+  const includeDescriptionHtml = options.includeDescriptionHtml ?? true;
+  const db = getDb(env.DB);
+  const where = and(
+    eq(userJobStates.userId, userId),
+    eq(userJobStates.state, "saved"),
+  );
+
+  if (includeDescriptionHtml) {
+    const rows = await db
+      .select({ job: jobs, savedAt: userJobStates.updatedAt })
+      .from(userJobStates)
+      .innerJoin(jobs, eq(jobs.id, userJobStates.jobId))
+      .where(where)
+      .orderBy(desc(userJobStates.updatedAt));
+
+    return rows.map((row) => ({ job: row.job, savedAt: row.savedAt }));
+  }
+
+  const rows = await db
+    .select({ job: slimJobColumns(), savedAt: userJobStates.updatedAt })
     .from(userJobStates)
     .innerJoin(jobs, eq(jobs.id, userJobStates.jobId))
-    .where(
-      and(
-        eq(userJobStates.userId, userId),
-        eq(userJobStates.state, "saved"),
-      ),
-    )
+    .where(where)
     .orderBy(desc(userJobStates.updatedAt));
 
-  return rows.map((row) => ({ job: row.job, savedAt: row.savedAt }));
+  return rows.map((row) => ({
+    job: withEmptyDescriptionHtml(row.job),
+    savedAt: row.savedAt,
+  }));
+}
+
+export function buildOrFtsQuery(skills: readonly string[]): string {
+  const seen = new Set<string>();
+  const clauses: string[] = [];
+  for (const skill of skills) {
+    const sanitized = sanitizeFtsQuery(skill);
+    if (!sanitized || seen.has(sanitized)) {
+      continue;
+    }
+    seen.add(sanitized);
+    const tokenCount = sanitized.split(" AND ").length;
+    clauses.push(tokenCount > 1 ? `(${sanitized})` : sanitized);
+  }
+  if (clauses.length > 25) {
+    return clauses.slice(0, 25).join(" OR ");
+  }
+  return clauses.join(" OR ");
+}
+
+export function buildInterestFilterConditions(
+  interests: UserInterests,
+): SQL[] {
+  const conditions: SQL[] = [];
+
+  if (interests.roles.length > 0) {
+    conditions.push(inArray(jobs.roleCategory, interests.roles));
+  }
+  if (interests.workModes.length > 0) {
+    conditions.push(inArray(jobs.workMode, interests.workModes));
+  }
+  if (interests.regions.length > 0) {
+    conditions.push(inArray(jobs.region, interests.regions));
+  }
+  if (interests.experienceLevels.length > 0) {
+    conditions.push(
+      inArray(jobs.experienceLevel, interests.experienceLevels),
+    );
+  }
+  if (interests.salaryOnly) {
+    conditions.push(
+      sql`(jobs.salary_min IS NOT NULL OR jobs.salary_max IS NOT NULL)`,
+    );
+  }
+  if (interests.skills.length > 0) {
+    const ftsQuery = buildOrFtsQuery(interests.skills);
+    if (ftsQuery) {
+      conditions.push(
+        sql`jobs.rowid IN (SELECT rowid FROM jobs_fts WHERE jobs_fts MATCH ${ftsQuery})`,
+      );
+    }
+  }
+  if (interests.companies.length > 0) {
+    const keys = interests.companies.slice(0, MAX_COMPANY_FILTER);
+    const companyConds = keys.map(
+      (key) =>
+        or(
+          eq(sql`lower(${jobs.company})`, key),
+          eq(sql`lower(${jobs.companySlug})`, key),
+        ),
+    );
+    const companyCondition = or(...companyConds);
+    if (companyCondition) {
+      conditions.push(companyCondition);
+    }
+  }
+
+  return conditions;
+}
+
+export function buildInterestSummary(interests: UserInterests): string {
+  const parts: string[] = [];
+  if (interests.roles.length > 0) {
+    parts.push(`roles: ${interests.roles.join(", ")}`);
+  }
+  if (interests.workModes.length > 0) {
+    parts.push(`modes: ${interests.workModes.join(", ")}`);
+  }
+  if (interests.regions.length > 0) {
+    parts.push(`regions: ${interests.regions.join(", ")}`);
+  }
+  if (interests.experienceLevels.length > 0) {
+    parts.push(`exp: ${interests.experienceLevels.join(", ")}`);
+  }
+  if (interests.skills.length > 0) {
+    parts.push(`skills: ${interests.skills.join(", ")}`);
+  }
+  if (interests.companies.length > 0) {
+    parts.push(`companies: ${interests.companies.join(", ")}`);
+  }
+  if (interests.salaryOnly) {
+    parts.push("salary only");
+  }
+  return parts.join(" · ");
 }
 
 export function scoreJobAgainstInterests(
@@ -297,31 +475,6 @@ export function scoreJobAgainstInterests(
   if (!hasConfiguredInterests(interests)) {
     return base;
   }
-  if (interests.salaryOnly && !hasSalary(job)) {
-    return base;
-  }
-
-  const reasons: string[] = [];
-  let score = 0;
-
-  if (interests.roles.includes(job.roleCategory as RoleCategory)) {
-    score += SCORE_ROLE;
-    reasons.push("role");
-  }
-  if (interests.workModes.includes(job.workMode as WorkMode)) {
-    score += SCORE_WORK_MODE;
-    reasons.push("work_mode");
-  }
-  if (interests.regions.includes(job.region as Region)) {
-    score += SCORE_REGION;
-    reasons.push("region");
-  }
-  if (
-    interests.experienceLevels.includes(job.experienceLevel as ExperienceLevel)
-  ) {
-    score += SCORE_EXPERIENCE;
-    reasons.push("experience");
-  }
 
   const tags = parseTags(job.tagsJson);
   const tokens = textTokens(
@@ -330,6 +483,45 @@ export function scoreJobAgainstInterests(
     job.descriptionSnippet,
     ...tags,
   );
+
+  if (!interestDimensionsMatch(job, interests, tags, tokens)) {
+    return base;
+  }
+
+  const reasons: string[] = [];
+  let score = 0;
+
+  if (
+    interests.roles.length > 0 &&
+    interests.roles.includes(job.roleCategory as RoleCategory)
+  ) {
+    score += SCORE_ROLE;
+    reasons.push("role");
+  }
+  if (
+    interests.workModes.length > 0 &&
+    interests.workModes.includes(job.workMode as WorkMode)
+  ) {
+    score += SCORE_WORK_MODE;
+    reasons.push("work_mode");
+  }
+  if (
+    interests.regions.length > 0 &&
+    interests.regions.includes(job.region as Region)
+  ) {
+    score += SCORE_REGION;
+    reasons.push("region");
+  }
+  if (
+    interests.experienceLevels.length > 0 &&
+    interests.experienceLevels.includes(
+      job.experienceLevel as ExperienceLevel,
+    )
+  ) {
+    score += SCORE_EXPERIENCE;
+    reasons.push("experience");
+  }
+
   let skillMatches = 0;
   for (const skill of interests.skills) {
     if (tags.includes(skill) || tokens.has(skill)) {
@@ -388,77 +580,148 @@ export function scoreJobAgainstInterests(
   };
 }
 
-export async function findRecommendedJobsForUser(
+function interestDimensionsMatch(
+  job: JobRow,
+  interests: UserInterests,
+  tags: readonly string[],
+  tokens: ReadonlySet<string>,
+): boolean {
+  if (
+    interests.roles.length > 0 &&
+    !interests.roles.includes(job.roleCategory as RoleCategory)
+  ) {
+    return false;
+  }
+  if (
+    interests.workModes.length > 0 &&
+    !interests.workModes.includes(job.workMode as WorkMode)
+  ) {
+    return false;
+  }
+  if (
+    interests.regions.length > 0 &&
+    !interests.regions.includes(job.region as Region)
+  ) {
+    return false;
+  }
+  if (
+    interests.experienceLevels.length > 0 &&
+    !interests.experienceLevels.includes(
+      job.experienceLevel as ExperienceLevel,
+    )
+  ) {
+    return false;
+  }
+  if (interests.salaryOnly && !hasSalary(job)) {
+    return false;
+  }
+  if (interests.skills.length > 0) {
+    let skillMatches = 0;
+    for (const skill of interests.skills) {
+      if (tags.includes(skill) || tokens.has(skill)) {
+        skillMatches += 1;
+      }
+    }
+    if (skillMatches === 0) {
+      return false;
+    }
+  }
+  if (interests.companies.length > 0) {
+    const companyKey = job.company.toLowerCase();
+    const slugKey = job.companySlug.toLowerCase();
+    const matched =
+      (companyKey.length > 0 && interests.companies.includes(companyKey)) ||
+      (slugKey.length > 0 && interests.companies.includes(slugKey));
+    if (!matched) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function compareRecommendedJobs(
+  a: RecommendedJob,
+  b: RecommendedJob,
+): number {
+  if (a.isNewSinceCheck !== b.isNewSinceCheck) {
+    return a.isNewSinceCheck ? -1 : 1;
+  }
+  if (a.score !== b.score) {
+    return b.score - a.score;
+  }
+  if (a.job.firstSeenAt !== b.job.firstSeenAt) {
+    return a.job.firstSeenAt < b.job.firstSeenAt ? 1 : -1;
+  }
+  if (a.job.postedAt !== b.job.postedAt) {
+    return a.job.postedAt < b.job.postedAt ? 1 : -1;
+  }
+  return 0;
+}
+
+export async function findInterestRecommendationsForUser(
   env: Env,
   userId: string,
-): Promise<RecommendedJob[]> {
+  options: RecommendationOptions = {},
+): Promise<InterestRecommendations> {
   const db = getDb(env.DB);
   const nowMs = Date.now();
-  const interests = await loadUserInterests(env, userId);
+  const includeDescriptionHtml = options.includeDescriptionHtml ?? true;
+  const interests = options.interests ?? (await loadUserInterests(env, userId));
   if (!hasConfiguredInterests(interests)) {
-    return [];
+    return { jobs: [], companies: [] };
   }
 
-  const ftsQuery = buildOrFtsQuery(interests.skills);
+  const interestConditions = buildInterestFilterConditions(interests);
+  const where = and(
+    eq(jobs.isActive, true),
+    sql`NOT EXISTS (SELECT 1 FROM user_job_states WHERE user_id = ${userId} AND job_id = jobs.id AND state = 'hidden')`,
+    ...interestConditions,
+  );
 
-  const [recentRows, ftsRows, hiddenRows, radarRows] = await Promise.all([
-    db
-      .select()
-      .from(jobs)
-      .where(eq(jobs.isActive, true))
-      .orderBy(desc(jobs.firstSeenAt))
-      .limit(RECENT_CANDIDATE_LIMIT),
-    ftsQuery
-      ? db
-          .select()
-          .from(jobs)
-          .where(
-            and(
-              eq(jobs.isActive, true),
-              sql`jobs.rowid IN (SELECT rowid FROM jobs_fts WHERE jobs_fts MATCH ${ftsQuery})`,
-            ),
-          )
-          .orderBy(desc(jobs.firstSeenAt))
-          .limit(FTS_CANDIDATE_LIMIT)
-      : Promise.resolve([] as JobRow[]),
-    db
-      .select({ jobId: userJobStates.jobId })
-      .from(userJobStates)
-      .where(
-        and(
-          eq(userJobStates.userId, userId),
-          eq(userJobStates.state, "hidden"),
-        ),
-      ),
-    db.select().from(userRadars).where(eq(userRadars.userId, userId)),
-  ]);
+  const rowsPromise: Promise<JobRow[]> = includeDescriptionHtml
+    ? db
+        .select()
+        .from(jobs)
+        .where(where)
+        .orderBy(desc(jobs.firstSeenAt), desc(jobs.postedAt))
+        .limit(MAX_INTEREST_QUERY_LIMIT)
+    : db
+        .select(slimJobColumns())
+        .from(jobs)
+        .where(where)
+        .orderBy(desc(jobs.firstSeenAt), desc(jobs.postedAt))
+        .limit(MAX_INTEREST_QUERY_LIMIT)
+        .then((slimRows) => slimRows.map(withEmptyDescriptionHtml));
 
-  const hiddenIds = new Set(hiddenRows.map((row) => row.jobId));
-  const candidates = new Map<string, JobRow>();
-  for (const row of recentRows) {
-    candidates.set(row.id, row);
-  }
-  for (const row of ftsRows) {
-    candidates.set(row.id, row);
-  }
-  for (const id of hiddenIds) {
-    candidates.delete(id);
-  }
-  if (candidates.size === 0) {
-    return [];
-  }
+  const radarsPromise: Promise<readonly Radar[]> = options.radars
+    ? Promise.resolve(options.radars)
+    : db
+        .select()
+        .from(userRadars)
+        .where(eq(userRadars.userId, userId))
+        .then((radarRows) =>
+          radarRows.map((row) => ({
+            id: row.id,
+            name: row.name,
+            filters: parseRadarFilters(row.filtersJson),
+            builtin: false,
+            createdAt: row.createdAt,
+          })),
+        );
 
-  const radars: Radar[] = radarRows.map((row) => ({
-    id: row.id,
-    name: row.name,
-    filters: parseRadarFilters(row.filtersJson),
-    builtin: false,
-    createdAt: row.createdAt,
-  }));
+  const [rows, radars] = await Promise.all([rowsPromise, radarsPromise]);
 
-  const companyKeys = new Set<string>(interests.companies);
-  for (const job of candidates.values()) {
-    const key = job.company.toLowerCase();
+  const companyKeys = new Set<string>();
+  for (const row of rows) {
+    const firstSeenMs = Date.parse(row.firstSeenAt);
+    if (
+      !Number.isFinite(firstSeenMs) ||
+      nowMs - firstSeenMs < 0 ||
+      nowMs - firstSeenMs > NEW_COMPANY_WINDOW_MS
+    ) {
+      continue;
+    }
+    const key = row.company.toLowerCase();
     if (key) {
       companyKeys.add(key);
     }
@@ -491,8 +754,8 @@ export async function findRecommendedJobsForUser(
       ),
     );
 
-    for (const companyRows of chunkRows) {
-      for (const row of companyRows) {
+    for (const rowsForChunk of chunkRows) {
+      for (const row of rowsForChunk) {
         const existing = companyFirstSeen.get(row.company);
         if (!existing || row.firstSeenAt < existing) {
           companyFirstSeen.set(row.company, row.firstSeenAt);
@@ -502,36 +765,126 @@ export async function findRecommendedJobsForUser(
   }
 
   const recommended: RecommendedJob[] = [];
-  for (const job of candidates.values()) {
-    const score = scoreJobAgainstInterests(job, interests, {
+  for (const row of rows) {
+    const score = scoreJobAgainstInterests(row, interests, {
       radars,
       now: nowMs,
-      companyFirstSeenAt: companyFirstSeen.get(job.company.toLowerCase()) ?? null,
+      companyFirstSeenAt:
+        companyFirstSeen.get(row.company.toLowerCase()) ?? null,
       lastCheckedAt: interests.lastCheckedAt,
     });
     if (score.score <= 0) {
       continue;
     }
-    recommended.push({ job, ...score });
+    recommended.push({ job: row, ...score });
   }
 
-  recommended.sort((a, b) => {
-    if (a.isNewSinceCheck !== b.isNewSinceCheck) {
-      return a.isNewSinceCheck ? -1 : 1;
+  recommended.sort(compareRecommendedJobs);
+
+  const groups = new Map<string, RecommendedJob[]>();
+  for (const entry of recommended) {
+    const key =
+      entry.job.companySlug.toLowerCase() || entry.job.company.toLowerCase();
+    const group = groups.get(key);
+    if (group) {
+      group.push(entry);
+    } else {
+      groups.set(key, [entry]);
     }
-    if (a.score !== b.score) {
-      return b.score - a.score;
+  }
+
+  const companies: RecommendedCompany[] = [];
+  for (const entries of groups.values()) {
+    const first = entries[0];
+    let topScore = 0;
+    let isNewCompany = false;
+    let latestFirstSeenAt = "";
+    let latestPostedAt = "";
+    const reasons: string[] = [];
+    const workModes: WorkMode[] = [];
+    const regions: Region[] = [];
+    const roles: RoleCategory[] = [];
+
+    for (const entry of entries) {
+      if (entry.score > topScore) {
+        topScore = entry.score;
+      }
+      if (entry.isNewCompany) {
+        isNewCompany = true;
+      }
+      if (entry.job.firstSeenAt > latestFirstSeenAt) {
+        latestFirstSeenAt = entry.job.firstSeenAt;
+      }
+      if (entry.job.postedAt > latestPostedAt) {
+        latestPostedAt = entry.job.postedAt;
+      }
+      for (const reason of entry.reasons) {
+        if (!reasons.includes(reason)) {
+          reasons.push(reason);
+        }
+      }
+      const mode = entry.job.workMode as WorkMode;
+      if (!workModes.includes(mode)) {
+        workModes.push(mode);
+      }
+      const region = entry.job.region as Region;
+      if (!regions.includes(region)) {
+        regions.push(region);
+      }
+      const role = entry.job.roleCategory as RoleCategory;
+      if (!roles.includes(role)) {
+        roles.push(role);
+      }
     }
-    if (a.job.firstSeenAt !== b.job.firstSeenAt) {
-      return a.job.firstSeenAt < b.job.firstSeenAt ? 1 : -1;
+
+    const key = first.job.companySlug.toLowerCase() || first.job.company.toLowerCase();
+    const isWatched =
+      interests.companies.includes(key) ||
+      interests.companies.includes(first.job.company.toLowerCase()) ||
+      interests.companies.includes(first.job.companySlug.toLowerCase());
+
+    companies.push({
+      company: first.job.company,
+      companySlug: first.job.companySlug,
+      matchCount: entries.length,
+      topScore,
+      isNewCompany,
+      isWatched,
+      latestFirstSeenAt,
+      latestPostedAt,
+      workModes,
+      regions,
+      roles,
+      reasons,
+      sampleJobs: entries.slice(0, MAX_SAMPLE_JOBS),
+    });
+  }
+
+  companies.sort((a, b) => {
+    if (a.topScore !== b.topScore) {
+      return b.topScore - a.topScore;
     }
-    if (a.job.postedAt !== b.job.postedAt) {
-      return a.job.postedAt < b.job.postedAt ? 1 : -1;
+    if (a.matchCount !== b.matchCount) {
+      return b.matchCount - a.matchCount;
+    }
+    if (a.latestFirstSeenAt !== b.latestFirstSeenAt) {
+      return a.latestFirstSeenAt < b.latestFirstSeenAt ? 1 : -1;
     }
     return 0;
   });
 
-  return recommended.slice(0, MAX_RECOMMENDATIONS);
+  return {
+    jobs: recommended.slice(0, MAX_RECOMMENDATIONS),
+    companies: companies.slice(0, MAX_RECOMMENDATIONS),
+  };
+}
+
+export async function findRecommendedJobsForUser(
+  env: Env,
+  userId: string,
+): Promise<RecommendedJob[]> {
+  const result = await findInterestRecommendationsForUser(env, userId);
+  return result.jobs;
 }
 
 function jobMatchesRadarFilters(
@@ -587,14 +940,6 @@ function jobMatchesRadarFilters(
     }
   }
   return true;
-}
-
-function buildOrFtsQuery(skills: readonly string[]): string {
-  const sanitized = sanitizeFtsQuery(skills.join(" "));
-  if (!sanitized) {
-    return "";
-  }
-  return sanitized.replace(/ AND /g, " OR ");
 }
 
 function parseRadarFilters(value: string): RadarFilters {

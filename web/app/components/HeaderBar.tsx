@@ -27,6 +27,7 @@ interface HeaderBarProps {
   theme: ThemeMode;
   user?: HeaderUser | null;
   isNavigating?: boolean;
+  isNavigatingProfile?: boolean;
   onSelectRadar: (id: string) => void;
   onSaveRadar: () => void;
   onDeleteRadar: (id: string) => void;
@@ -52,6 +53,7 @@ export function HeaderBar({
   theme,
   user = null,
   isNavigating = false,
+  isNavigatingProfile = false,
   onSelectRadar,
   onSaveRadar,
   onDeleteRadar,
@@ -315,8 +317,14 @@ export function HeaderBar({
           {user ? (
             <Link
               to="/profile"
+              prefetch="intent"
+              aria-busy={isNavigatingProfile}
               aria-label={`Open profile for ${userLabel(user)}`}
-              className="flex h-8 max-w-[12rem] items-center gap-1.5 rounded-full border border-hairline bg-surface-1 pl-1 pr-2.5 text-[11px] text-heading hover:bg-surface-hover"
+              className={`flex h-8 max-w-[12rem] items-center gap-1.5 rounded-full border pl-1 pr-2.5 text-[11px] text-heading hover:bg-surface-hover ${
+                isNavigatingProfile
+                  ? "border-accent bg-accent-soft opacity-80"
+                  : "border-hairline bg-surface-1"
+              }`}
             >
               {user.avatarUrl ? (
                 <img
@@ -333,6 +341,11 @@ export function HeaderBar({
                 </span>
               )}
               <span className="truncate font-medium">{userLabel(user)}</span>
+              {isNavigatingProfile ? (
+                <span aria-hidden="true" className="animate-pulse font-mono text-accent">
+                  …
+                </span>
+              ) : null}
             </Link>
           ) : (
             <a

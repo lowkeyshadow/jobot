@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import type { JobRow } from "../db/schema";
 import {
   formatExperienceLabel,
@@ -26,7 +27,10 @@ export function JobDetailInspector({
   onToggleSave,
   onToggleHide,
 }: JobDetailInspectorProps) {
-  const safeDescription = job ? sanitizeHtml(job.descriptionHtml) : "";
+  const safeDescription = useMemo(
+    () => (job ? sanitizeHtml(job.descriptionHtml) : ""),
+    [job],
+  );
   const attributionUrl = job
     ? job.sourceUrl || job.applyUrl
     : undefined;

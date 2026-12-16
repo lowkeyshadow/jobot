@@ -1,13 +1,23 @@
-import { useEffect, useMemo, useState } from "react";
-import { Form, Link, redirect } from "react-router";
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  Form,
+  Link,
+  redirect,
+  useActionData,
+  useLocation,
+  useNavigation,
+  useRevalidator,
+} from "react-router";
 import { formatRelativeTime, formatSalary } from "../lib/format";
 import {
-  findRecommendedJobsForUser,
+  findInterestRecommendationsForUser,
+  hasConfiguredInterests,
   loadUserInterests,
   loadUserSavedJobs,
   markInterestsChecked,
   normalizeUserInterests,
   saveUserInterests,
+  type RecommendedCompany,
   type RecommendedJob,
   type SavedJobEntry,
   type UserInterests,
@@ -24,6 +34,18 @@ import {
   type Radar,
 } from "../lib/radars";
 import {
+  createUserApiKey,
+  listUserApiKeys,
+  revokeUserApiKey,
+  type CreatedApiKey,
+  type PublicApiKey,
+} from "../lib/mcp/auth";
+import {
+  listUserOAuthConnections,
+  revokeUserOAuthConnection,
+  type OAuthConnection,
+} from "../lib/mcp/oauth";
+import {
   deleteUserAccount,
   getSessionFromRequest,
   listUserSessions,
@@ -35,6 +57,14 @@ import {
   type PublicSession,
   type UserSyncState,
 } from "../lib/session";
+import {
+  consumeRouteRevalidating,
+  getCachedRouteData,
+  getRouteCacheVersion,
+  invalidateRouteCache,
+  markRouteRevalidating,
+  setCachedRouteData,
+} from "../lib/routeCache";
 import {
   EXPERIENCE_LEVELS,
   REGIONS,
@@ -67,9 +97,13 @@ interface SignedInData {
   authError: string | null;
   savedJobs: SavedJobEntry[];
   recommendations: RecommendedJob[];
+  recommendedCompanies: RecommendedCompany[];
   interests: UserInterests;
   syncState: UserSyncState;
   sessions: PublicSession[];
+  apiKeys: PublicApiKey[];
+  oauthConnections: OAuthConnection[];
+  mcpUrl: string;
 }
 
 const ROLE_LABELS: Record<RoleCategory, string> = {
@@ -92,22 +126,23 @@ const MODE_LABELS: Record<WorkMode, string> = {
   unknown: "Unknown",
 };
 
-const REGION_LABELS: Record<Region, string> = {
+const REGION_LABELS: Record<string, string> = {
   global: "Anywhere (Global)",
-  us: "US / N. America",
-  eu: "EU / UK / EMEA",
-  india: "India",
+  us: "US / N. America (PST-EST)",
+  eu: "EU / UK / EMEA (CET/GMT)",
+  india: "India (IST)",
   apac: "APAC",
   latam: "LATAM",
   other: "Other",
 };
 
-const EXPERIENCE_LABELS: Record<ExperienceLevel, string> = {
+const EXPERIENCE_LABELS: Record<string, string> = {
+  beginner: "Fresher / 0-1 yrs & Intern",
   internship: "Internship",
-  entry: "Entry",
-  junior_mid: "Junior / Mid",
-  mid: "Mid",
-  senior: "Senior",
+  entry: "0-1 yrs / Entry",
+  junior_mid: "1-3 yrs",
+  mid: "3-5 yrs",
+  senior: "5+ yrs / Senior",
   unspecified: "Unspecified",
 };
 
@@ -123,10 +158,13 @@ const REASON_LABELS: Record<string, string> = {
   new_since_check: "New since check",
 };
 
+const NO_STORE = { "cache-control": "no-store" } as const;
+
 const RECOMMENDATION_FILTERS = [
   { id: "all", label: "All matches" },
   { id: "new_discovery", label: "New discoveries" },
   { id: "new_company", label: "New companies" },
+  { id: "companies", label: "Recommended companies" },
 ] as const;
 
 type RecommendationFilter = (typeof RECOMMENDATION_FILTERS)[number]["id"];
@@ -159,14 +197,24 @@ export async function loader({ request, context }: Route.LoaderArgs) {
   }
 
   const userId = session.user.id;
-  const [savedJobs, recommendations, interests, syncState, sessions] =
+  const mcpUrl = `${url.origin}/mcp`;
+  const [savedJobs, interests, syncState, sessions, apiKeys, oauthConnections] =
     await Promise.all([
-      loadUserSavedJobs(env, userId),
-      findRecommendedJobsForUser(env, userId),
+      loadUserSavedJobs(env, userId, { includeDescriptionHtml: false }),
       loadUserInterests(env, userId),
       loadUserSyncState(env, userId),
       listUserSessions(env, userId),
+      listUserApiKeys(env, userId),
+      listUserOAuthConnections(env, userId),
     ]);
+
+  const recommendationResult = hasConfiguredInterests(interests)
+    ? await findInterestRecommendationsForUser(env, userId, {
+        includeDescriptionHtml: false,
+        interests,
+        radars: syncState.radars,
+      })
+    : { jobs: [], companies: [] };
 
   context.cloudflare.ctx.waitUntil(markInterestsChecked(env, userId));
 
@@ -176,11 +224,44 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     oauthConfigured,
     authError,
     savedJobs,
-    recommendations,
+    recommendations: recommendationResult.jobs,
+    recommendedCompanies: recommendationResult.companies,
     interests,
     syncState,
     sessions,
+    apiKeys,
+    oauthConnections,
+    mcpUrl,
   } satisfies SignedInData;
+}
+
+export async function clientLoader({
+  request,
+  serverLoader,
+}: Route.ClientLoaderArgs) {
+  const url = new URL(request.url);
+  const key = url.pathname + url.search;
+
+  if (!consumeRouteRevalidating(key)) {
+    const cached = getCachedRouteData<Awaited<ReturnType<typeof serverLoader>>>(
+      key,
+    );
+    if (cached) {
+      return cached.data;
+    }
+  }
+
+  const version = getRouteCacheVersion();
+  const data = await serverLoader();
+  setCachedRouteData(key, data, version);
+  return data;
+}
+
+export async function clientAction({
+  serverAction,
+}: Route.ClientActionArgs) {
+  invalidateRouteCache();
+  return serverAction();
 }
 
 export async function action({ request, context }: Route.ActionArgs) {
@@ -271,6 +352,28 @@ export async function action({ request, context }: Route.ActionArgs) {
       );
       return redirect("/?account_deleted=1", { headers });
     }
+    case "create_mcp_key": {
+      const name = String(formData.get("name") ?? "").trim();
+      if (!name) {
+        return redirect("/profile");
+      }
+      const key = await createUserApiKey(env, userId, name);
+      return Response.json({ ok: true, key }, { headers: NO_STORE });
+    }
+    case "revoke_mcp_key": {
+      const keyId = String(formData.get("keyId") ?? "").trim();
+      if (keyId) {
+        await revokeUserApiKey(env, userId, keyId);
+      }
+      return redirect("/profile");
+    }
+    case "revoke_oauth_connection": {
+      const tokenId = String(formData.get("tokenId") ?? "").trim();
+      if (tokenId) {
+        await revokeUserOAuthConnection(env, userId, tokenId);
+      }
+      return redirect("/profile");
+    }
     default:
       return redirect("/profile");
   }
@@ -279,7 +382,35 @@ export async function action({ request, context }: Route.ActionArgs) {
 export default function Profile({ loaderData }: Route.ComponentProps) {
   const [recommendationFilter, setRecommendationFilter] =
     useState<RecommendationFilter>("all");
+  const navigation = useNavigation();
+  const location = useLocation();
+  const revalidator = useRevalidator();
+  const isNavigating = navigation.state !== "idle";
+  const isNavigatingBack =
+    isNavigating && navigation.location?.pathname === "/";
+  const routeKey = location.pathname + location.search;
+  const revalidatedKeyRef = useRef<string | null>(null);
   const activeTheme = loaderData.user ? loaderData.syncState.theme : null;
+
+  useEffect(() => {
+    if (revalidatedKeyRef.current && revalidatedKeyRef.current !== routeKey) {
+      revalidatedKeyRef.current = null;
+    }
+    const cached = getCachedRouteData<typeof loaderData>(routeKey);
+    if (!cached) {
+      setCachedRouteData(routeKey, loaderData, getRouteCacheVersion());
+      return;
+    }
+    if (!cached.isStale) {
+      revalidatedKeyRef.current = null;
+      return;
+    }
+    if (revalidator.state === "idle" && revalidatedKeyRef.current !== routeKey) {
+      revalidatedKeyRef.current = routeKey;
+      markRouteRevalidating(routeKey);
+      void revalidator.revalidate();
+    }
+  }, [routeKey, loaderData, revalidator]);
 
   useEffect(() => {
     if (!activeTheme) {
@@ -290,6 +421,9 @@ export default function Profile({ loaderData }: Route.ComponentProps) {
   }, [activeTheme]);
 
   const recommendations = loaderData.user ? loaderData.recommendations : [];
+  const recommendedCompanies = loaderData.user
+    ? loaderData.recommendedCompanies
+    : [];
   const filteredRecommendations = useMemo(
     () =>
       recommendations.filter((entry) => {
@@ -320,7 +454,13 @@ export default function Profile({ loaderData }: Route.ComponentProps) {
     interests,
     syncState,
     sessions,
+    apiKeys,
+    oauthConnections,
+    mcpUrl,
   } = loaderData;
+
+  const actionData = useActionData<{ ok: true; key: CreatedApiKey } | undefined>();
+  const createdKey = actionData?.key ?? null;
 
   return (
     <div className="min-h-screen bg-surface">
@@ -328,6 +468,7 @@ export default function Profile({ loaderData }: Route.ComponentProps) {
         <div className="mx-auto flex w-full max-w-[1200px] flex-wrap items-center gap-3 px-3 py-2 sm:px-5">
           <Link
             to="/"
+            prefetch="intent"
             className="font-mono text-[11px] font-semibold uppercase tracking-[0.28em] text-accent"
           >
             Jobot
@@ -337,14 +478,30 @@ export default function Profile({ loaderData }: Route.ComponentProps) {
           </span>
           <Link
             to="/"
-            className="ml-auto inline-flex h-7 items-center rounded-md border border-hairline bg-surface-1 px-2.5 font-mono text-[11px] text-heading hover:bg-surface-hover"
+            prefetch="intent"
+            aria-busy={isNavigatingBack}
+            className={`ml-auto inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 font-mono text-[11px] hover:bg-surface-hover ${
+              isNavigatingBack
+                ? "border-accent bg-accent-soft text-accent"
+                : "border-hairline bg-surface-1 text-heading"
+            }`}
           >
-            ← Back to radar
+            <span>← Back to radar</span>
+            {isNavigatingBack ? (
+              <span aria-hidden="true" className="animate-pulse">
+                …
+              </span>
+            ) : null}
           </Link>
         </div>
       </header>
 
-      <main className="mx-auto w-full max-w-[1200px] space-y-4 px-3 py-4 sm:px-5">
+      <main
+        aria-busy={isNavigating}
+        className={`mx-auto w-full max-w-[1200px] space-y-4 px-3 py-4 sm:px-5 ${
+          isNavigating ? "opacity-60 transition-opacity" : ""
+        }`}
+      >
         <section className="rounded-lg border border-hairline bg-surface-1 p-4">
           <div className="flex flex-wrap items-center gap-3">
             {user.avatarUrl ? (
@@ -378,7 +535,11 @@ export default function Profile({ loaderData }: Route.ComponentProps) {
                 {sessions.length} {sessions.length === 1 ? "session" : "sessions"}
               </span>
             </div>
-            <Form method="post" action="/auth/logout">
+            <Form
+              method="post"
+              action="/auth/logout"
+              onSubmit={() => invalidateRouteCache()}
+            >
               <button type="submit" className={buttonClass}>
                 Sign out
               </button>
@@ -419,7 +580,7 @@ export default function Profile({ loaderData }: Route.ComponentProps) {
         <section className="rounded-lg border border-hairline bg-surface-1">
           <div className="flex flex-wrap items-center gap-2 border-b border-hairline px-3 py-2">
             <h2 className="text-sm font-semibold text-heading">
-              Recommended Jobs based on Interests
+              Recommendations based on Interests
             </h2>
             <div
               role="tablist"
@@ -445,7 +606,24 @@ export default function Profile({ loaderData }: Route.ComponentProps) {
             </div>
           </div>
 
-          {recommendations.length === 0 ? (
+          {recommendationFilter === "companies" ? (
+            recommendedCompanies.length === 0 ? (
+              <p className="px-3 py-4 text-sm text-body">
+                {recommendations.length === 0
+                  ? "Add a few interests below to start matching companies."
+                  : "No recommended companies yet. Adjust your interests below or check back after the nightly scrape."}
+              </p>
+            ) : (
+              <ul className="m-0 list-none p-0">
+                {recommendedCompanies.map((entry) => (
+                  <RecommendedCompanyRow
+                    key={entry.companySlug || entry.company}
+                    entry={entry}
+                  />
+                ))}
+              </ul>
+            )
+          ) : recommendations.length === 0 ? (
             <p className="px-3 py-4 text-sm text-body">
               Add a few interests below to start matching jobs.
             </p>
@@ -484,7 +662,7 @@ export default function Profile({ loaderData }: Route.ComponentProps) {
           )}
         </section>
 
-        <section className="rounded-lg border border-hairline bg-surface-1">
+        <section id="interests" className="rounded-lg border border-hairline bg-surface-1">
           <div className="flex flex-wrap items-center gap-2 border-b border-hairline px-3 py-2">
             <h2 className="text-sm font-semibold text-heading">Interests</h2>
             <span className="ml-auto font-mono text-[10px] text-muted">
@@ -672,6 +850,158 @@ export default function Profile({ loaderData }: Route.ComponentProps) {
             </div>
           </div>
         </section>
+
+        <section className="rounded-lg border border-hairline bg-surface-1">
+          <div className="border-b border-hairline px-3 py-2">
+            <h2 className="text-sm font-semibold text-heading">
+              AI &amp; MCP Connectors
+            </h2>
+          </div>
+          <div className="space-y-4 p-3">
+            <div className="rounded-md border border-hairline bg-surface p-3">
+              <p className="font-mono text-[10px] uppercase tracking-wide text-muted">
+                Remote MCP URL
+              </p>
+              <div className="mt-1 flex items-center gap-2">
+                <span className="flex-1 truncate font-mono text-xs text-body">
+                  {mcpUrl}
+                </span>
+                <button
+                  type="button"
+                  className={buttonClass}
+                  onClick={() => {
+                    void navigator.clipboard.writeText(mcpUrl);
+                  }}
+                >
+                  Copy URL
+                </button>
+              </div>
+              <p className="mt-2 font-mono text-[11px] text-body break-all">
+                JOBOT_API_KEY={'<key>'} npx @jobot/mcp-server --url {mcpUrl}
+              </p>
+            </div>
+
+            <div className="rounded-md border border-hairline bg-surface p-3">
+              <div className="flex flex-wrap items-center gap-2 border-b border-hairline pb-2">
+                <h3 className="text-sm font-semibold text-heading">
+                  API Keys
+                </h3>
+              </div>
+              <Form method="post" className="mt-3 flex flex-wrap items-end gap-2">
+                <input type="hidden" name="intent" value="create_mcp_key" />
+                <label className="flex flex-col gap-1 font-mono text-[10px] uppercase tracking-wide text-muted">
+                  Name
+                  <input
+                    name="name"
+                    defaultValue=""
+                    maxLength={80}
+                    className={fieldClass}
+                  />
+                </label>
+                <button type="submit" className={accentButtonClass}>
+                  Create key
+                </button>
+              </Form>
+              {createdKey ? (
+                <div className="mt-3 rounded-md border border-hairline bg-surface p-3">
+                  <p className="font-mono text-[10px] uppercase tracking-wide text-muted">
+                    New API key (shown once)
+                  </p>
+                  <div className="mt-1 flex items-center gap-2">
+                    <span className="flex-1 truncate font-mono text-xs text-body break-all">
+                      {createdKey.token}
+                    </span>
+                    <button
+                      type="button"
+                      className={buttonClass}
+                      onClick={() => {
+                        void navigator.clipboard.writeText(createdKey.token);
+                      }}
+                    >
+                      Copy key
+                    </button>
+                  </div>
+                  <p className="mt-1 font-mono text-[10px] text-muted">
+                    Prefix: {createdKey.keyPrefix}
+                  </p>
+                </div>
+              ) : null}
+              <ul className="m-0 list-none mt-3 space-y-1 p-0">
+                {apiKeys.length === 0 ? (
+                  <p className="px-3 py-2 text-xs text-muted">
+                    No API keys yet. Create one to access the MCP server from
+                    scripts or external clients.
+                  </p>
+                ) : (
+                  apiKeys.map((key) => (
+                    <li
+                      key={key.id}
+                      className="flex flex-wrap items-center gap-2 rounded-md border border-hairline bg-surface px-2 py-1.5"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate font-mono text-[11px] text-body">
+                          {key.name}
+                        </p>
+                        <p className="font-mono text-[10px] tabular-nums text-muted">
+                          {key.keyPrefix} · created{" "}
+                          {new Date(key.createdAt).toLocaleDateString()}
+                          {key.revokedAt ? ` · revoked ${new Date(key.revokedAt).toLocaleDateString()}` : null}
+                        </p>
+                      </div>
+                      {!key.revokedAt ? (
+                        <Form method="post">
+                          <input type="hidden" name="intent" value="revoke_mcp_key" />
+                          <input type="hidden" name="keyId" value={key.id} />
+                          <button type="submit" className={dangerButtonClass}>
+                            Revoke key
+                          </button>
+                        </Form>
+                      ) : null}
+                    </li>
+                  ))
+                )}
+              </ul>
+            </div>
+
+            <div className="rounded-md border border-hairline bg-surface p-3">
+              <div className="flex flex-wrap items-center gap-2 border-b border-hairline pb-2">
+                <h3 className="text-sm font-semibold text-heading">
+                  Connected apps
+                </h3>
+              </div>
+              <ul className="m-0 list-none mt-2 space-y-1 p-0">
+                {oauthConnections.length === 0 ? (
+                  <p className="px-3 py-2 text-xs text-muted">
+                    No connected OAuth apps yet.
+                  </p>
+                ) : (
+                  oauthConnections.map((connection) => (
+                    <li
+                      key={connection.id}
+                      className="flex flex-wrap items-center gap-2 rounded-md border border-hairline bg-surface px-2 py-1.5"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate font-mono text-[11px] text-body">
+                          {connection.clientName}
+                        </p>
+                        <p className="font-mono text-[10px] tabular-nums text-muted">
+                          {connection.scope} · {connection.resource}
+                        </p>
+                      </div>
+                      <Form method="post">
+                        <input type="hidden" name="intent" value="revoke_oauth_connection" />
+                        <input type="hidden" name="tokenId" value={connection.id} />
+                        <button type="submit" className={dangerButtonClass}>
+                          Revoke access
+                        </button>
+                      </Form>
+                    </li>
+                  ))
+                )}
+              </ul>
+            </div>
+          </div>
+        </section>
       </main>
     </div>
   );
@@ -720,6 +1050,7 @@ function SignedOut({
 
           <Link
             to="/"
+            prefetch="intent"
             className="mt-4 inline-block font-mono text-[11px] text-muted underline underline-offset-2 hover:text-heading"
           >
             Back to jobs
@@ -813,6 +1144,91 @@ function RecommendationRow({ entry }: { entry: RecommendedJob }) {
           </button>
         </Form>
       </div>
+    </li>
+  );
+}
+
+function RecommendedCompanyRow({ entry }: { entry: RecommendedCompany }) {
+  const reasons = Array.from(new Set(entry.reasons));
+
+  return (
+    <li className="border-b border-hairline px-3 py-2.5 last:border-b-0">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className="text-sm font-semibold text-heading">
+          {entry.company}
+        </span>
+        {entry.isNewCompany ? (
+          <span className="rounded border border-accent bg-accent-soft px-1 py-0.5 font-mono text-[9px] uppercase tracking-wide text-accent">
+            NEW COMPANY
+          </span>
+        ) : null}
+        {entry.isWatched ? (
+          <span className="rounded border border-hairline bg-surface-2 px-1 py-0.5 font-mono text-[9px] uppercase tracking-wide text-remote">
+            WATCHED
+          </span>
+        ) : null}
+      </div>
+
+      <p className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-xs text-body">
+        <span>
+          {entry.matchCount}{" "}
+          {entry.matchCount === 1 ? "matching role" : "matching roles"}
+        </span>
+        <span aria-hidden="true" className="text-muted">
+          ·
+        </span>
+        <span>
+          {entry.workModes.map((mode) => MODE_LABELS[mode] ?? mode).join(", ")}
+        </span>
+        <span aria-hidden="true" className="text-muted">
+          ·
+        </span>
+        <span>
+          {entry.regions.map((region) => REGION_LABELS[region] ?? region).join(", ")}
+        </span>
+        <span aria-hidden="true" className="text-muted">
+          ·
+        </span>
+        <span>latest {formatRelativeTime(entry.latestFirstSeenAt)}</span>
+      </p>
+
+      {reasons.length > 0 ? (
+        <div className="mt-1.5 flex flex-wrap items-center gap-1">
+          {reasons.map((reason) => (
+            <span
+              key={reason}
+              className="rounded-sm bg-accent-soft px-1.5 py-0.5 font-mono text-[10px] text-accent"
+            >
+              {formatReason(reason)}
+            </span>
+          ))}
+        </div>
+      ) : null}
+
+      {entry.sampleJobs.length > 0 ? (
+        <ul className="mt-2 m-0 list-none space-y-1 p-0">
+          {entry.sampleJobs.map((sample) => (
+            <li key={sample.job.id}>
+              <a
+                href={sample.job.applyUrl}
+                target="_blank"
+                rel="noreferrer noopener"
+                className={buttonClass}
+              >
+                {sample.job.title}
+              </a>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+
+      <Link
+        to={`/?q=${encodeURIComponent(entry.company)}&interests=1`}
+        prefetch="intent"
+        className="mt-2 inline-flex h-7 items-center rounded-md border border-hairline bg-surface-1 px-2.5 font-mono text-[11px] text-heading hover:bg-surface-hover"
+      >
+        View on radar →
+      </Link>
     </li>
   );
 }

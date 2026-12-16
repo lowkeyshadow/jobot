@@ -27,6 +27,11 @@ const REQUIRED_TABLES = [
   "user_radars",
   "user_job_states",
   "user_interests",
+  "user_api_keys",
+  "oauth_clients",
+  "oauth_pending_requests",
+  "oauth_authorization_codes",
+  "oauth_access_tokens",
 ];
 const REQUIRED_INDEXES = [
   "idx_jobs_active_posted",
@@ -38,12 +43,21 @@ const REQUIRED_INDEXES = [
   "idx_jobs_last_seen",
   "idx_jobs_active_first_seen",
   "idx_jobs_company_first_seen",
+  "idx_jobs_active_remote_first",
+  "idx_jobs_company_lower_first_seen",
+  "idx_jobs_active_company_lower",
+  "idx_jobs_active_company_slug_lower",
   "idx_ingest_runs_started",
   "idx_oauth_accounts_user",
   "idx_sessions_user",
   "idx_sessions_expires",
   "idx_user_radars_user",
   "idx_user_job_states_user_state",
+  "idx_user_api_keys_user",
+  "idx_oauth_pending_expires",
+  "idx_oauth_codes_expires",
+  "idx_oauth_tokens_user",
+  "idx_oauth_tokens_prev_refresh",
 ];
 
 const errors = [];

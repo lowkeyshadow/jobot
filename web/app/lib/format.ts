@@ -62,6 +62,39 @@ export interface SalaryParts {
   salaryCurrency: string | null;
 }
 
+const SALARY_FORMATTERS = new Map<string, Intl.NumberFormat>();
+
+function getSalaryFormatter(currency: string): Intl.NumberFormat {
+  const cached = SALARY_FORMATTERS.get(currency);
+  if (cached) {
+    return cached;
+  }
+
+  try {
+    const formatter = new Intl.NumberFormat("en", {
+      style: "currency",
+      currency,
+      maximumFractionDigits: 0,
+      notation: "compact",
+    });
+    SALARY_FORMATTERS.set(currency, formatter);
+    return formatter;
+  } catch {
+    const usd = SALARY_FORMATTERS.get("USD");
+    if (usd) {
+      return usd;
+    }
+    const fallback = new Intl.NumberFormat("en", {
+      style: "currency",
+      currency: "USD",
+      maximumFractionDigits: 0,
+      notation: "compact",
+    });
+    SALARY_FORMATTERS.set("USD", fallback);
+    return fallback;
+  }
+}
+
 export function formatSalary(job: SalaryParts): string | null {
   const { salaryMin, salaryMax } = job;
   if (salaryMin == null && salaryMax == null) {
@@ -69,23 +102,7 @@ export function formatSalary(job: SalaryParts): string | null {
   }
 
   const currency = normalizeCurrency(job.salaryCurrency);
-
-  let formatter: Intl.NumberFormat;
-  try {
-    formatter = new Intl.NumberFormat("en", {
-      style: "currency",
-      currency,
-      maximumFractionDigits: 0,
-      notation: "compact",
-    });
-  } catch {
-    formatter = new Intl.NumberFormat("en", {
-      style: "currency",
-      currency: "USD",
-      maximumFractionDigits: 0,
-      notation: "compact",
-    });
-  }
+  const formatter = getSalaryFormatter(currency);
 
   if (salaryMin != null && salaryMax != null) {
     return `${formatter.format(salaryMin)}–${formatter.format(salaryMax)}`;

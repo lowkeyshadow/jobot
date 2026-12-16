@@ -1,11 +1,23 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Link, useNavigate, useNavigation } from "react-router";
+import {
+  Link,
+  useLocation,
+  useNavigate,
+  useNavigation,
+  useRevalidator,
+} from "react-router";
 import { FilterBar, ResetFiltersButton } from "../components/FilterBar";
 import { HeaderBar, type HeaderUser } from "../components/HeaderBar";
 import { JobDetailInspector } from "../components/JobDetailInspector";
 import { JobList } from "../components/JobList";
 import { getDb, getRadarTelemetry, queryJobs } from "../db/queries";
 import type { JobRow } from "../db/schema";
+import {
+  buildInterestSummary,
+  hasConfiguredInterests,
+  loadUserInterests,
+  type UserInterests,
+} from "../lib/interests";
 import {
   STARTER_RADARS,
   STORAGE_KEYS,
@@ -40,6 +52,14 @@ import {
   loadUserSyncState,
   type UserSyncState,
 } from "../lib/session";
+import {
+  consumeRouteRevalidating,
+  getCachedRouteData,
+  getRouteCacheVersion,
+  invalidateRouteCache,
+  markRouteRevalidating,
+  setCachedRouteData,
+} from "../lib/routeCache";
 import { parseJobsQuery, type FreshnessDays, type SortOrder } from "../lib/validation";
 import type { Route } from "./+types/home";
 
@@ -53,6 +73,7 @@ interface AccountSyncResponse {
 async function postAccountSync(
   payload: Record<string, unknown>,
 ): Promise<AccountSyncResponse | null> {
+  invalidateRouteCache();
   try {
     const response = await fetch("/api/account/sync", {
       method: "POST",
@@ -112,6 +133,7 @@ interface Filters {
   tags: string;
   days: FreshnessDays | null;
   salaryOnly: boolean;
+  interests: boolean;
   sort: SortOrder;
 }
 
@@ -126,11 +148,36 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     context.cloudflare.ctx,
   );
 
-  const [result, telemetry, accountState] = await Promise.all([
-    queryJobs(db, input),
-    getRadarTelemetry(db),
-    session ? loadUserSyncState(env, session.user.id) : Promise.resolve(null),
-  ]);
+  let result: Awaited<ReturnType<typeof queryJobs>>;
+  let telemetry: Awaited<ReturnType<typeof getRadarTelemetry>>;
+  let accountState: UserSyncState | null;
+  let loadedInterests: UserInterests | null;
+
+  if (input.interests && session) {
+    loadedInterests = await loadUserInterests(env, session.user.id);
+    const configured = hasConfiguredInterests(loadedInterests);
+    [result, telemetry, accountState] = await Promise.all([
+      queryJobs(db, input, {
+        interests: configured ? loadedInterests : null,
+      }),
+      getRadarTelemetry(db, { includeSources: false }),
+      loadUserSyncState(env, session.user.id),
+    ]);
+  } else {
+    [result, telemetry, accountState, loadedInterests] = await Promise.all([
+      queryJobs(db, input),
+      getRadarTelemetry(db, { includeSources: false }),
+      session ? loadUserSyncState(env, session.user.id) : Promise.resolve(null),
+      session ? loadUserInterests(env, session.user.id) : Promise.resolve(null),
+    ]);
+  }
+
+  const hasInterests = Boolean(
+    loadedInterests && hasConfiguredInterests(loadedInterests),
+  );
+  const userInterests = hasInterests ? loadedInterests : null;
+  const interestSummary =
+    userInterests ? buildInterestSummary(userInterests) : null;
 
   const filters: Filters = {
     q: input.q ?? "",
@@ -141,6 +188,7 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     tags: input.tags.join(","),
     days: input.days ?? null,
     salaryOnly: input.salaryOnly,
+    interests: Boolean(input.interests && hasInterests),
     sort: input.sort,
   };
 
@@ -152,7 +200,31 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     accountState,
     authError: url.searchParams.get("auth_error"),
     accountDeleted: url.searchParams.get("account_deleted") === "1",
+    hasInterests,
+    interestSummary,
   };
+}
+
+export async function clientLoader({
+  request,
+  serverLoader,
+}: Route.ClientLoaderArgs) {
+  const url = new URL(request.url);
+  const key = url.pathname + url.search;
+
+  if (!consumeRouteRevalidating(key)) {
+    const cached = getCachedRouteData<Awaited<ReturnType<typeof serverLoader>>>(
+      key,
+    );
+    if (cached) {
+      return cached.data;
+    }
+  }
+
+  const version = getRouteCacheVersion();
+  const data = await serverLoader();
+  setCachedRouteData(key, data, version);
+  return data;
 }
 
 export default function Home({ loaderData }: Route.ComponentProps) {
@@ -170,24 +242,61 @@ export default function Home({ loaderData }: Route.ComponentProps) {
     accountState,
     authError,
     accountDeleted,
+    hasInterests,
+    interestSummary,
   } = loaderData;
 
   const navigate = useNavigate();
   const navigation = useNavigation();
+  const location = useLocation();
+  const revalidator = useRevalidator();
   const isNavigating = navigation.state !== "idle";
   const signedIn = Boolean(user);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const hydratedRef = useRef(false);
+  const revalidatedKeyRef = useRef<string | null>(null);
+  const routeKey = location.pathname + location.search;
   const [radars, setRadars] = useState<Radar[]>(() =>
-    STARTER_RADARS.map(cloneRadar),
+    accountState
+      ? [
+          ...STARTER_RADARS.map(cloneRadar),
+          ...accountState.radars.map(cloneRadar),
+        ]
+      : STARTER_RADARS.map(cloneRadar),
   );
-  const [savedIds, setSavedIds] = useState<Set<string>>(() => new Set());
-  const [hiddenIds, setHiddenIds] = useState<Set<string>>(() => new Set());
-  const [theme, setTheme] = useState<ThemeMode>("dark");
+  const [savedIds, setSavedIds] = useState<Set<string>>(
+    () => new Set(accountState?.savedIds ?? []),
+  );
+  const [hiddenIds, setHiddenIds] = useState<Set<string>>(
+    () => new Set(accountState?.hiddenIds ?? []),
+  );
+  const [theme, setTheme] = useState<ThemeMode>(
+    () => accountState?.theme ?? "dark",
+  );
   const [view, setView] = useState<RadarView>("all");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [noticeDismissed, setNoticeDismissed] = useState(false);
+
+  useEffect(() => {
+    if (revalidatedKeyRef.current && revalidatedKeyRef.current !== routeKey) {
+      revalidatedKeyRef.current = null;
+    }
+    const cached = getCachedRouteData<typeof loaderData>(routeKey);
+    if (!cached) {
+      setCachedRouteData(routeKey, loaderData, getRouteCacheVersion());
+      return;
+    }
+    if (!cached.isStale) {
+      revalidatedKeyRef.current = null;
+      return;
+    }
+    if (revalidator.state === "idle" && revalidatedKeyRef.current !== routeKey) {
+      revalidatedKeyRef.current = routeKey;
+      markRouteRevalidating(routeKey);
+      void revalidator.revalidate();
+    }
+  }, [routeKey, loaderData, revalidator]);
 
   const applyAccountState = useCallback((state: UserSyncState) => {
     const storage = getBrowserStorage();
@@ -311,7 +420,8 @@ export default function Home({ loaderData }: Route.ComponentProps) {
     ],
   );
 
-  const activeFilterCount = countActiveFilters(currentFilters);
+  const activeFilterCount =
+    countActiveFilters(currentFilters) + (filters.interests ? 1 : 0);
   const pendingFilters = useMemo(
     () =>
       navigation.location
@@ -603,6 +713,9 @@ export default function Home({ loaderData }: Route.ComponentProps) {
         theme={theme}
         user={user}
         isNavigating={isNavigating}
+        isNavigatingProfile={
+          isNavigating && navigation.location?.pathname === "/profile"
+        }
         onSelectRadar={selectRadar}
         onSaveRadar={saveRadar}
         onDeleteRadar={deleteRadar}
@@ -638,6 +751,10 @@ export default function Home({ loaderData }: Route.ComponentProps) {
         showReset={showFilterReset}
         searchInputRef={searchInputRef}
         sort={filters.sort}
+        signedIn={signedIn}
+        hasInterests={hasInterests}
+        useInterests={filters.interests}
+        interestSummary={interestSummary}
       />
 
       <main className="mx-auto grid w-full max-w-[1600px] grid-cols-1 gap-3 px-3 pb-10 pt-3 sm:px-5 lg:grid-cols-[minmax(0,1fr)_minmax(22rem,28rem)] lg:items-start">
@@ -828,6 +945,7 @@ function pageHref(targetPage: number, filters: Filters): string {
   if (filters.tags) params.set("tags", filters.tags);
   if (filters.days) params.set("days", String(filters.days));
   if (filters.salaryOnly) params.set("salary", "1");
+  if (filters.interests) params.set("interests", "1");
   if (filters.sort === "newest") params.set("sort", "newest");
   if (targetPage > 1) params.set("page", String(targetPage));
   const query = params.toString();

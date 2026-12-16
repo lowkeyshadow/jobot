@@ -3,7 +3,10 @@ import type { BatchItem } from "drizzle-orm/batch";
 import { getDb, type Database } from "../db/queries";
 import {
   oauthAccounts,
+  oauthAccessTokens,
+  oauthAuthorizationCodes,
   sessions,
+  userApiKeys,
   userInterests,
   userJobStates,
   userRadars,
@@ -402,6 +405,11 @@ export async function deleteUserAccount(
     db.delete(userJobStates).where(eq(userJobStates.userId, userId)),
     db.delete(userInterests).where(eq(userInterests.userId, userId)),
     db.delete(userRadars).where(eq(userRadars.userId, userId)),
+    db.delete(userApiKeys).where(eq(userApiKeys.userId, userId)),
+    db.delete(oauthAuthorizationCodes).where(
+      eq(oauthAuthorizationCodes.userId, userId),
+    ),
+    db.delete(oauthAccessTokens).where(eq(oauthAccessTokens.userId, userId)),
     db.delete(sessions).where(eq(sessions.userId, userId)),
     db.delete(oauthAccounts).where(eq(oauthAccounts.userId, userId)),
     db.delete(users).where(eq(users.id, userId)),
@@ -413,7 +421,7 @@ export async function loadUserSyncState(
   userId: string,
 ): Promise<UserSyncState> {
   const db = getDb(env.DB);
-  const [radarRows, stateRows, userRows] = await Promise.all([
+  const [radarRows, stateRows, userRows] = await db.batch([
     db
       .select()
       .from(userRadars)
