@@ -16,7 +16,18 @@ const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const migrationsDir = join(repoRoot, "web", "migrations");
 const schemaPath = join(repoRoot, "db_schema.sql");
 
-const REQUIRED_TABLES = ["jobs", "jobs_fts", "sources", "ingest_runs"];
+const REQUIRED_TABLES = [
+  "jobs",
+  "jobs_fts",
+  "sources",
+  "ingest_runs",
+  "users",
+  "oauth_accounts",
+  "sessions",
+  "user_radars",
+  "user_job_states",
+  "user_interests",
+];
 const REQUIRED_INDEXES = [
   "idx_jobs_active_posted",
   "idx_jobs_active_mode_posted",
@@ -25,7 +36,14 @@ const REQUIRED_INDEXES = [
   "idx_jobs_active_exp_posted",
   "idx_jobs_source_active",
   "idx_jobs_last_seen",
+  "idx_jobs_active_first_seen",
+  "idx_jobs_company_first_seen",
   "idx_ingest_runs_started",
+  "idx_oauth_accounts_user",
+  "idx_sessions_user",
+  "idx_sessions_expires",
+  "idx_user_radars_user",
+  "idx_user_job_states_user_state",
 ];
 
 const errors = [];

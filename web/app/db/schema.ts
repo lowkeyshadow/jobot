@@ -1,4 +1,12 @@
-import { index, integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { desc } from "drizzle-orm";
+import {
+  index,
+  integer,
+  primaryKey,
+  sqliteTable,
+  text,
+  uniqueIndex,
+} from "drizzle-orm/sqlite-core";
 
 export const jobs = sqliteTable(
   "jobs",
@@ -53,6 +61,11 @@ export const jobs = sqliteTable(
     ),
     index("idx_jobs_source_active").on(table.source, table.isActive),
     index("idx_jobs_last_seen").on(table.isActive, table.lastSeenAt),
+    index("idx_jobs_active_first_seen").on(
+      table.isActive,
+      desc(table.firstSeenAt),
+    ),
+    index("idx_jobs_company_first_seen").on(table.company, table.firstSeenAt),
   ],
 );
 
@@ -85,7 +98,126 @@ export const ingestRuns = sqliteTable(
   (table) => [index("idx_ingest_runs_started").on(table.startedAt)],
 );
 
+export const users = sqliteTable("users", {
+  id: text("id").primaryKey(),
+  email: text("email").notNull().unique(),
+  emailVerified: integer("email_verified", { mode: "boolean" })
+    .notNull()
+    .default(false),
+  name: text("name").notNull().default(""),
+  avatarUrl: text("avatar_url").notNull().default(""),
+  theme: text("theme").notNull().default("dark"),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+  lastLoginAt: text("last_login_at").notNull(),
+});
+
+export const oauthAccounts = sqliteTable(
+  "oauth_accounts",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    provider: text("provider").notNull(),
+    providerAccountId: text("provider_account_id").notNull(),
+    email: text("email").notNull().default(""),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [
+    uniqueIndex("idx_oauth_accounts_provider_account").on(
+      table.provider,
+      table.providerAccountId,
+    ),
+    index("idx_oauth_accounts_user").on(table.userId),
+  ],
+);
+
+export const sessions = sqliteTable(
+  "sessions",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    tokenHash: text("token_hash").notNull().unique(),
+    expiresAt: text("expires_at").notNull(),
+    createdAt: text("created_at").notNull(),
+    lastSeenAt: text("last_seen_at").notNull(),
+    userAgent: text("user_agent").notNull().default(""),
+  },
+  (table) => [
+    index("idx_sessions_user").on(table.userId),
+    index("idx_sessions_expires").on(table.expiresAt),
+  ],
+);
+
+export const userRadars = sqliteTable(
+  "user_radars",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    filtersJson: text("filters_json").notNull(),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [
+    index("idx_user_radars_user").on(table.userId, table.createdAt),
+  ],
+);
+
+export const userJobStates = sqliteTable(
+  "user_job_states",
+  {
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    jobId: text("job_id").notNull(),
+    state: text("state").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.userId, table.jobId] }),
+    index("idx_user_job_states_user_state").on(table.userId, table.state),
+  ],
+);
+
+export const userInterests = sqliteTable("user_interests", {
+  userId: text("user_id")
+    .primaryKey()
+    .references(() => users.id, { onDelete: "cascade" }),
+  rolesJson: text("roles_json").notNull().default("[]"),
+  workModesJson: text("work_modes_json").notNull().default("[]"),
+  regionsJson: text("regions_json").notNull().default("[]"),
+  experienceLevelsJson: text("experience_levels_json")
+    .notNull()
+    .default("[]"),
+  skillsJson: text("skills_json").notNull().default("[]"),
+  companiesJson: text("companies_json").notNull().default("[]"),
+  salaryOnly: integer("salary_only", { mode: "boolean" })
+    .notNull()
+    .default(false),
+  lastCheckedAt: text("last_checked_at"),
+  updatedAt: text("updated_at").notNull(),
+});
+
 export type JobRow = typeof jobs.$inferSelect;
 export type NewJobRow = typeof jobs.$inferInsert;
 export type SourceRow = typeof sources.$inferSelect;
 export type IngestRunRow = typeof ingestRuns.$inferSelect;
+export type UserRow = typeof users.$inferSelect;
+export type NewUserRow = typeof users.$inferInsert;
+export type OAuthAccountRow = typeof oauthAccounts.$inferSelect;
+export type NewOAuthAccountRow = typeof oauthAccounts.$inferInsert;
+export type SessionRow = typeof sessions.$inferSelect;
+export type NewSessionRow = typeof sessions.$inferInsert;
+export type UserRadarRow = typeof userRadars.$inferSelect;
+export type NewUserRadarRow = typeof userRadars.$inferInsert;
+export type UserJobStateRow = typeof userJobStates.$inferSelect;
+export type NewUserJobStateRow = typeof userJobStates.$inferInsert;
+export type UserInterestRow = typeof userInterests.$inferSelect;
+export type NewUserInterestRow = typeof userInterests.$inferInsert;

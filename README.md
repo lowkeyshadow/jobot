@@ -5,7 +5,7 @@ A $0/month remote job radar: React Router 7 on Cloudflare Workers + D1 (SQLite F
 ## Architecture
 
 - **`web/`** — React Router 7 + `@cloudflare/vite-plugin`, deployed as one Worker with static assets (`web/wrangler.jsonc`).
-- **D1** — `jobot-db` stores `jobs`, `sources`, and `ingest_runs`; keyword search goes through the `jobs_fts` FTS5 index. Migrations live in `web/migrations/` and mirror `db_schema.sql`.
+- **D1** — `jobot-db` stores `jobs`, `sources`, `ingest_runs`, and account/sync tables (`users`, `oauth_accounts`, `sessions`, `user_radars`, `user_job_states`, `user_interests`); keyword search goes through the `jobs_fts` FTS5 index. Migrations live in `web/migrations/` and mirror `db_schema.sql`.
 - **`scraper/`** — Python 3.12 (`uv`) adapters for Greenhouse, Lever, Ashby, SmartRecruiters, and RSS/JSON feeds. It fetches `/api/ingest/state`, then pushes only new/changed/expired rows to `/api/ingest` with Bearer auth.
 - **Automation** — Worker `scheduled()` (`15 20 * * *` UTC) dispatches `.github/workflows/scrape.yml`; a fallback cron (`37 20 * * *`) covers missed dispatches. `.github/workflows/ci.yml` verifies PRs and `.github/workflows/deploy.yml` ships `main`.
 
@@ -34,6 +34,9 @@ To push scraped jobs to a running local Worker, create `web/.dev.vars`:
 
 ```dotenv
 INGEST_SECRET=dev-secret
+GOOGLE_CLIENT_ID=your-google-client-id.apps.googleusercontent.com
+GOOGLE_CLIENT_SECRET=your-google-client-secret
+AUTH_SECRET=any-long-random-hex-or-base64-secret
 ```
 
 Then run the scraper with:
@@ -75,6 +78,10 @@ pnpm --filter @jobot/web db:migrate:remote   # production
 | :--- | :--- |
 | `INGEST_SECRET` | Bearer token shared with the scraper |
 | `GITHUB_DISPATCH_TOKEN` | Fine-grained PAT with Actions:write to dispatch `scrape.yml` |
+| `GOOGLE_CLIENT_ID` | Google OAuth 2.0 Web Application Client ID |
+| `GOOGLE_CLIENT_SECRET` | Google OAuth 2.0 Web Application Client Secret |
+| `AUTH_SECRET` | 32+ byte random secret used to HMAC-sign short-lived OAuth PKCE state cookies |
+| `APP_URL` | Optional canonical origin override (defaults to request origin) |
 
 `GITHUB_OWNER`, `GITHUB_REPO`, `GITHUB_WORKFLOW`, and `GITHUB_REF` are non-secret vars in `web/wrangler.jsonc`.
 

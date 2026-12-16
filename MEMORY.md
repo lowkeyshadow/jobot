@@ -22,4 +22,5 @@
 - **SQLite FTS5 External Content**: `jobs` uses implicit `rowid` with `TEXT PRIMARY KEY`; `jobs_fts` uses `content='jobs', content_rowid='rowid'`.
 - **Attribution & Original Post Link**: Every job MUST keep both `apply_url` (direct ATS/company link) and `source_url` (original post link, e.g. RemoteOK, WWR, HN comment) rendered in the UI.
 - **Avoid Locked-Down Aggregators**: Never scrape LinkedIn/Indeed/Glassdoor/Wellfound directly (anti-bot walls + IP bans); pull directly from company ATS APIs, open RSS/JSON feeds, YC OSS, and HN Who is Hiring.
-- **Secrets**: `INGEST_SECRET` and `GITHUB_DISPATCH_TOKEN` live in Wrangler secrets (`wrangler secret put`) and GitHub Secrets—never in git or `wrangler.jsonc`.
+- **Secrets**: `INGEST_SECRET`, `GITHUB_DISPATCH_TOKEN`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `AUTH_SECRET` live in Wrangler secrets (`wrangler secret put`) and `web/.dev.vars` locally—never in git or `wrangler.jsonc`.
+- **Auth & Profile**: Google OAuth 2.0 + PKCE (`S256`) at `/auth/google` + `/auth/google/callback` with D1 `sessions` (`jobot_session` HttpOnly cookie, SHA-256 `token_hash`), account sync (`/api/account/sync`), and `/profile` (saved jobs, editable `user_interests`, and interest-scored recommendations using `idx_jobs_active_first_seen` + `idx_jobs_company_first_seen` + `jobs_fts`).

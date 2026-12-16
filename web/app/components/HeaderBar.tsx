@@ -1,6 +1,20 @@
+import { useEffect, useRef, useState } from "react";
+import { Link } from "react-router";
 import type { RadarTelemetry } from "../db/queries";
 import { formatRelativeTime } from "../lib/format";
-import type { Radar, RadarView, ThemeMode } from "../lib/radars";
+import {
+  formatRadarSummary,
+  type Radar,
+  type RadarView,
+  type ThemeMode,
+} from "../lib/radars";
+
+export interface HeaderUser {
+  id: string;
+  name: string;
+  email: string;
+  avatarUrl: string;
+}
 
 interface HeaderBarProps {
   telemetry: RadarTelemetry;
@@ -11,6 +25,8 @@ interface HeaderBarProps {
   savedCount: number;
   hiddenCount: number;
   theme: ThemeMode;
+  user?: HeaderUser | null;
+  isNavigating?: boolean;
   onSelectRadar: (id: string) => void;
   onSaveRadar: () => void;
   onDeleteRadar: (id: string) => void;
@@ -34,6 +50,8 @@ export function HeaderBar({
   savedCount,
   hiddenCount,
   theme,
+  user = null,
+  isNavigating = false,
   onSelectRadar,
   onSaveRadar,
   onDeleteRadar,
@@ -41,10 +59,42 @@ export function HeaderBar({
   onClearHidden,
   onToggleTheme,
 }: HeaderBarProps) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
   const starterRadars = radars.filter((radar) => radar.builtin);
   const customRadars = radars.filter((radar) => !radar.builtin);
   const activeRadar =
     radars.find((radar) => radar.id === activeRadarId) ?? null;
+
+  useEffect(() => {
+    if (!menuOpen) {
+      return;
+    }
+
+    const onPointerDown = (event: PointerEvent) => {
+      if (!menuRef.current?.contains(event.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        setMenuOpen(false);
+      }
+    };
+
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [menuOpen]);
+
+  const selectAndClose = (id: string) => {
+    onSelectRadar(id);
+    setMenuOpen(false);
+  };
 
   return (
     <header className="sticky top-0 z-30 border-b border-hairline bg-surface/95 backdrop-blur">
@@ -80,43 +130,133 @@ export function HeaderBar({
         </div>
 
         <div className="ml-auto flex flex-wrap items-center gap-2">
-          <label className="flex items-center gap-1.5">
-            <span className="sr-only">Saved interest radar</span>
-            <select
-              aria-label="Saved interest radar"
-              value={activeRadarId ?? ""}
-              onChange={(event) => onSelectRadar(event.target.value)}
-              className="h-8 rounded-md border border-hairline bg-surface-1 px-2 font-mono text-[11px] text-heading outline-none focus:border-accent"
-            >
-              <option value="">Radars</option>
-              <optgroup label="Starter">
-                {starterRadars.map((radar) => (
-                  <option key={radar.id} value={radar.id}>
-                    {radar.name}
-                  </option>
-                ))}
-              </optgroup>
-              {customRadars.length > 0 ? (
-                <optgroup label="Saved">
-                  {customRadars.map((radar) => (
-                    <option key={radar.id} value={radar.id}>
-                      {radar.name}
-                    </option>
-                  ))}
-                </optgroup>
-              ) : null}
-            </select>
-          </label>
-
-          {activeRadar && !activeRadar.builtin ? (
+          <div ref={menuRef} className="relative">
             <button
               type="button"
-              onClick={() => onDeleteRadar(activeRadar.id)}
-              className="h-8 rounded-md border border-hairline bg-surface-1 px-2 font-mono text-[11px] text-muted hover:bg-surface-hover hover:text-heading"
+              aria-label="Saved filter presets (Radars)"
+              aria-expanded={menuOpen}
+              aria-haspopup="listbox"
+              onClick={() => setMenuOpen((open) => !open)}
+              className={`flex h-8 items-center gap-1.5 rounded-md border px-2 font-mono text-[11px] outline-none focus:border-accent ${
+                activeRadar
+                  ? "border-accent bg-accent-soft text-accent"
+                  : "border-hairline bg-surface-1 text-muted hover:bg-surface-hover hover:text-heading"
+              }`}
             >
-              Delete
+              <span className="max-w-[10rem] truncate">
+                {activeRadar ? activeRadar.name : "Presets"}
+              </span>
+              {isNavigating ? (
+                <span aria-hidden="true" className="animate-pulse text-accent">
+                  …
+                </span>
+              ) : (
+                <span aria-hidden="true" className="text-muted">
+                  ▾
+                </span>
+              )}
             </button>
-          ) : null}
+
+            {menuOpen ? (
+              <div
+                role="listbox"
+                aria-label="Saved filter presets"
+                className="absolute right-0 z-40 mt-1 w-64 rounded-md border border-hairline bg-surface-1 p-1 shadow-lg"
+              >
+                {activeRadar ? (
+                  <button
+                    type="button"
+                    onClick={() => selectAndClose("")}
+                    className="flex w-full items-center rounded px-2 py-1.5 text-left font-mono text-[11px] text-muted hover:bg-surface-hover hover:text-heading"
+                  >
+                    Clear active preset
+                  </button>
+                ) : null}
+
+                <div className="px-2 pb-1 pt-1.5 font-mono text-[10px] uppercase tracking-wide text-muted">
+                  Starter presets
+                </div>
+                {starterRadars.map((radar) => {
+                  const active = activeRadar?.id === radar.id;
+                  return (
+                    <button
+                      key={radar.id}
+                      type="button"
+                      role="option"
+                      aria-selected={active}
+                      onClick={() => selectAndClose(radar.id)}
+                      className={`flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 text-left ${
+                        active
+                          ? "bg-accent-soft text-accent"
+                          : "text-heading hover:bg-surface-hover"
+                      }`}
+                    >
+                      <span className="min-w-0">
+                        <span className="block truncate text-[12px] font-medium">
+                          {radar.name}
+                        </span>
+                        <span className="block truncate font-mono text-[10px] text-muted">
+                          {formatRadarSummary(radar.filters)}
+                        </span>
+                      </span>
+                      {active ? (
+                        <span aria-hidden="true" className="font-mono text-accent">
+                          ✓
+                        </span>
+                      ) : null}
+                    </button>
+                  );
+                })}
+
+                {customRadars.length > 0 ? (
+                  <>
+                    <div className="mt-1 border-t border-hairline px-2 pb-1 pt-1.5 font-mono text-[10px] uppercase tracking-wide text-muted">
+                      Saved presets
+                    </div>
+                    {customRadars.map((radar) => {
+                      const active = activeRadar?.id === radar.id;
+                      return (
+                        <div
+                          key={radar.id}
+                          className={`flex items-center gap-1 rounded ${
+                            active ? "bg-accent-soft" : "hover:bg-surface-hover"
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            role="option"
+                            aria-selected={active}
+                            onClick={() => selectAndClose(radar.id)}
+                            className={`flex min-w-0 flex-1 flex-col px-2 py-1.5 text-left ${
+                              active ? "text-accent" : "text-heading"
+                            }`}
+                          >
+                            <span className="block truncate text-[12px] font-medium">
+                              {radar.name}
+                            </span>
+                            <span className="block truncate font-mono text-[10px] text-muted">
+                              {formatRadarSummary(radar.filters)}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`Delete ${radar.name}`}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              onDeleteRadar(radar.id);
+                            }}
+                            className="mr-1 flex h-6 w-6 shrink-0 items-center justify-center rounded border border-hairline bg-surface-1 font-mono text-[11px] text-muted hover:bg-surface-hover hover:text-danger"
+                          >
+                            ×
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
 
           {canSaveRadar ? (
             <button
@@ -172,6 +312,37 @@ export function HeaderBar({
             </button>
           ) : null}
 
+          {user ? (
+            <Link
+              to="/profile"
+              aria-label={`Open profile for ${userLabel(user)}`}
+              className="flex h-8 max-w-[12rem] items-center gap-1.5 rounded-full border border-hairline bg-surface-1 pl-1 pr-2.5 text-[11px] text-heading hover:bg-surface-hover"
+            >
+              {user.avatarUrl ? (
+                <img
+                  src={user.avatarUrl}
+                  alt=""
+                  className="h-6 w-6 shrink-0 rounded-full border border-hairline object-cover"
+                />
+              ) : (
+                <span
+                  aria-hidden="true"
+                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-accent bg-accent-soft font-mono text-[10px] font-semibold text-accent"
+                >
+                  {userInitials(user)}
+                </span>
+              )}
+              <span className="truncate font-medium">{userLabel(user)}</span>
+            </Link>
+          ) : (
+            <a
+              href="/auth/google"
+              className="flex h-8 items-center rounded-md border border-accent bg-accent-soft px-2.5 font-mono text-[11px] font-medium text-accent hover:bg-accent hover:text-accent-fg"
+            >
+              Sign in
+            </a>
+          )}
+
           <button
             type="button"
             onClick={onToggleTheme}
@@ -184,4 +355,19 @@ export function HeaderBar({
       </div>
     </header>
   );
+}
+
+function userLabel(user: HeaderUser): string {
+  const name = user.name.trim();
+  return name.length > 0 ? name : user.email;
+}
+
+function userInitials(user: HeaderUser): string {
+  const source = user.name.trim() || user.email;
+  const parts = source.split(/[\s@._-]+/).filter(Boolean);
+  const initials = parts
+    .slice(0, 2)
+    .map((part) => part.charAt(0).toUpperCase())
+    .join("");
+  return initials || "?";
 }

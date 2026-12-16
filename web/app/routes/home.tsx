@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Link, useNavigate } from "react-router";
+import { Link, useNavigate, useNavigation } from "react-router";
 import { FilterBar, ResetFiltersButton } from "../components/FilterBar";
-import { HeaderBar } from "../components/HeaderBar";
+import { HeaderBar, type HeaderUser } from "../components/HeaderBar";
 import { JobDetailInspector } from "../components/JobDetailInspector";
 import { JobList } from "../components/JobList";
 import { getDb, getRadarTelemetry, queryJobs } from "../db/queries";
 import type { JobRow } from "../db/schema";
 import {
   STARTER_RADARS,
+  STORAGE_KEYS,
   addRadar,
   applyThemeClass,
   clearHiddenIds,
@@ -15,13 +16,17 @@ import {
   countActiveFilters,
   getBrowserStorage,
   getRadars,
+  loadCustomRadars,
   loadHiddenIds,
   loadSavedIds,
+  loadTheme,
   radarFiltersToSearchParams,
   removeRadar,
   resolveTheme,
   sameFilters,
+  saveIdSet,
   saveTheme,
+  searchParamsToRadarFilters,
   suggestRadarName,
   toggleHiddenId,
   toggleSavedId,
@@ -30,8 +35,73 @@ import {
   type RadarView,
   type ThemeMode,
 } from "../lib/radars";
+import {
+  getSessionFromRequest,
+  loadUserSyncState,
+  type UserSyncState,
+} from "../lib/session";
 import { parseJobsQuery, type FreshnessDays, type SortOrder } from "../lib/validation";
 import type { Route } from "./+types/home";
+
+interface AccountSyncResponse {
+  radars?: Radar[];
+  savedIds?: string[];
+  hiddenIds?: string[];
+  theme?: ThemeMode;
+}
+
+async function postAccountSync(
+  payload: Record<string, unknown>,
+): Promise<AccountSyncResponse | null> {
+  try {
+    const response = await fetch("/api/account/sync", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (!response.ok) {
+      return null;
+    }
+    return (await response.json()) as AccountSyncResponse;
+  } catch {
+    return null;
+  }
+}
+
+function authErrorMessage(code: string): string {
+  switch (code) {
+    case "oauth_not_configured":
+      return "Google sign-in is not configured for this deployment yet.";
+    case "access_denied":
+      return "Sign-in was cancelled before it completed.";
+    case "invalid_state":
+      return "The sign-in request expired. Please try again.";
+    case "missing_code":
+    case "token_exchange_failed":
+    case "invalid_id_token":
+    case "unverified_email":
+    case "userinfo_failed":
+    case "oauth_failed":
+      return "We could not complete Google sign-in. Please try again.";
+    default:
+      return "Sign-in failed. Please try again.";
+  }
+}
+
+function toPublicUser(user: {
+  id: string;
+  name: string;
+  email: string;
+  avatarUrl: string;
+}): HeaderUser {
+  return {
+    id: user.id,
+    name: user.name,
+    email: user.email,
+    avatarUrl: user.avatarUrl,
+  };
+}
 
 interface Filters {
   q: string;
@@ -46,11 +116,20 @@ interface Filters {
 }
 
 export async function loader({ request, context }: Route.LoaderArgs) {
-  const input = parseJobsQuery(new URL(request.url).searchParams);
-  const db = getDb(context.cloudflare.env.DB);
-  const [result, telemetry] = await Promise.all([
+  const url = new URL(request.url);
+  const input = parseJobsQuery(url.searchParams);
+  const env = context.cloudflare.env;
+  const db = getDb(env.DB);
+  const session = await getSessionFromRequest(
+    request,
+    env,
+    context.cloudflare.ctx,
+  );
+
+  const [result, telemetry, accountState] = await Promise.all([
     queryJobs(db, input),
     getRadarTelemetry(db),
+    session ? loadUserSyncState(env, session.user.id) : Promise.resolve(null),
   ]);
 
   const filters: Filters = {
@@ -65,7 +144,15 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     sort: input.sort,
   };
 
-  return { ...result, filters, telemetry };
+  return {
+    ...result,
+    filters,
+    telemetry,
+    user: session ? toPublicUser(session.user) : null,
+    accountState,
+    authError: url.searchParams.get("auth_error"),
+    accountDeleted: url.searchParams.get("account_deleted") === "1",
+  };
 }
 
 export default function Home({ loaderData }: Route.ComponentProps) {
@@ -78,10 +165,18 @@ export default function Home({ loaderData }: Route.ComponentProps) {
     hasPrev,
     filters,
     telemetry,
+    user,
+    accountState,
+    authError,
+    accountDeleted,
   } = loaderData;
 
   const navigate = useNavigate();
+  const navigation = useNavigation();
+  const isNavigating = navigation.state !== "idle";
+  const signedIn = Boolean(user);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const hydratedRef = useRef(false);
   const [radars, setRadars] = useState<Radar[]>(() =>
     STARTER_RADARS.map(cloneRadar),
   );
@@ -91,16 +186,106 @@ export default function Home({ loaderData }: Route.ComponentProps) {
   const [view, setView] = useState<RadarView>("all");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [noticeDismissed, setNoticeDismissed] = useState(false);
+
+  const applyAccountState = useCallback((state: UserSyncState) => {
+    const storage = getBrowserStorage();
+    setTheme(state.theme);
+    applyThemeClass(state.theme);
+    saveTheme(state.theme, storage);
+    setRadars([
+      ...STARTER_RADARS.map(cloneRadar),
+      ...state.radars.map(cloneRadar),
+    ]);
+    if (storage) {
+      try {
+        storage.setItem(STORAGE_KEYS.radars, JSON.stringify(state.radars));
+      } catch {
+        // Ignore quota or privacy-mode failures: radars remain server-backed.
+      }
+    }
+    const nextSaved = new Set(state.savedIds);
+    const nextHidden = new Set(state.hiddenIds);
+    setSavedIds(nextSaved);
+    setHiddenIds(nextHidden);
+    saveIdSet(STORAGE_KEYS.savedIds, nextSaved, storage);
+    saveIdSet(STORAGE_KEYS.hiddenIds, nextHidden, storage);
+  }, []);
 
   useEffect(() => {
     const storage = getBrowserStorage();
-    const storedTheme = resolveTheme(storage);
-    setTheme(storedTheme);
-    applyThemeClass(storedTheme);
-    setRadars(getRadars(storage));
-    setSavedIds(loadSavedIds(storage));
-    setHiddenIds(loadHiddenIds(storage));
-  }, []);
+    const syncMarkerKey = "jobot.synced_user.v1";
+
+    if (!accountState || !user) {
+      if (storage) {
+        try {
+          storage.removeItem(syncMarkerKey);
+        } catch {
+          // Ignore storage failures in restricted contexts.
+        }
+      }
+      const storedTheme = resolveTheme(storage);
+      setTheme(storedTheme);
+      applyThemeClass(storedTheme);
+      setRadars(getRadars(storage));
+      setSavedIds(loadSavedIds(storage));
+      setHiddenIds(loadHiddenIds(storage));
+      return;
+    }
+
+    if (hydratedRef.current) {
+      return;
+    }
+    hydratedRef.current = true;
+
+    let alreadySyncedUser = false;
+    if (storage) {
+      try {
+        alreadySyncedUser = storage.getItem(syncMarkerKey) === user.id;
+      } catch {
+        alreadySyncedUser = false;
+      }
+    }
+
+    const localRadars = loadCustomRadars(storage);
+    const localSaved = loadSavedIds(storage);
+    const localHidden = loadHiddenIds(storage);
+    const localTheme = loadTheme(storage);
+    const hasLocalState =
+      localRadars.length > 0 || localSaved.size > 0 || localHidden.size > 0;
+
+    applyAccountState(accountState);
+
+    if (storage) {
+      try {
+        storage.setItem(syncMarkerKey, user.id);
+      } catch {
+        // Ignore storage failures in restricted contexts.
+      }
+    }
+
+    if (alreadySyncedUser || !hasLocalState) {
+      return;
+    }
+
+    void postAccountSync({
+      action: "bootstrap",
+      radars: localRadars,
+      savedIds: Array.from(localSaved),
+      hiddenIds: Array.from(localHidden),
+      theme: localTheme ?? undefined,
+    }).then((merged) => {
+      if (
+        merged &&
+        Array.isArray(merged.radars) &&
+        Array.isArray(merged.savedIds) &&
+        Array.isArray(merged.hiddenIds) &&
+        merged.theme
+      ) {
+        applyAccountState(merged as UserSyncState);
+      }
+    });
+  }, [accountState, applyAccountState, user]);
 
   const currentFilters = useMemo<RadarFilters>(
     () => ({
@@ -126,11 +311,21 @@ export default function Home({ loaderData }: Route.ComponentProps) {
   );
 
   const activeFilterCount = countActiveFilters(currentFilters);
+  const pendingFilters = useMemo(
+    () =>
+      navigation.location
+        ? searchParamsToRadarFilters(
+            new URLSearchParams(navigation.location.search),
+          )
+        : null,
+    [navigation.location],
+  );
   const activeRadar = useMemo(
     () =>
-      radars.find((radar) => sameFilters(radar.filters, currentFilters)) ??
-      null,
-    [radars, currentFilters],
+      radars.find((radar) =>
+        sameFilters(radar.filters, pendingFilters ?? currentFilters),
+      ) ?? null,
+    [radars, pendingFilters, currentFilters],
   );
   const canSaveRadar = activeFilterCount > 0 && activeRadar === null;
 
@@ -162,9 +357,20 @@ export default function Home({ loaderData }: Route.ComponentProps) {
     setInspectorOpen(true);
   }, []);
 
-  const toggleSave = useCallback((id: string) => {
-    setSavedIds(toggleSavedId(id, getBrowserStorage()));
-  }, []);
+  const toggleSave = useCallback(
+    (id: string) => {
+      const next = toggleSavedId(id, getBrowserStorage());
+      setSavedIds(next);
+      if (signedIn) {
+        void postAccountSync({
+          action: "toggle_job",
+          jobId: id,
+          state: next.has(id) ? "saved" : null,
+        });
+      }
+    },
+    [signedIn],
+  );
 
   const hideJob = useCallback(
     (id: string) => {
@@ -173,7 +379,15 @@ export default function Home({ loaderData }: Route.ComponentProps) {
         index >= 0
           ? (visibleJobs[index + 1] ?? visibleJobs[index - 1] ?? null)
           : null;
-      setHiddenIds(toggleHiddenId(id, getBrowserStorage()));
+      const next = toggleHiddenId(id, getBrowserStorage());
+      setHiddenIds(next);
+      if (signedIn) {
+        void postAccountSync({
+          action: "toggle_job",
+          jobId: id,
+          state: next.has(id) ? "hidden" : null,
+        });
+      }
       if (id === selectedId) {
         setSelectedId(nextJob?.id ?? null);
         if (!nextJob) {
@@ -181,7 +395,7 @@ export default function Home({ loaderData }: Route.ComponentProps) {
         }
       }
     },
-    [visibleJobs, selectedId],
+    [visibleJobs, selectedId, signedIn],
   );
 
   const applyJob = useCallback((job: JobRow) => {
@@ -217,6 +431,12 @@ export default function Home({ loaderData }: Route.ComponentProps) {
 
   const selectRadar = useCallback(
     (id: string) => {
+      if (!id) {
+        navigate("/");
+        setView("all");
+        setSelectedId(null);
+        return;
+      }
       const radar = radars.find((entry) => entry.id === id);
       if (!radar) {
         return;
@@ -231,27 +451,54 @@ export default function Home({ loaderData }: Route.ComponentProps) {
 
   const saveRadar = useCallback(() => {
     const storage = getBrowserStorage();
-    addRadar(currentFilters, suggestRadarName(currentFilters), storage);
+    const radar = addRadar(
+      currentFilters,
+      suggestRadarName(currentFilters),
+      storage,
+    );
     setRadars(getRadars(storage));
     setView("all");
-  }, [currentFilters]);
+    if (signedIn) {
+      void postAccountSync({
+        action: "add_radar",
+        radar: {
+          id: radar.id,
+          name: radar.name,
+          filters: radar.filters,
+          createdAt: radar.createdAt,
+        },
+      });
+    }
+  }, [currentFilters, signedIn]);
 
-  const deleteRadar = useCallback((id: string) => {
-    setRadars(removeRadar(id, getBrowserStorage()));
-  }, []);
+  const deleteRadar = useCallback(
+    (id: string) => {
+      setRadars(removeRadar(id, getBrowserStorage()));
+      if (signedIn) {
+        void postAccountSync({ action: "delete_radar", radarId: id });
+      }
+    },
+    [signedIn],
+  );
 
   const clearHidden = useCallback(() => {
     setHiddenIds(clearHiddenIds(getBrowserStorage()));
-  }, []);
+    if (signedIn) {
+      void postAccountSync({ action: "clear_hidden" });
+    }
+  }, [signedIn]);
 
   const toggleTheme = useCallback(() => {
     setTheme((previous) => {
       const next: ThemeMode = previous === "dark" ? "light" : "dark";
       saveTheme(next, getBrowserStorage());
       applyThemeClass(next);
+      if (signedIn) {
+        void postAccountSync({ action: "set_theme", theme: next });
+      }
       return next;
     });
-  }, []);
+  }, [signedIn]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -332,6 +579,12 @@ export default function Home({ loaderData }: Route.ComponentProps) {
     toggleSave,
   ]);
 
+  const notice = accountDeleted
+    ? "Your account and all synced data were deleted."
+    : authError
+      ? authErrorMessage(authError)
+      : null;
+
   return (
     <div className="min-h-screen bg-surface">
       <HeaderBar
@@ -343,6 +596,8 @@ export default function Home({ loaderData }: Route.ComponentProps) {
         savedCount={savedIds.size}
         hiddenCount={hiddenIds.size}
         theme={theme}
+        user={user}
+        isNavigating={isNavigating}
         onSelectRadar={selectRadar}
         onSaveRadar={saveRadar}
         onDeleteRadar={deleteRadar}
@@ -350,6 +605,28 @@ export default function Home({ loaderData }: Route.ComponentProps) {
         onClearHidden={clearHidden}
         onToggleTheme={toggleTheme}
       />
+
+      {notice && !noticeDismissed ? (
+        <div
+          role="status"
+          className="mx-auto flex w-full max-w-[1600px] items-center gap-3 px-3 pt-2 sm:px-5"
+        >
+          <div className="flex flex-1 items-center gap-2 rounded-md border border-hairline bg-surface-1 px-3 py-1.5 text-xs text-body">
+            <span
+              aria-hidden="true"
+              className="h-1.5 w-1.5 rounded-full bg-warn"
+            />
+            <span>{notice}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setNoticeDismissed(true)}
+            className="h-7 rounded-md border border-hairline bg-surface-1 px-2 font-mono text-[11px] text-muted hover:bg-surface-hover hover:text-heading"
+          >
+            Dismiss
+          </button>
+        </div>
+      ) : null}
 
       <FilterBar
         filters={currentFilters}
@@ -359,7 +636,12 @@ export default function Home({ loaderData }: Route.ComponentProps) {
       />
 
       <main className="mx-auto grid w-full max-w-[1600px] grid-cols-1 gap-3 px-3 pb-10 pt-3 sm:px-5 lg:grid-cols-[minmax(0,1fr)_minmax(22rem,28rem)] lg:items-start">
-        <section className="min-w-0">
+        <section
+          aria-busy={isNavigating}
+          className={`min-w-0 ${
+            isNavigating ? "opacity-60 transition-opacity" : ""
+          }`}
+        >
           {visibleJobs.length > 0 ? (
             <JobList
               jobs={visibleJobs}
