@@ -205,6 +205,106 @@ export const userInterests = sqliteTable("user_interests", {
   updatedAt: text("updated_at").notNull(),
 });
 
+export const userApiKeys = sqliteTable(
+  "user_api_keys",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    keyPrefix: text("key_prefix").notNull(),
+    keyHash: text("key_hash").notNull().unique(),
+    lastUsedAt: text("last_used_at"),
+    revokedAt: text("revoked_at"),
+    createdAt: text("created_at").notNull(),
+  },
+  (table) => [
+    index("idx_user_api_keys_user").on(table.userId, desc(table.createdAt)),
+  ],
+);
+
+export const oauthClients = sqliteTable("oauth_clients", {
+  clientId: text("client_id").primaryKey(),
+  clientName: text("client_name").notNull(),
+  redirectUrisJson: text("redirect_uris_json").notNull(),
+  grantTypesJson: text("grant_types_json").notNull(),
+  responseTypesJson: text("response_types_json").notNull(),
+  tokenEndpointAuthMethod: text("token_endpoint_auth_method")
+    .notNull()
+    .default("none"),
+  createdAt: text("created_at").notNull(),
+});
+
+export const oauthPendingRequests = sqliteTable(
+  "oauth_pending_requests",
+  {
+    id: text("id").primaryKey(),
+    clientId: text("client_id")
+      .notNull()
+      .references(() => oauthClients.clientId, { onDelete: "cascade" }),
+    redirectUri: text("redirect_uri").notNull(),
+    state: text("state").notNull().default(""),
+    codeChallenge: text("code_challenge").notNull(),
+    codeChallengeMethod: text("code_challenge_method").notNull().default("S256"),
+    scope: text("scope").notNull(),
+    resource: text("resource").notNull(),
+    expiresAt: text("expires_at").notNull(),
+    consumedAt: text("consumed_at"),
+    createdAt: text("created_at").notNull(),
+  },
+  (table) => [index("idx_oauth_pending_expires").on(table.expiresAt)],
+);
+
+export const oauthAuthorizationCodes = sqliteTable(
+  "oauth_authorization_codes",
+  {
+    codeHash: text("code_hash").primaryKey(),
+    clientId: text("client_id")
+      .notNull()
+      .references(() => oauthClients.clientId, { onDelete: "cascade" }),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    redirectUri: text("redirect_uri").notNull(),
+    codeChallenge: text("code_challenge").notNull(),
+    scope: text("scope").notNull(),
+    resource: text("resource").notNull(),
+    expiresAt: text("expires_at").notNull(),
+    consumedAt: text("consumed_at"),
+    createdAt: text("created_at").notNull(),
+  },
+  (table) => [index("idx_oauth_codes_expires").on(table.expiresAt)],
+);
+
+export const oauthAccessTokens = sqliteTable(
+  "oauth_access_tokens",
+  {
+    id: text("id").primaryKey(),
+    accessTokenHash: text("access_token_hash").notNull().unique(),
+    refreshTokenHash: text("refresh_token_hash").unique(),
+    previousRefreshTokenHash: text("previous_refresh_token_hash"),
+    rotatedAt: text("rotated_at"),
+    clientId: text("client_id")
+      .notNull()
+      .references(() => oauthClients.clientId, { onDelete: "cascade" }),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    scope: text("scope").notNull(),
+    resource: text("resource").notNull(),
+    accessExpiresAt: text("access_expires_at").notNull(),
+    refreshExpiresAt: text("refresh_expires_at").notNull(),
+    revokedAt: text("revoked_at"),
+    lastUsedAt: text("last_used_at"),
+    createdAt: text("created_at").notNull(),
+  },
+  (table) => [
+    index("idx_oauth_tokens_user").on(table.userId, table.revokedAt),
+    index("idx_oauth_tokens_prev_refresh").on(table.previousRefreshTokenHash),
+  ],
+);
+
 export type JobRow = typeof jobs.$inferSelect;
 export type NewJobRow = typeof jobs.$inferInsert;
 export type SourceRow = typeof sources.$inferSelect;
@@ -221,3 +321,8 @@ export type UserJobStateRow = typeof userJobStates.$inferSelect;
 export type NewUserJobStateRow = typeof userJobStates.$inferInsert;
 export type UserInterestRow = typeof userInterests.$inferSelect;
 export type NewUserInterestRow = typeof userInterests.$inferInsert;
+export type UserApiKeyRow = typeof userApiKeys.$inferSelect;
+export type OAuthClientRow = typeof oauthClients.$inferSelect;
+export type OAuthPendingRequestRow = typeof oauthPendingRequests.$inferSelect;
+export type OAuthAuthorizationCodeRow = typeof oauthAuthorizationCodes.$inferSelect;
+export type OAuthAccessTokenRow = typeof oauthAccessTokens.$inferSelect;

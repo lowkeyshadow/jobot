@@ -1,0 +1,14 @@
+{
+  "name": "@jobot/mcp-server",
+  "version": "0.1.0",
+  "type": "module",
+  "bin": {
+    "jobot-mcp": "./bin/jobot-mcp.mjs"
+  },
+  "dependencies": {
+    "mcp-remote": "^0.1.15"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

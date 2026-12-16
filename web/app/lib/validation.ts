@@ -158,6 +158,7 @@ export const jobsQuerySchema = z.object({
     })
     .optional(),
   salary: z.enum(["0", "1", "true", "false"]).optional(),
+  interests: z.enum(["0", "1", "true", "false"]).optional(),
   page: z.coerce.number().int().min(1).max(10_000).default(1),
   page_size: z.coerce.number().int().min(1).max(50).default(25),
 });
@@ -179,6 +180,7 @@ export interface JobsQueryInput {
   tags: string[];
   days?: FreshnessDays;
   salaryOnly: boolean;
+  interests?: boolean;
   sort: SortOrder;
   page: number;
   pageSize: number;
@@ -266,6 +268,7 @@ export function parseJobsQuery(params: URLSearchParams): JobsQueryInput {
     salaryOnly: parseBooleanFlag(
       params.get("salary") ?? params.get("salaryOnly"),
     ),
+    interests: parseBooleanFlag(params.get("interests")),
     sort: (() => {
       const raw = params.get("sort");
       return raw === "newest" ? "newest" : "remote_first";

@@ -1,7 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { JobRow } from "../db/schema";
 import {
+  buildInterestFilterConditions,
+  buildInterestSummary,
+  buildOrFtsQuery,
   emptyUserInterests,
+  findInterestRecommendationsForUser,
   findRecommendedJobsForUser,
   hasConfiguredInterests,
   loadUserInterests,
@@ -281,7 +285,7 @@ describe("scoreJobAgainstInterests", () => {
   it("matches custom user radars and reports their names", () => {
     const result = scoreJobAgainstInterests(
       makeJob(),
-      interestsOf({ roles: ["other"] }),
+      interestsOf({ roles: ["backend"] }),
       {
         now: FIXED_NOW,
         radars: [
@@ -300,8 +304,8 @@ describe("scoreJobAgainstInterests", () => {
       },
     );
 
-    expect(result.score).toBe(12);
-    expect(result.reasons).toEqual(["radar:Remote Rust"]);
+    expect(result.score).toBe(30 + 12);
+    expect(result.reasons).toEqual(["role", "radar:Remote Rust"]);
   });
 
   it("flags discoveries first seen within 48 hours", () => {
@@ -555,7 +559,7 @@ describe("findRecommendedJobsForUser", () => {
     });
     insertJob(mock, {
       id: "job-hidden",
-      company: "Hidden Co",
+      company: "Acme",
       roleCategory: "backend",
       tags: ["typescript"],
       salaryMin: 100_000,
@@ -597,16 +601,10 @@ describe("findRecommendedJobsForUser", () => {
     expect(recommended.map((entry) => entry.job.id)).toEqual([
       "job-new",
       "job-old",
-      "job-fts",
     ]);
     expect(recommended[0]?.isNewSinceCheck).toBe(true);
     expect(recommended[0]?.reasons).toContain("company");
     expect(recommended[0]?.reasons).toContain("skills");
-    expect(recommended[2]?.reasons).toEqual([
-      "skills",
-      "new_discovery",
-      "new_company",
-    ]);
   });
 
   it("uses the FTS index to reach matching jobs outside the recent window", async () => {
@@ -661,8 +659,305 @@ describe("findRecommendedJobsForUser", () => {
     const recommended = await findRecommendedJobsForUser(env, "user-1");
     expect(recommended.map((entry) => entry.job.id)).toEqual([
       "job-strong",
-      "job-weak",
     ]);
     expect(recommended[0]?.score).toBeGreaterThan(recommended[1]?.score ?? 0);
+  });
+});
+
+describe("buildOrFtsQuery", () => {
+  it("joins sanitized skill clauses with OR", () => {
+    expect(buildOrFtsQuery(["typescript", "rust"])).toBe(
+      `"typescript" OR "rust"`,
+    );
+  });
+
+  it("dedupes repeated skills", () => {
+    expect(buildOrFtsQuery(["go", "go"])).toBe(`"go"`);
+  });
+
+  it("wraps multi-token skill clauses in parentheses", () => {
+    expect(buildOrFtsQuery(["web development", "go"])).toBe(
+      `("web" AND "development") OR "go"`,
+    );
+  });
+
+  it("caps the clause count at 25", () => {
+    const skills = Array.from({ length: 30 }, (_, index) => `skill-${index}`);
+    expect(buildOrFtsQuery(skills).split(" OR ")).toHaveLength(25);
+  });
+
+  it("returns an empty string when there are no usable skills", () => {
+    expect(buildOrFtsQuery([])).toBe("");
+  });
+});
+
+describe("buildInterestFilterConditions", () => {
+  it("returns no conditions without configured interests", () => {
+    expect(buildInterestFilterConditions(emptyUserInterests())).toEqual([]);
+  });
+
+  it("builds one condition per non-empty dimension", () => {
+    const conditions = buildInterestFilterConditions(
+      interestsOf({
+        roles: ["backend"],
+        workModes: ["remote"],
+        regions: ["global"],
+        experienceLevels: ["senior"],
+        salaryOnly: true,
+        skills: ["typescript"],
+        companies: ["acme"],
+      }),
+    );
+    expect(conditions).toHaveLength(7);
+  });
+});
+
+describe("buildInterestSummary", () => {
+  it("summarizes configured dimensions", () => {
+    expect(
+      buildInterestSummary(
+        interestsOf({
+          roles: ["backend"],
+          workModes: ["remote"],
+          regions: ["india"],
+          experienceLevels: ["senior"],
+          skills: ["go"],
+          companies: ["acme"],
+          salaryOnly: true,
+        }),
+      ),
+    ).toBe(
+      "roles: backend · modes: remote · regions: india · exp: senior · skills: go · companies: acme · salary only",
+    );
+  });
+
+  it("returns an empty string without configured interests", () => {
+    expect(buildInterestSummary(emptyUserInterests())).toBe("");
+  });
+});
+
+describe("strict interest filtering", () => {
+  it("requires every configured dimension to match", () => {
+    const result = scoreJobAgainstInterests(
+      makeJob(),
+      interestsOf({
+        roles: ["backend"],
+        workModes: ["hybrid"],
+      }),
+      { now: FIXED_NOW },
+    );
+
+    expect(result.score).toBe(0);
+    expect(result.reasons).toEqual([]);
+  });
+
+  it("accepts a job when every configured dimension matches", () => {
+    const result = scoreJobAgainstInterests(
+      makeJob(),
+      interestsOf({
+        roles: ["backend"],
+        workModes: ["remote"],
+        regions: ["global"],
+        experienceLevels: ["senior"],
+      }),
+      { now: FIXED_NOW },
+    );
+
+    expect(result.score).toBe(70);
+    expect(result.reasons).toEqual([
+      "role",
+      "work_mode",
+      "region",
+      "experience",
+    ]);
+  });
+
+  it("treats multi-select dimensions as OR", () => {
+    const result = scoreJobAgainstInterests(
+      makeJob(),
+      interestsOf({ roles: ["frontend", "backend"] }),
+      { now: FIXED_NOW },
+    );
+
+    expect(result.score).toBe(30);
+    expect(result.reasons).toEqual(["role"]);
+  });
+
+  it("requires at least one skill match when skills are configured", () => {
+    const result = scoreJobAgainstInterests(
+      makeJob(),
+      interestsOf({ skills: ["kubernetes"] }),
+      { now: FIXED_NOW },
+    );
+
+    expect(result.score).toBe(0);
+    expect(result.reasons).toEqual([]);
+  });
+
+  it("matches companies case-insensitively via company or slug", () => {
+    const result = scoreJobAgainstInterests(
+      makeJob(),
+      interestsOf({ companies: ["acme"] }),
+      { now: FIXED_NOW },
+    );
+
+    expect(result.score).toBe(20);
+    expect(result.reasons).toEqual(["company"]);
+  });
+
+  it("returns base when interests are not configured", () => {
+    const result = scoreJobAgainstInterests(
+      makeJob(),
+      emptyUserInterests(),
+      { now: FIXED_NOW },
+    );
+
+    expect(result.score).toBe(0);
+    expect(result.reasons).toEqual([]);
+  });
+});
+
+describe("findInterestRecommendationsForUser", () => {
+  let mock: D1Mock;
+  let env: Env;
+  const now = Date.now();
+  const isoAgo = (msAgo: number) => isoAt(now, msAgo);
+
+  beforeEach(() => {
+    mock = createSeededMock();
+    env = makeEnv(mock);
+    insertUser(mock, "user-1");
+  });
+
+  afterEach(() => {
+    mock.close();
+  });
+
+  it("returns empty recommendations without configured interests", async () => {
+    insertJob(mock, {
+      id: "job-a",
+      company: "Acme",
+      firstSeenAt: isoAgo(HOUR_MS),
+    });
+
+    const result = await findInterestRecommendationsForUser(env, "user-1");
+    expect(result).toEqual({ jobs: [], companies: [] });
+  });
+
+  it("groups matched jobs by company", async () => {
+    insertJob(mock, {
+      id: "job-1",
+      company: "Acme",
+      roleCategory: "backend",
+      firstSeenAt: isoAgo(DAY_MS),
+    });
+    insertJob(mock, {
+      id: "job-2",
+      company: "Acme",
+      roleCategory: "backend",
+      firstSeenAt: isoAgo(2 * DAY_MS),
+    });
+    insertJob(mock, {
+      id: "job-3",
+      company: "Globex",
+      roleCategory: "backend",
+      firstSeenAt: isoAgo(3 * DAY_MS),
+    });
+
+    await saveUserInterests(env, "user-1", {
+      roles: ["backend"],
+      companies: ["acme", "globex"],
+    });
+
+    const result = await findInterestRecommendationsForUser(env, "user-1");
+
+    expect(result.jobs.map((entry) => entry.job.id)).toHaveLength(3);
+    expect(result.companies).toHaveLength(2);
+    expect(result.companies[0]?.company).toBe("Acme");
+    expect(result.companies[0]?.matchCount).toBe(2);
+    expect(result.companies[0]?.isWatched).toBe(true);
+    expect(result.companies[0]?.companySlug).toBe("acme");
+    expect(result.companies[0]?.topScore).toBeGreaterThan(0);
+    expect(result.companies[0]?.sampleJobs).toHaveLength(2);
+    expect(result.companies[1]?.company).toBe("Globex");
+    expect(result.companies[1]?.isWatched).toBe(true);
+  });
+
+  it("reaches matching jobs beyond the top 100 recent window", async () => {
+    for (let index = 0; index < 100; index += 1) {
+      insertJob(mock, {
+        id: `job-filler-${index}`,
+        company: `Filler ${index}`,
+        roleCategory: "frontend",
+        firstSeenAt: isoAgo(index * 60 * 1000),
+      });
+    }
+    insertJob(mock, {
+      id: "job-match",
+      company: "Match Co",
+      roleCategory: "backend",
+      firstSeenAt: isoAgo(365 * DAY_MS),
+    });
+
+    await saveUserInterests(env, "user-1", { roles: ["backend"] });
+
+    const result = await findInterestRecommendationsForUser(env, "user-1");
+    expect(result.jobs.map((entry) => entry.job.id)).toEqual(["job-match"]);
+  });
+
+  it("excludes jobs that violate configured interest dimensions even when they match FTS", async () => {
+    insertJob(mock, {
+      id: "job-bad",
+      company: "Bad Co",
+      roleCategory: "frontend",
+      tags: ["rust"],
+      firstSeenAt: isoAgo(2 * DAY_MS),
+    });
+    insertJob(mock, {
+      id: "job-good",
+      company: "Good Co",
+      roleCategory: "backend",
+      tags: ["rust"],
+      firstSeenAt: isoAgo(2 * DAY_MS),
+    });
+
+    await saveUserInterests(env, "user-1", {
+      roles: ["backend"],
+      skills: ["rust"],
+    });
+
+    const result = await findInterestRecommendationsForUser(env, "user-1");
+    expect(result.jobs.map((entry) => entry.job.id)).toEqual(["job-good"]);
+  });
+});
+
+describe("findRecommendedJobsForUser delegation", () => {
+  it("returns the jobs from findInterestRecommendationsForUser", async () => {
+    const mock = createSeededMock();
+    try {
+      const env = makeEnv(mock);
+      insertUser(mock, "user-1");
+      insertJob(mock, {
+        id: "job-1",
+        company: "Acme",
+        roleCategory: "backend",
+        firstSeenAt: isoAt(Date.now(), HOUR_MS),
+      });
+
+      await saveUserInterests(env, "user-1", { roles: ["backend"] });
+
+      const viaAlias = await findRecommendedJobsForUser(env, "user-1");
+      const viaInterest = await findInterestRecommendationsForUser(
+        env,
+        "user-1",
+      );
+
+      expect(viaAlias.map((entry) => entry.job.id)).toEqual(
+        viaInterest.jobs.map((entry) => entry.job.id),
+      );
+      expect(viaAlias).toHaveLength(1);
+    } finally {
+      mock.close();
+    }
   });
 });

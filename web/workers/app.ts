@@ -1,4 +1,5 @@
 import { createRequestHandler } from "react-router";
+import { handleMcpOrOAuthRequest } from "../app/lib/mcp/handler";
 
 declare module "react-router" {
   export interface AppLoadContext {
@@ -53,6 +54,10 @@ async function dispatchScrapeWorkflow(env: Env): Promise<void> {
 
 export default {
   async fetch(request, env, ctx) {
+    const mcpResponse = await handleMcpOrOAuthRequest(request, env, ctx);
+    if (mcpResponse) {
+      return mcpResponse;
+    }
     return requestHandler(request, {
       cloudflare: { env, ctx },
     });

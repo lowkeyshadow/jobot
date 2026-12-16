@@ -19,11 +19,24 @@ Every worker prompt MUST include:
 - **UI Components**: Use semantic CSS tokens only (`bg-surface`, `text-heading`, etc.). Preserve keyboard shortcuts (`j/k/s/h/o/Enter//`). Zero duplicate CTAs.
 
 ## 3. Model Selection & Quota Trap Interceptor
-- **Primary SWE**: `opencode/deepseek-v4.1-flash-free` (`--kind opencode -- -m opencode/deepseek-v4.1-flash-free --auto`)
-- **Fast Fallback**: `opencode/glm-5.3-flash-free`
-- **Kilo SWE Fallback**: `kilo/poolside/laguna-s-2.1:free` (with `.kilo/kilo.jsonc` `snapshot: false`)
+- **OpenCode Top-6 Free Rotation** *(never use paid `experientiallabs/gpt-6-astra` for workers)*:
+  1. **Primary SWE**: `opencode/flint-v1.1-free` (`--kind opencode -- -m opencode/flint-v1.1-free --auto`)
+  2. **All-Around / Fast 1M**: `opencode/deepseek-v4.1-flash-free`
+  3. **Multimodal / UI + Heavy SWE**: `opencode/nemotron-3.5-super-vl-free`
+  4. **Fast Loops / Repetitive Edits**: `opencode/muse-ember-1.1-free`
+  5. **Ultra-Long 4M Context**: `opencode/subq-savant-1.4-free`
+  6. **Multi-File Fallback**: `opencode/mimo-v2.6-flash-free`
+- **Kilo Free Rotation** *(with `.kilo/kilo.jsonc` `snapshot: false`; `kilo/deepseek/*` requires Kilo Gateway auth/credits)*:
+  1. `kilo/recursive/flint-v1.1:free`
+  2. `kilo/z-ai/glm-5.3:free` (`kilo/~z-ai/glm-latest:free`)
+  3. `kilo/nvidia/nemotron-3.5-super-vl:free`
+  4. `kilo/nvidia/nemotron-3-ultra-550b-a55b:free`
+  5. `kilo/nvidia/nemotron-3.5-lightning:free`
+  6. `kilo/scaledown/toolcall:free` / `kilo/scaledown/toolcall-fast:free`
 - **Last Resort**: `gemini-3.8-flash-high` (`--kind agy -- --model gemini-3.8-flash-high --dangerously-skip-permissions`)
-- **Stall Triage**: If `--wait` times out (>120–180s), run `herdr agent read <name> --source recent --lines 20`. On `Free usage exceeded` / `retrying in` / `429`, send `esc`, close pane, and failover immediately.
+- **Stall Triage**: If `--wait` times out (>120–180s), run `herdr agent read <name> --source recent --lines 20`. On `Free usage exceeded` / `retrying in` / `429` / `You need to sign up to keep going`, send `esc`, close pane, and failover immediately down the rotation.
 
 ## 4. Learnings Log
+- *2026-12-16*: Verified `kilo models` `:free` lineup (`recursive/flint-v1.1:free`, `z-ai/glm-5.3:free`, `nvidia/nemotron-3.5-super-vl:free`, `nvidia/nemotron-3-ultra-550b-a55b:free`, `nvidia/nemotron-3.5-lightning:free`, `scaledown/toolcall*:free`). `kilo/deepseek/*` has no `:free` tier (requires `kilo auth login` / Kilo Gateway), and anonymous Kilo hits `You need to sign up to keep going` after brief usage.
+- *2026-12-16*: Updated worker model rotation to OpenCode's verified Top-6 Free models (`flint-v1.1-free`, `deepseek-v4.1-flash-free`, `nemotron-3.5-super-vl-free`, `muse-ember-1.1-free`, `subq-savant-1.4-free`, `mimo-v2.6-flash-free`), explicitly excluding paid `experientiallabs/gpt-6-astra`.
 - *2026-12-15*: Initialized Jobot governance; adapted SRO playbook for Cloudflare Workers Static Assets + D1 FTS5 + Python `uv` scraper.

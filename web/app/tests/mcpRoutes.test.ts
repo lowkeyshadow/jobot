@@ -1,0 +1,1063 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { getDb } from "../db/queries";
+import { jobs } from "../db/schema";
+import { computeCodeChallenge, randomToken } from "../lib/google-oauth";
+import {
+  authenticateMcpRequest,
+  createUserApiKey,
+  revokeUserApiKey,
+  type CreatedApiKey,
+  type PublicApiKey,
+} from "../lib/mcp/auth";
+import {
+  approvePendingOAuthRequest,
+  createPendingOAuthRequest,
+  denyPendingOAuthRequest,
+  exchangeOAuthToken,
+  getPendingOAuthRequestInfo,
+  listUserOAuthConnections,
+  registerOAuthClient,
+  revokeUserOAuthConnection,
+} from "../lib/mcp/oauth";
+import { executeToolCall, MCP_TOOLS } from "../lib/mcp/tools";
+import {
+  action as approveRouteAction,
+} from "../routes/api.oauth.approve";
+import { loader as pendingInfoLoader } from "../routes/api.oauth.pending-info";
+import {
+  loader as connectionsLoader,
+  action as connectionsAction,
+} from "../routes/api.oauth.connections";
+import { action as connectAction, loader as connectLoader } from "../routes/connect";
+import {
+  loader as mcpKeysLoader,
+  action as mcpKeysAction,
+} from "../routes/api.mcp-keys";
+import {
+  loader as toolsLoader,
+  action as toolsAction,
+} from "../routes/api.v1.tools";
+import { loader as profileLoader, action as profileAction } from "../routes/profile";
+import { upsertGoogleUserAndCreateSession } from "../lib/session";
+import { createD1Mock, type D1Mock } from "./d1Mock";
+
+const ORIGIN = "https://jobot.example";
+const CONNECT_URL = `${ORIGIN}/connect`;
+const REDIRECT_URI = "https://client.example/callback";
+
+function makeEnv(mock: D1Mock): Env {
+  return { DB: mock.d1 } as unknown as Env;
+}
+
+function makeContext(mock: D1Mock) {
+  const waiting: Promise<unknown>[] = [];
+  const env = makeEnv(mock);
+  const context = {
+    cloudflare: {
+      env,
+      ctx: {
+        waitUntil: (promise: Promise<unknown>) => {
+          waiting.push(promise);
+        },
+        passThroughOnException: () => {},
+      },
+    },
+  };
+  return { env, context, waiting };
+}
+
+function serverArgs(request: Request, context: unknown): any {
+  return { request, params: {}, context };
+}
+
+function loaderArgs(request: Request, context: unknown) {
+  return serverArgs(request, context);
+}
+
+function actionArgs(request: Request, context: unknown) {
+  return serverArgs(request, context);
+}
+
+async function createUser(env: Env, label = "route") {
+  const email = `${label}-${crypto.randomUUID()}@example.com`;
+  return upsertGoogleUserAndCreateSession(env, {
+    sub: `sub-${email}`,
+    email,
+    emailVerified: true,
+    name: "Route Tester",
+    avatarUrl: "",
+  });
+}
+
+async function registerClient(env: Env) {
+  return registerOAuthClient(env, {
+    client_name: "Test Client",
+    redirect_uris: [REDIRECT_URI],
+    token_endpoint_auth_method: "none",
+  });
+}
+
+async function createPendingRequest(env: Env, clientId: string, now = Date.now()) {
+  const url = new URL(`${ORIGIN}/oauth/authorize`);
+  url.searchParams.set("client_id", clientId);
+  url.searchParams.set("redirect_uri", REDIRECT_URI);
+  url.searchParams.set("response_type", "code");
+  url.searchParams.set("code_challenge", "a".repeat(43));
+  url.searchParams.set("code_challenge_method", "S256");
+  url.searchParams.set("state", "connect-state");
+  return createPendingOAuthRequest(env, url, now);
+}
+
+async function mintAccessToken(
+  env: Env,
+  userId: string,
+  clientId: string,
+  now = Date.now(),
+) {
+  const verifier = randomToken(32);
+  const challenge = await computeCodeChallenge(verifier);
+  const url = new URL(`${ORIGIN}/oauth/authorize`);
+  url.searchParams.set("client_id", clientId);
+  url.searchParams.set("redirect_uri", REDIRECT_URI);
+  url.searchParams.set("response_type", "code");
+  url.searchParams.set("code_challenge", challenge);
+  url.searchParams.set("code_challenge_method", "S256");
+  url.searchParams.set("state", "token-state");
+  const pending = await createPendingOAuthRequest(env, url, now);
+  const approved = await approvePendingOAuthRequest(env, pending.id, userId, now);
+  return exchangeOAuthToken(
+    env,
+    ORIGIN,
+    {
+      grant_type: "authorization_code",
+      code: approved.code,
+      code_verifier: verifier,
+      client_id: clientId,
+      redirect_uri: REDIRECT_URI,
+    },
+    now,
+  );
+}
+
+function sessionRequest(token: string, url = `${ORIGIN}/profile`): Request {
+  return new Request(url, {
+    headers: { cookie: `jobot_session=${token}` },
+  });
+}
+
+function jsonRequest(
+  url: string,
+  token: string | null,
+  body: unknown,
+  origin: string | null = ORIGIN,
+): Request {
+  const headers = new Headers({ "content-type": "application/json" });
+  if (origin) {
+    headers.set("origin", origin);
+  }
+  if (token) {
+    headers.set("cookie", `jobot_session=${token}`);
+  }
+  return new Request(url, { method: "POST", headers, body: JSON.stringify(body) });
+}
+
+function bearerRequest(url: string, token: string): Request {
+  return new Request(url, {
+    headers: {
+      authorization: `Bearer ${token}`,
+      origin: ORIGIN,
+    },
+  });
+}
+
+function bearerJsonRequest(url: string, token: string, body: unknown): Request {
+  return new Request(url, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+      origin: ORIGIN,
+    },
+    body: JSON.stringify(body),
+  });
+}
+
+async function insertJob(
+  env: Env,
+  overrides: Partial<typeof jobs.$inferInsert> & { id: string },
+): Promise<string> {
+  const now = new Date().toISOString();
+  await getDb(env.DB).insert(jobs).values({
+    contentHash: `hash-${overrides.id}`,
+    source: "greenhouse",
+    externalId: "",
+    company: "Acme",
+    companySlug: "acme",
+    title: "Backend Engineer",
+    location: "Remote",
+    workMode: "remote",
+    region: "global",
+    roleCategory: "backend",
+    experienceLevel: "mid",
+    tagsJson: JSON.stringify(["typescript"]),
+    tagsText: "typescript",
+    salaryMin: null,
+    salaryMax: null,
+    salaryCurrency: null,
+    applyUrl: "https://example.com/apply",
+    sourceUrl: "",
+    descriptionSnippet: "Build reliable services",
+    descriptionHtml: "<p>Build reliable services</p>",
+    postedAt: now,
+    firstSeenAt: now,
+    lastSeenAt: now,
+    isActive: true,
+    ...overrides,
+  });
+  return overrides.id;
+}
+
+function count(mock: D1Mock, table: string): number {
+  const row = mock.raw
+    .prepare(`SELECT COUNT(*) AS count FROM ${table}`)
+    .get() as { count: number };
+  return Number(row.count);
+}
+
+describe("GET /api/oauth/pending-info", () => {
+  let mock: D1Mock;
+  let env: Env;
+  let context: unknown;
+
+  beforeEach(() => {
+    mock = createD1Mock();
+    ({ env, context } = makeContext(mock));
+  });
+
+  afterEach(() => {
+    mock.close();
+  });
+
+  it("requires a session", async () => {
+    const response = await pendingInfoLoader(
+      loaderArgs(
+        new Request(`${ORIGIN}/api/oauth/pending-info?oauth_request_id=abc`),
+        context,
+      ),
+    );
+    expect(response.status).toBe(401);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+  });
+
+  it("validates the oauth_request_id param", async () => {
+    const { token } = await createUser(env);
+    const response = await pendingInfoLoader(
+      loaderArgs(sessionRequest(token, `${ORIGIN}/api/oauth/pending-info`), context),
+    );
+    expect(response.status).toBe(400);
+    expect((await response.json()) as { error: string }).toMatchObject({
+      error: "invalid_request",
+    });
+  });
+
+  it("returns 404 for an unknown request", async () => {
+    const { token } = await createUser(env);
+    const response = await pendingInfoLoader(
+      loaderArgs(
+        sessionRequest(
+          token,
+          `${ORIGIN}/api/oauth/pending-info?oauth_request_id=unknown-id`,
+        ),
+        context,
+      ),
+    );
+    expect(response.status).toBe(404);
+  });
+
+  it("returns pending request info for a valid id", async () => {
+    const { token } = await createUser(env);
+    const client = await registerClient(env);
+    const pending = await createPendingRequest(env, client.client_id);
+    const response = await pendingInfoLoader(
+      loaderArgs(
+        sessionRequest(
+          token,
+          `${ORIGIN}/api/oauth/pending-info?oauth_request_id=${encodeURIComponent(
+            pending.id,
+          )}`,
+        ),
+        context,
+      ),
+    );
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as {
+      ok: boolean;
+      client: { name: string };
+      request: { clientId: string; scope: string; resource: string };
+    };
+    expect(body.ok).toBe(true);
+    expect(body.client.name).toBe(client.client_name);
+    expect(body.request.clientId).toBe(client.client_id);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+  });
+});
+
+describe("POST /api/oauth/approve atomic flow", () => {
+  let mock: D1Mock;
+  let env: Env;
+  let context: unknown;
+
+  beforeEach(() => {
+    mock = createD1Mock();
+    ({ env, context } = makeContext(mock));
+  });
+
+  afterEach(() => {
+    mock.close();
+  });
+
+  it("enforces same origin and session", async () => {
+    await createUser(env);
+    const noOrigin = new Request(`${ORIGIN}/api/oauth/approve`, {
+      method: "POST",
+      body: JSON.stringify({ action: "approve", oauth_request_id: "x" }),
+    });
+    expect((await approveRouteAction(actionArgs(noOrigin, context))).status).toBe(
+      403,
+    );
+
+    const noSession = jsonRequest(
+      `${ORIGIN}/api/oauth/approve`,
+      null,
+      { action: "approve", oauth_request_id: "x" },
+    );
+    expect((await approveRouteAction(actionArgs(noSession, context))).status).toBe(
+      401,
+    );
+  });
+
+  it("approves and denies atomically", async () => {
+    const { token } = await createUser(env);
+    const client = await registerClient(env);
+    const pending = await createPendingRequest(env, client.client_id);
+
+    const approveResponse = await approveRouteAction(
+      actionArgs(
+        jsonRequest(
+          `${ORIGIN}/api/oauth/approve`,
+          token,
+          { action: "approve", oauth_request_id: pending.id },
+        ),
+        context,
+      ),
+    );
+    expect(approveResponse.status).toBe(200);
+    const approveBody = (await approveResponse.json()) as {
+      ok: boolean;
+      redirectTo: string;
+    };
+    expect(approveBody.ok).toBe(true);
+    const redirectUrl = new URL(approveBody.redirectTo);
+    expect(redirectUrl.origin).toBe(new URL(REDIRECT_URI).origin);
+    expect(redirectUrl.searchParams.get("code")).toMatch(/^jobot_code_/);
+    expect(redirectUrl.searchParams.get("state")).toBe("connect-state");
+    expect(approveResponse.headers.get("cache-control")).toBe("no-store");
+
+    expect(await getPendingOAuthRequestInfo(env, pending.id)).toBeNull();
+
+    const doubleApprove = await approveRouteAction(
+      actionArgs(
+        jsonRequest(
+          `${ORIGIN}/api/oauth/approve`,
+          token,
+          { action: "approve", oauth_request_id: pending.id },
+        ),
+        context,
+      ),
+    );
+    expect(doubleApprove.status).toBe(409);
+
+    const pending2 = await createPendingRequest(env, client.client_id);
+    const denyResponse = await approveRouteAction(
+      actionArgs(
+        jsonRequest(
+          `${ORIGIN}/api/oauth/approve`,
+          token,
+          { action: "deny", oauth_request_id: pending2.id },
+        ),
+        context,
+      ),
+    );
+    expect(denyResponse.status).toBe(200);
+    const denyBody = (await denyResponse.json()) as { ok: boolean; redirectTo: string };
+    expect(denyBody.ok).toBe(true);
+    expect(new URL(denyBody.redirectTo).searchParams.get("error")).toBe(
+      "access_denied",
+    );
+    expect(await denyPendingOAuthRequest(env, pending2.id)).toBe(false);
+  });
+
+  it("rejects unknown requests and invalid payloads", async () => {
+    const { token } = await createUser(env);
+    const unknown = await approveRouteAction(
+      actionArgs(
+        jsonRequest(
+          `${ORIGIN}/api/oauth/approve`,
+          token,
+          { action: "approve", oauth_request_id: "missing" },
+        ),
+        context,
+      ),
+    );
+    expect(unknown.status).toBe(404);
+
+    const bad = await approveRouteAction(
+      actionArgs(
+        jsonRequest(`${ORIGIN}/api/oauth/approve`, token, { action: "weird" }),
+        context,
+      ),
+    );
+    expect(bad.status).toBe(422);
+  });
+});
+
+describe("GET/POST /api/oauth/connections", () => {
+  let mock: D1Mock;
+  let env: Env;
+  let context: unknown;
+
+  beforeEach(async () => {
+    mock = createD1Mock();
+    ({ env, context } = makeContext(mock));
+  });
+
+  afterEach(() => {
+    mock.close();
+  });
+
+  it("requires a session to list connections", async () => {
+    const response = await connectionsLoader(
+      loaderArgs(new Request(`${ORIGIN}/api/oauth/connections`), context),
+    );
+    expect(response.status).toBe(401);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+  });
+
+  it("lists and revokes OAuth connections", async () => {
+    const created = await createUser(env);
+    const { user, token } = created;
+    const client = await registerClient(env);
+    await mintAccessToken(env, user.id, client.client_id);
+
+    const list = (await connectionsLoader(
+      loaderArgs(sessionRequest(token), context),
+    )) as Response;
+    expect(list.status).toBe(200);
+    const connections = ((await list.json()) as { connections: unknown[] }).connections;
+    expect(connections).toHaveLength(1);
+    expect((connections[0] as { clientName: string }).clientName).toBe(
+      client.client_name,
+    );
+    const tokenId = (connections[0] as { id: string }).id;
+
+    const noOrigin = new Request(`${ORIGIN}/api/oauth/connections`, {
+      method: "POST",
+      body: JSON.stringify({ tokenId }),
+    });
+    expect((await connectionsAction(actionArgs(noOrigin, context))).status).toBe(
+      403,
+    );
+
+    const revoked = await connectionsAction(
+      actionArgs(
+        jsonRequest(
+          `${ORIGIN}/api/oauth/connections`,
+          token,
+          { tokenId },
+        ),
+        context,
+      ),
+    );
+    expect(revoked.status).toBe(200);
+    expect((await revoked.json()) as { ok: boolean }).toMatchObject({ ok: true });
+
+    const after = (await connectionsLoader(
+      loaderArgs(sessionRequest(token), context),
+    )) as Response;
+    expect(((await after.json()) as { connections: unknown[] }).connections).toHaveLength(
+      0,
+    );
+
+    const again = await connectionsAction(
+      actionArgs(
+        jsonRequest(
+          `${ORIGIN}/api/oauth/connections`,
+          token,
+          { tokenId },
+        ),
+        context,
+      ),
+    );
+    expect((await again.json()) as { ok: boolean }).toMatchObject({ ok: false });
+
+    expect(await revokeUserOAuthConnection(env, user.id, tokenId)).toBe(false);
+  });
+});
+
+describe("GET/POST /api/mcp-keys", () => {
+  let mock: D1Mock;
+  let env: Env;
+  let context: unknown;
+
+  beforeEach(() => {
+    mock = createD1Mock();
+    ({ env, context } = makeContext(mock));
+  });
+
+  afterEach(() => {
+    mock.close();
+  });
+
+  it("requires a session and same origin", async () => {
+    const list = await mcpKeysLoader(
+      loaderArgs(new Request(`${ORIGIN}/api/mcp-keys`), context),
+    );
+    expect(list.status).toBe(401);
+    expect(list.headers.get("cache-control")).toBe("no-store");
+
+    await createUser(env);
+    const noOrigin = new Request(`${ORIGIN}/api/mcp-keys`, {
+      method: "POST",
+      body: JSON.stringify({ action: "create", name: "Key" }),
+    });
+    expect((await mcpKeysAction(actionArgs(noOrigin, context))).status).toBe(
+      403,
+    );
+
+    const noSession = jsonRequest(
+      `${ORIGIN}/api/mcp-keys`,
+      null,
+      { action: "create", name: "Key" },
+    );
+    expect((await mcpKeysAction(actionArgs(noSession, context))).status).toBe(
+      401,
+    );
+  });
+
+  it("creates and revokes API keys, raw key returned once", async () => {
+    const { token } = await createUser(env);
+
+    const createdResponse = await mcpKeysAction(
+      actionArgs(
+        jsonRequest(
+          `${ORIGIN}/api/mcp-keys`,
+          token,
+          { action: "create", name: "My Key" },
+        ),
+        context,
+      ),
+    );
+    expect(createdResponse.status).toBe(200);
+    const key = ((await createdResponse.json()) as { ok: boolean; key: CreatedApiKey })
+      .key;
+    expect(key.token).toMatch(/^jobot_live_/);
+    expect(key.keyPrefix).toBe(key.token.slice(0, "jobot_live_".length + 8));
+    expect(createdResponse.headers.get("cache-control")).toBe("no-store");
+
+    const list = (await mcpKeysLoader(
+      loaderArgs(sessionRequest(token), context),
+    )) as Response;
+    const keys = ((await list.json()) as { apiKeys: PublicApiKey[] }).apiKeys;
+    expect(keys).toHaveLength(1);
+    expect(keys[0].keyPrefix).toBe(key.keyPrefix);
+    expect(keys[0].revokedAt).toBeNull();
+
+    const revoked = await mcpKeysAction(
+      actionArgs(
+        jsonRequest(
+          `${ORIGIN}/api/mcp-keys`,
+          token,
+          { action: "revoke", keyId: key.id },
+        ),
+        context,
+      ),
+    );
+    expect(revoked.status).toBe(200);
+    expect((await revoked.json()) as { ok: boolean }).toMatchObject({ ok: true });
+
+    const after = (await mcpKeysLoader(
+      loaderArgs(sessionRequest(token), context),
+    )) as Response;
+    const afterKeys = ((await after.json()) as { apiKeys: PublicApiKey[] }).apiKeys;
+    expect(afterKeys.filter((entry) => entry.revokedAt === null)).toHaveLength(0);
+    expect(afterKeys[0]?.revokedAt).toBeTruthy();
+
+    const again = await mcpKeysAction(
+      actionArgs(
+        jsonRequest(
+          `${ORIGIN}/api/mcp-keys`,
+          token,
+          { action: "revoke", keyId: key.id },
+        ),
+        context,
+      ),
+    );
+    expect((await again.json()) as { ok: boolean }).toMatchObject({ ok: false });
+
+    const stored = mock.raw
+      .prepare("SELECT revoked_at FROM user_api_keys WHERE id = ?")
+      .get(key.id) as { revoked_at: string | null };
+    expect(stored.revoked_at).toBeTruthy();
+
+    const auth = await authenticateMcpRequest(
+      bearerRequest(`${ORIGIN}/api/v1/tools`, key.token),
+      env,
+    );
+    expect(auth).toBeNull();
+  });
+
+  it("rejects invalid create payloads", async () => {
+    const { token } = await createUser(env);
+    const missingName = await mcpKeysAction(
+      actionArgs(
+        jsonRequest(`${ORIGIN}/api/mcp-keys`, token, { action: "create" }),
+        context,
+      ),
+    );
+    expect(missingName.status).toBe(422);
+
+    const missingAction = await mcpKeysAction(
+      actionArgs(
+        jsonRequest(`${ORIGIN}/api/mcp-keys`, token, { name: "x" }),
+        context,
+      ),
+    );
+    expect(missingAction.status).toBe(422);
+  });
+});
+
+describe("GET/POST /api/v1/tools", () => {
+  let mock: D1Mock;
+  let env: Env;
+  let context: unknown;
+
+  beforeEach(async () => {
+    mock = createD1Mock();
+    ({ env, context } = makeContext(mock));
+    await insertJob(env, { id: "tool-job-1" });
+  });
+
+  afterEach(() => {
+    mock.close();
+  });
+
+  it("lists tools for api keys and sessions", async () => {
+    const created = await createUser(env);
+    const { user, token } = created;
+    const key = await createUserApiKey(env, user.id, "REST Key");
+
+    const byKey = (await toolsLoader(
+      loaderArgs(bearerRequest(`${ORIGIN}/api/v1/tools`, key.token), context),
+    )) as Response;
+    expect(byKey.status).toBe(200);
+    expect(((await byKey.json()) as { tools: unknown[] }).tools).toEqual(
+      MCP_TOOLS,
+    );
+
+    const bySession = (await toolsLoader(
+      loaderArgs(sessionRequest(token), context),
+    )) as Response;
+    expect(bySession.status).toBe(200);
+
+    const unauth = (await toolsLoader(
+      loaderArgs(new Request(`${ORIGIN}/api/v1/tools`), context),
+    )) as Response;
+    expect(unauth.status).toBe(401);
+
+    for (const response of [byKey, bySession, unauth]) {
+      expect(response.headers.get("cache-control")).toBe("no-store");
+    }
+  });
+
+  it("executes tools directly for api keys and cookie sessions", async () => {
+    const created = await createUser(env);
+    const { user, token } = created;
+    const key = await createUserApiKey(env, user.id, "Exec Key");
+
+    const byKeyResponse = await toolsAction(
+      actionArgs(
+        bearerJsonRequest(`${ORIGIN}/api/v1/tools`, key.token, {
+          name: "search_jobs",
+          arguments: {},
+        }),
+        context,
+      ),
+    );
+    expect(byKeyResponse.status).toBe(200);
+    const byKeyBody = (await byKeyResponse.json()) as { jobs: Array<{ id: string }> };
+    expect(byKeyBody.jobs.map((job) => job.id)).toEqual(["tool-job-1"]);
+
+    const bySessionResponse = await toolsAction(
+      actionArgs(
+        jsonRequest(
+          `${ORIGIN}/api/v1/tools`,
+          token,
+          { name: "search_jobs", arguments: {} },
+        ),
+        context,
+      ),
+    );
+    expect(bySessionResponse.status).toBe(200);
+    const bySessionBody = (await bySessionResponse.json()) as {
+      jobs: Array<{ id: string }>;
+    };
+    expect(bySessionBody.jobs.map((job) => job.id)).toEqual(["tool-job-1"]);
+
+    const direct = await executeToolCall(
+      "search_jobs",
+      {},
+      { kind: "api_key", userId: user.id, scopes: ["jobs:read"] },
+      env,
+    );
+    expect((direct as { jobs: Array<{ id: string }> }).jobs.map((j) => j.id)).toEqual([
+      "tool-job-1",
+    ]);
+  });
+
+  it("rejects jobot_oauth_ tokens on /api/v1/*", async () => {
+    const { user } = await createUser(env);
+    const client = await registerClient(env);
+    const tokens = await mintAccessToken(env, user.id, client.client_id);
+
+    const response = await toolsAction(
+      actionArgs(
+        bearerJsonRequest(`${ORIGIN}/api/v1/tools`, tokens.access_token, {
+          name: "search_jobs",
+          arguments: {},
+        }),
+        context,
+      ),
+    );
+    expect(response.status).toBe(401);
+    expect((await response.json()) as { error: string }).toMatchObject({
+      error: "oauth_tokens_not_allowed",
+    });
+
+    const list = (await toolsLoader(
+      loaderArgs(bearerRequest(`${ORIGIN}/api/v1/tools`, tokens.access_token), context),
+    )) as Response;
+    expect(list.status).toBe(401);
+  });
+
+  it("returns errors for unknown tools and invalid payloads", async () => {
+    const created = await createUser(env);
+    const { user, token } = created;
+    const key = await createUserApiKey(env, user.id, "Error Key");
+
+    const unknownResponse = await toolsAction(
+      actionArgs(
+        new Request(`${ORIGIN}/api/v1/tools`, {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${key.token}`,
+            "content-type": "application/json",
+            origin: ORIGIN,
+          },
+          body: JSON.stringify({ name: "no_such_tool", arguments: {} }),
+        }),
+        context,
+      ),
+    );
+    expect(unknownResponse.status).toBe(400);
+    expect((await unknownResponse.json()) as { error: string }).toMatchObject({
+      error: "unknown_tool:no_such_tool",
+    });
+
+    const invalid = await toolsAction(
+      actionArgs(
+        new Request(`${ORIGIN}/api/v1/tools`, {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${key.token}`,
+            "content-type": "application/json",
+            origin: ORIGIN,
+          },
+          body: "not-json",
+        }),
+        context,
+      ),
+    );
+    expect(invalid.status).toBe(400);
+
+    const badPayload = await toolsAction(
+      actionArgs(
+        jsonRequest(
+          `${ORIGIN}/api/v1/tools`,
+          token,
+          { name: 123 },
+        ),
+        context,
+      ),
+    );
+    expect(badPayload.status).toBe(422);
+  });
+});
+
+describe("GET/POST /connect", () => {
+  let mock: D1Mock;
+  let env: Env;
+  let context: unknown;
+
+  beforeEach(() => {
+    mock = createD1Mock();
+    ({ env, context } = makeContext(mock));
+  });
+
+  afterEach(() => {
+    mock.close();
+  });
+
+  it("shows quick connect when signed out without a request", async () => {
+    const data = (await connectLoader(
+      loaderArgs(new Request(`${CONNECT_URL}`), context),
+    )) as { mode: string; mcpUrl: string; signInUrl: string | null };
+    expect(data.mode).toBe("quick");
+    expect(data.mcpUrl).toBe(`${ORIGIN}/mcp`);
+    expect(data.signInUrl).toContain("/auth/google?return_to=");
+  });
+
+  it("shows consent prompt with sign-in link when signed out with a request", async () => {
+    const client = await registerClient(env);
+    const pending = await createPendingRequest(env, client.client_id);
+    const path = `/connect?oauth_request_id=${encodeURIComponent(pending.id)}`;
+    const url = `${ORIGIN}${path}`;
+    const data = (await connectLoader(loaderArgs(new Request(url), context))) as {
+      mode: string;
+      user: null;
+      request: { clientId: string };
+      signInUrl: string;
+    };
+    expect(data.mode).toBe("consent");
+    expect(data.user).toBeNull();
+    expect(data.request.clientId).toBe(client.client_id);
+    expect(data.signInUrl).toContain(`/auth/google?return_to=${encodeURIComponent(path)}`);
+  });
+
+  it("shows the consent form when signed in with a request", async () => {
+    const created = await createUser(env);
+    const { user, token } = created;
+    const client = await registerClient(env);
+    const pending = await createPendingRequest(env, client.client_id);
+    const path = `/connect?oauth_request_id=${encodeURIComponent(pending.id)}`;
+    const url = `${ORIGIN}${path}`;
+    const data = (await connectLoader(loaderArgs(sessionRequest(token, url), context))) as {
+      mode: string;
+      user: { name: string };
+      request: { clientName: string; redirectUri: string; scope: string };
+      redirectOrigin: string;
+    };
+    expect(data.mode).toBe("consent");
+    expect(data.user.name).toBe(user.name);
+    expect(data.request.clientName).toBe(client.client_name);
+    expect(data.redirectOrigin).toBe(new URL(REDIRECT_URI).origin);
+    expect(data.request.scope).toContain("jobs:read");
+  });
+
+  it("approves and denies via the connect action", async () => {
+    const { token } = await createUser(env);
+    const client = await registerClient(env);
+    const pending = await createPendingRequest(env, client.client_id);
+    const body = new URLSearchParams({
+      oauth_request_id: pending.id,
+      action: "approve",
+    }).toString();
+
+    const approveResponse = await connectAction(
+      actionArgs(
+        new Request(`${CONNECT_URL}`, {
+          method: "POST",
+          headers: {
+            origin: ORIGIN,
+            "content-type": "application/x-www-form-urlencoded",
+            cookie: `jobot_session=${token}`,
+          },
+          body,
+        }),
+        context,
+      ),
+    );
+    expect(approveResponse.status).toBe(302);
+    const location = approveResponse.headers.get("location") ?? "";
+    expect(location.startsWith(REDIRECT_URI)).toBe(true);
+    expect(new URL(location).searchParams.get("code")).toMatch(/^jobot_code_/);
+    expect(await getPendingOAuthRequestInfo(env, pending.id)).toBeNull();
+
+    const pending2 = await createPendingRequest(env, client.client_id);
+    const denyBody = new URLSearchParams({
+      oauth_request_id: pending2.id,
+      action: "deny",
+    }).toString();
+    const denyResponse = await connectAction(
+      actionArgs(
+        new Request(`${CONNECT_URL}`, {
+          method: "POST",
+          headers: {
+            origin: ORIGIN,
+            "content-type": "application/x-www-form-urlencoded",
+            cookie: `jobot_session=${token}`,
+          },
+          body: denyBody,
+        }),
+        context,
+      ),
+    );
+    expect(denyResponse.status).toBe(302);
+    expect(
+      new URL(denyResponse.headers.get("location") ?? "").searchParams.get("error"),
+    ).toBe("access_denied");
+    expect(await denyPendingOAuthRequest(env, pending2.id)).toBe(false);
+  });
+
+  it("redirects to sign-in when signed out and enforces same origin", async () => {
+    const client = await registerClient(env);
+    const pending = await createPendingRequest(env, client.client_id);
+    const path = `/connect?oauth_request_id=${encodeURIComponent(pending.id)}`;
+    const url = `${ORIGIN}${path}`;
+
+    const noOrigin = new Request(`${CONNECT_URL}`, {
+      method: "POST",
+      body: new URLSearchParams({ oauth_request_id: pending.id, action: "approve" }).toString(),
+    });
+    expect((await connectAction(actionArgs(noOrigin, context))).status).toBe(403);
+
+    const noSession = new Request(url, {
+      method: "POST",
+      headers: { origin: ORIGIN },
+      body: new URLSearchParams({ oauth_request_id: pending.id, action: "approve" }).toString(),
+    });
+    const redirectResponse = await connectAction(actionArgs(noSession, context));
+    expect(redirectResponse.status).toBe(302);
+    expect(redirectResponse.headers.get("location")).toContain(
+      `/auth/google?return_to=${encodeURIComponent(path)}`,
+    );
+  });
+});
+
+describe("GET/POST /profile MCP connectors", () => {
+  let mock: D1Mock;
+  let env: Env;
+  let context: unknown;
+
+  beforeEach(() => {
+    mock = createD1Mock();
+    ({ env, context } = makeContext(mock));
+  });
+
+  afterEach(() => {
+    mock.close();
+  });
+
+  it("loads api keys, oauth connections, and mcp url", async () => {
+    const { token } = await createUser(env);
+    const data = (await profileLoader(
+      loaderArgs(sessionRequest(token), context),
+    )) as { mcpUrl: string; apiKeys: unknown[]; oauthConnections: unknown[] };
+    expect(data.mcpUrl).toBe(`${ORIGIN}/mcp`);
+    expect(data.apiKeys).toEqual([]);
+    expect(data.oauthConnections).toEqual([]);
+  });
+
+  it("creates and revokes MCP API keys", async () => {
+    const created = await createUser(env);
+    const { user, token } = created;
+
+    const createdKeyResponse = await profileAction(
+      actionArgs(
+        new Request(`${ORIGIN}/profile`, {
+          method: "POST",
+          headers: {
+            origin: ORIGIN,
+            "content-type": "application/x-www-form-urlencoded",
+            cookie: `jobot_session=${token}`,
+          },
+          body: new URLSearchParams({ intent: "create_mcp_key", name: "Route Key" }).toString(),
+        }),
+        context,
+      ),
+    );
+    expect(createdKeyResponse.status).toBe(200);
+    const key = ((await createdKeyResponse.json()) as { ok: boolean; key: CreatedApiKey }).key;
+    expect(key.token).toMatch(/^jobot_live_/);
+
+    const data = (await profileLoader(
+      loaderArgs(sessionRequest(token), context),
+    )) as { apiKeys: Array<{ keyPrefix: string }> };
+    expect(data.apiKeys).toHaveLength(1);
+    expect(data.apiKeys[0].keyPrefix).toBe(key.keyPrefix);
+
+    const revoked = await profileAction(
+      actionArgs(
+        new Request(`${ORIGIN}/profile`, {
+          method: "POST",
+          headers: {
+            origin: ORIGIN,
+            "content-type": "application/x-www-form-urlencoded",
+            cookie: `jobot_session=${token}`,
+          },
+          body: new URLSearchParams({ intent: "revoke_mcp_key", keyId: key.id }).toString(),
+        }),
+        context,
+      ),
+    );
+    expect(revoked.status).toBe(302);
+    expect((await revokeUserApiKey(env, user.id, key.id))).toBe(false);
+    expect(count(mock, "user_api_keys")).toBe(1);
+    expect(
+      (mock.raw.prepare("SELECT revoked_at FROM user_api_keys WHERE id = ?").get(
+        key.id,
+      ) as { revoked_at: string | null }).revoked_at,
+    ).toBeTruthy();
+  });
+
+  it("revokes OAuth connections", async () => {
+    const created = await createUser(env);
+    const { user, token } = created;
+    const client = await registerClient(env);
+    const tokens = await mintAccessToken(env, user.id, client.client_id);
+    const auth = await authenticateMcpRequest(
+      bearerRequest(`${ORIGIN}/mcp`, tokens.access_token),
+      env,
+    );
+    expect(auth).not.toBeNull();
+
+    const connections = await listUserOAuthConnections(env, user.id);
+    expect(connections).toHaveLength(1);
+    const tokenId = connections[0].id;
+
+    const revoked = await profileAction(
+      actionArgs(
+        new Request(`${ORIGIN}/profile`, {
+          method: "POST",
+          headers: {
+            origin: ORIGIN,
+            "content-type": "application/x-www-form-urlencoded",
+            cookie: `jobot_session=${token}`,
+          },
+          body: new URLSearchParams({
+            intent: "revoke_oauth_connection",
+            tokenId,
+          }).toString(),
+        }),
+        context,
+      ),
+    );
+    expect(revoked.status).toBe(302);
+    expect(await listUserOAuthConnections(env, user.id)).toHaveLength(0);
+    expect(
+      await authenticateMcpRequest(
+        bearerRequest(`${ORIGIN}/mcp`, tokens.access_token),
+        env,
+      ),
+    ).toBeNull();
+  });
+});

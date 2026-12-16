@@ -227,6 +227,10 @@ describe("/profile loader", () => {
     expect(data.recommendations.map((entry) => entry.job.id)).toContain(
       "job-rec",
     );
+    expect(data.recommendedCompanies).toHaveLength(1);
+    expect(data.recommendedCompanies[0]?.company).toBe("Acme");
+    expect(data.recommendedCompanies[0]?.matchCount).toBe(1);
+    expect(data.recommendedCompanies[0]?.isWatched).toBe(true);
     expect(data.sessions).toHaveLength(1);
     expect(data.syncState.savedIds).toEqual(["job-saved"]);
 
