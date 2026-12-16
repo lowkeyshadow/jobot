@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from jobot_scraper.taxonomy import (
     analyze,
+    detect_experience_level,
     detect_region,
     detect_role_category,
     detect_work_mode,
@@ -40,6 +41,156 @@ def test_detect_region() -> None:
     assert detect_region("Mars Base") == "other"
 
 
+def test_detect_region_location_first_and_global_strictness() -> None:
+    # Random HQ mentions in description must not override explicit global or India locations.
+    assert (
+        detect_region(
+            "Remote - Anywhere",
+            "Our headquarters are in San Francisco, CA and we have a London office.",
+        )
+        == "global"
+    )
+    assert (
+        detect_region(
+            "India",
+            "We are a San Francisco, CA company with offices in London, UK.",
+        )
+        == "india"
+    )
+    assert (
+        detect_region(
+            "Remote",
+            "Our HQ is in San Francisco, CA and our team works across London.",
+        )
+        == "global"
+    )
+    assert (
+        detect_region(
+            "Remote",
+            "We are based in San Francisco, CA and hiring worldwide.",
+        )
+        == "global"
+    )
+
+    # US patterns: \bus\b, \bu.s.\b, US - remote, Remote in the US, state codes, Canada, timezones
+    assert detect_region("US - remote") == "us"
+    assert detect_region("Remote in the US") == "us"
+    assert detect_region("Remote in the U.S.") == "us"
+    assert detect_region("U.S.A.") == "us"
+    assert detect_region("San Francisco, CA") == "us"
+    assert detect_region("Brooklyn, NY") == "us"
+    assert detect_region("Raleigh, NC") == "us"
+    assert detect_region("Toronto, Canada") == "us"
+    assert detect_region("Remote - North America") == "us"
+    assert detect_region("Remote (PST/PDT)") == "us"
+    assert detect_region("Remote - EST") == "us"
+    assert detect_region("Remote - CST / MST") == "us"
+
+    # India patterns: cities, IST, GMT+5:30 / UTC+5:30
+    assert detect_region("Remote - IST") == "india"
+    assert detect_region("GMT+5:30") == "india"
+    assert detect_region("UTC+5:30") == "india"
+    assert detect_region("Hyderabad") == "india"
+
+    # EU/UK patterns: Europe, EU, EMEA, UK, CET/CEST/BST, and Berlin, DE vs Delaware
+    assert detect_region("EMEA") == "eu"
+    assert detect_region("Remote - EU") == "eu"
+    assert detect_region("London, UK") == "eu"
+    assert detect_region("Remote (CET/CEST)") == "eu"
+    assert detect_region("Remote - BST") == "eu"
+    assert detect_region("Berlin, DE") == "eu"
+    assert detect_region("Wilmington, DE") == "us"
+
+    # UAE/KSA/Dubai/Africa/unrecognized single-country locations -> 'other', NEVER 'global'
+    assert detect_region("Dubai, UAE") == "other"
+    assert detect_region("Riyadh, KSA") == "other"
+    assert detect_region("Remote - Dubai, UAE") == "other"
+    assert detect_region("Africa") == "other"
+    assert detect_region("Remote, South Africa") == "other"
+    assert detect_region("Tel Aviv, Israel") == "other"
+
+
+def test_detect_region_description_explicit_restrictions() -> None:
+    assert detect_region("Remote", "Candidates must be located in the US.") == "us"
+    assert detect_region("Remote", "You must be based in Germany to apply.") == "eu"
+    assert detect_region("Remote", "US only. Competitive salary.") == "us"
+    assert detect_region("Remote", "EU only role.") == "eu"
+    assert detect_region("Remote", "India only.") == "india"
+    assert detect_region("Remote", "Must overlap with IST timezone.") == "india"
+    assert detect_region("Remote", "Requires overlap with pst/est working hours.") == "us"
+    assert detect_region("Remote", "Must work in CET hours.") == "eu"
+    assert detect_region("Remote", "Requires work authorization in the United States.") == "us"
+    assert detect_region("Remote", "Must be located in Dubai, UAE.") == "other"
+    # German word 'ist' in description must not trigger India.
+    assert detect_region("Remote", "Das ist eine tolle Position fuer Entwickler.") == "global"
+    # Company founding year 'Est. 2019' must not trigger US EST timezone.
+    assert detect_region("Remote", "Est. 2019. Distributed worldwide team.") == "global"
+
+
+def test_detect_experience_level_title_and_description() -> None:
+    # Title checks take precedence
+    assert detect_experience_level("Software Engineer Intern") == "internship"
+    assert detect_experience_level("Engineering Internship") == "internship"
+    assert detect_experience_level("Co-op Software Developer") == "internship"
+    assert detect_experience_level("Software Apprentice") == "internship"
+    assert detect_experience_level("Internal Tools Engineer") == "unspecified"
+
+    assert detect_experience_level("Senior Backend Engineer", "2+ years of experience") == "senior"
+    assert detect_experience_level("Sr. Platform Engineer") == "senior"
+    assert detect_experience_level("Staff Software Engineer") == "senior"
+    assert detect_experience_level("Principal Architect") == "senior"
+    assert detect_experience_level("Tech Lead") == "senior"
+    assert detect_experience_level("Head of Engineering") == "senior"
+    assert detect_experience_level("Director of Product") == "senior"
+    assert detect_experience_level("VP of Engineering") == "senior"
+
+    assert detect_experience_level("Junior Software Engineer") == "entry"
+    assert detect_experience_level("Jr. Backend Developer") == "entry"
+    assert detect_experience_level("Entry Level Engineer") == "entry"
+    assert detect_experience_level("New Grad Software Engineer") == "entry"
+    assert detect_experience_level("Fresher Developer") == "entry"
+    assert detect_experience_level("Associate Product Manager") == "entry"
+    assert detect_experience_level("Mid-Level Full Stack Engineer") == "mid"
+
+    # Description fallback when title has no seniority signal
+    assert detect_experience_level("Software Engineer", "0 years of experience required.") == "entry"
+    assert detect_experience_level("Software Engineer", "0-1 yrs of experience.") == "entry"
+    assert detect_experience_level("Software Engineer", "New grad welcome to apply.") == "entry"
+    assert detect_experience_level("Software Engineer", "No prior experience needed.") == "entry"
+
+    assert detect_experience_level("Software Engineer", "1-2 years of experience") == "junior_mid"
+    assert detect_experience_level("Software Engineer", "1-3 yrs in Python") == "junior_mid"
+    assert detect_experience_level("Software Engineer", "2-3 years building APIs") == "junior_mid"
+    assert detect_experience_level("Software Engineer", "1+ years of experience") == "junior_mid"
+    assert detect_experience_level("Software Engineer", "2+ yrs experience") == "junior_mid"
+
+    assert detect_experience_level("Software Engineer", "3-4 years of experience") == "mid"
+    assert detect_experience_level("Software Engineer", "3-5 yrs experience") == "mid"
+    assert detect_experience_level("Software Engineer", "4-5 years in backend systems") == "mid"
+    assert detect_experience_level("Software Engineer", "3+ years of experience") == "mid"
+    assert detect_experience_level("Software Engineer", "4+ yrs of experience") == "mid"
+
+    assert detect_experience_level("Software Engineer", "5+ years of experience") == "senior"
+    assert detect_experience_level("Software Engineer", "At least 6 years of experience") == "senior"
+
+    # Ignore company-age phrases
+    assert (
+        detect_experience_level(
+            "Software Engineer",
+            "Our company was founded 10 years ago in London and has 4-year vesting.",
+        )
+        == "unspecified"
+    )
+    assert (
+        detect_experience_level(
+            "Software Engineer",
+            "Founded 10 years ago. Seeking someone with 2-3 years of experience.",
+        )
+        == "junior_mid"
+    )
+    assert detect_experience_level("Software Engineer", "Build reliable systems.") == "unspecified"
+
+
 def test_detect_role_category_from_title_and_tags() -> None:
     assert detect_role_category("Full Stack Engineer", []) == "fullstack"
     assert detect_role_category("Data Engineer", []) == "data"
@@ -66,6 +217,8 @@ def test_parse_salary_single_and_hourly() -> None:
 
 
 def test_analyze_combines_outputs() -> None:
+    assert detect_region("Hamburg, Germany", "Das ist eine tolle Stelle.") == "eu"
+    assert detect_region("Remote", "Located in Berlin, das ist super.") == "eu"
     result = analyze(
         title="Senior Backend Engineer",
         location="Remote - India",
@@ -74,6 +227,7 @@ def test_analyze_combines_outputs() -> None:
     assert result.work_mode == "remote"
     assert result.region == "india"
     assert result.role_category == "backend"
+    assert result.experience_level == "senior"
     assert "python" in result.tags and "aws" in result.tags
     assert (result.salary_min, result.salary_max, result.salary_currency) == (
         80000,

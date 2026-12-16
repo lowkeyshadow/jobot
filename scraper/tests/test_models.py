@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 from jobot_scraper.models import (
+    CONTENT_HASH_FIELDS,
     NormalizedJob,
     canonicalize_url,
     deterministic_id,
@@ -53,6 +54,7 @@ def test_build_populates_taxonomy_and_sanitizes() -> None:
     assert job.work_mode == "remote"
     assert job.region == "us"
     assert job.role_category == "backend"
+    assert job.experience_level == "senior"
     assert {"python", "aws", "postgresql"} <= set(job.tags)
     assert "script" not in job.description_html.lower()
     assert len(job.description_snippet) <= 360
@@ -65,17 +67,36 @@ def test_content_hash_is_deterministic_and_sensitive_to_mutable_fields() -> None
     first = _build()
     second = _build()
     changed = _build(title="Staff Python Engineer")
+    exp_changed = _build(
+        title="Software Engineer",
+        description_html="<p>1-2 years of experience with Python.</p>",
+    )
+    exp_override = _build(
+        title="Software Engineer",
+        description_html="<p>1-2 years of experience with Python.</p>",
+        experience_level="mid",
+    )
+    assert "experience_level" in CONTENT_HASH_FIELDS
     assert first.content_hash == second.content_hash
     assert first.content_hash != changed.content_hash
+    assert exp_changed.experience_level == "junior_mid"
+    assert exp_override.experience_level == "mid"
+    assert exp_changed.content_hash != exp_override.content_hash
     assert len(first.content_hash) == 64
 
 
-def test_to_record_matches_schema_shape() -> None:
-    record = _build().to_record()
+def test_to_record_and_to_payload_include_experience_level() -> None:
+    job = _build()
+    record = job.to_record()
+    payload = job.to_payload()
     assert record["tags_json"].startswith("[")
     assert "tags" not in record
     assert record["tags_text"]
     assert record["is_active"] == 1
+    assert record["experience_level"] == "senior"
+    assert payload["experience_level"] == "senior"
+    assert payload["is_active"] is True
+    assert payload["tags"] == job.tags
     expected = {
         "id",
         "content_hash",
@@ -88,6 +109,7 @@ def test_to_record_matches_schema_shape() -> None:
         "work_mode",
         "region",
         "role_category",
+        "experience_level",
         "tags_json",
         "tags_text",
         "salary_min",

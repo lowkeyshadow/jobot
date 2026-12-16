@@ -28,6 +28,47 @@ _ATS_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 _URL_RE = re.compile(r"https?://[^\s<>()\"']+", re.I)
 _SALARY_RE = re.compile(r"[\$€£₹¥]\s*\d|\b\d{2,4}(?:\.\d{3})*\s*k\b|\b\d{kK}\b", re.I)
 _PIPE_RE = re.compile(r"\s*\|\s*")
+_MAX_HN_LOCATION_LEN = 80
+_HN_PROSE_DASH_RE = re.compile(
+    r"\s+[–—-]\s+(?:we\s+are|we're|our\s+|the\s+|looking\s+for|hiring\b|join\s+|"
+    r"apply\b|full[- ]?time\b|part[- ]?time\b|contract\b|competitive\b|salary\b)",
+    re.I,
+)
+_HN_SENTENCE_BREAK_RE = re.compile(
+    r"(?<![A-Z]\.[A-Z])(?<!\b[A-Z])(?<!\bSt)(?<!\bMt)\.\s+"
+)
+_HN_PURE_SALARY_RE = re.compile(r"^[\s$€£₹¥\d,.\-–—kKmM/+()to]+$")
+
+
+def _clean_hn_location(raw: str) -> str:
+    loc = " ".join((raw or "").split())
+    if not loc:
+        return ""
+    lowered = loc.lower()
+    if lowered.startswith(("http://", "https://")) or _HN_PURE_SALARY_RE.fullmatch(loc):
+        return ""
+    loc = re.sub(r"\s+https?://\S+$", "", loc, flags=re.I).strip()
+    loc = _HN_SENTENCE_BREAK_RE.split(loc, maxsplit=1)[0]
+    loc = re.split(r"[!?]\s+", loc, maxsplit=1)[0]
+    loc = _HN_PROSE_DASH_RE.split(loc, maxsplit=1)[0]
+    loc = re.split(
+        r";\s+(?:we\b|our\b|the\b|looking\b|hiring\b|join\b|apply\b|salary\b|full[- ]?time\b|part[- ]?time\b)",
+        loc,
+        maxsplit=1,
+        flags=re.I,
+    )[0]
+    loc = loc.strip(" ,;:-–—")
+    if loc.endswith(".") and not re.search(r"\bU\.S\.(?:A\.)?$", loc, re.I):
+        loc = loc.rstrip(".").strip()
+    if len(loc) > _MAX_HN_LOCATION_LEN:
+        cut = loc[:_MAX_HN_LOCATION_LEN]
+        for sep in (",", "/", "|", " "):
+            idx = cut.rfind(sep)
+            if idx >= 20:
+                cut = cut[:idx]
+                break
+        loc = cut.strip(" ,;:-–—/")
+    return loc
 
 
 def _board_adapter(source: str, token: str, label: str) -> Adapter:
@@ -46,7 +87,9 @@ def _parse_line(line: str) -> dict[str, str]:
         return {}
     fields: dict[str, str] = {"company": parts[0], "role": parts[1]}
     if len(parts) >= 3:
-        fields["location"] = parts[2]
+        cleaned_loc = _clean_hn_location(parts[2])
+        if cleaned_loc:
+            fields["location"] = cleaned_loc
     url = ""
     salary = ""
     for token in parts[2:]:
@@ -138,6 +181,7 @@ def parse_hn_comments(
                     "work_mode": analysis.work_mode,
                     "region": analysis.region,
                     "role_category": analysis.role_category,
+                    "experience_level": analysis.experience_level,
                 }
             )
             jobs.append(job)

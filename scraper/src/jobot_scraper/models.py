@@ -39,6 +39,14 @@ RoleCategory = Literal[
     "product",
     "other",
 ]
+ExperienceLevel = Literal[
+    "internship",
+    "entry",
+    "junior_mid",
+    "mid",
+    "senior",
+    "unspecified",
+]
 
 TRACKING_PARAMS = frozenset(
     {
@@ -63,6 +71,7 @@ CONTENT_HASH_FIELDS = (
     "work_mode",
     "region",
     "role_category",
+    "experience_level",
     "tags",
     "salary_min",
     "salary_max",
@@ -186,6 +195,7 @@ class NormalizedJob(BaseModel):
     work_mode: WorkMode = "unknown"
     region: Region = "global"
     role_category: RoleCategory = "other"
+    experience_level: ExperienceLevel = "unspecified"
     tags: list[str] = Field(default_factory=list)
     salary_min: int | None = None
     salary_max: int | None = None
@@ -284,6 +294,7 @@ class NormalizedJob(BaseModel):
         work_mode: WorkMode | None = None,
         region: Region | None = None,
         role_category: RoleCategory | None = None,
+        experience_level: ExperienceLevel | None = None,
         now: datetime | None = None,
     ) -> NormalizedJob:
         """Construct a normalized job with sanitization, taxonomy, and hashing."""
@@ -336,6 +347,7 @@ class NormalizedJob(BaseModel):
             work_mode=work_mode or analysis.work_mode,
             region=region or analysis.region,
             role_category=role_category or analysis.role_category,
+            experience_level=experience_level or analysis.experience_level,
             tags=merged_tags,
             salary_min=resolved_salary_min,
             salary_max=resolved_salary_max,

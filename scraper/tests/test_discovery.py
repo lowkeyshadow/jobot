@@ -45,6 +45,39 @@ def test_parse_hn_comments_excludes_nested_replies(load_fixture) -> None:
     assert "c3" not in external_ids
 
 
+def test_parse_hn_comments_cleans_long_and_prose_locations() -> None:
+    payload = {
+        "hits": [
+            {
+                "objectID": "c10",
+                "parent_id": "99",
+                "comment_text": (
+                    "<p>BetaCo | Backend Engineer | San Francisco, CA. We are building distributed "
+                    "systems with Python and Rust for global customers! | https://betaco.example.com/jobs</p>"
+                ),
+                "created_at_i": 1797000100,
+            },
+            {
+                "objectID": "c11",
+                "parent_id": "99",
+                "comment_text": (
+                    "<p>GammaCo | Platform Engineer | New York, NY / San Francisco, CA / Austin, TX / "
+                    "Seattle, WA / Boston, MA / Chicago, IL / Denver, CO | https://gammaco.example.com/jobs</p>"
+                ),
+                "created_at_i": 1797000200,
+            },
+        ]
+    }
+    jobs, _ = parse_hn_comments(payload, story_id="99", now=NOW)
+    assert len(jobs) == 2
+    beta = next(j for j in jobs if j.company == "BetaCo")
+    gamma = next(j for j in jobs if j.company == "GammaCo")
+    assert beta.location == "San Francisco, CA"
+    assert beta.region == "us"
+    assert len(gamma.location) <= 80
+    assert gamma.region == "us"
+
+
 async def test_hn_fetch_assembles_story_comments_and_discovery(load_fixture) -> None:
     story = load_fixture("hn_story.json")
     comments = load_fixture("hn_comments.json")

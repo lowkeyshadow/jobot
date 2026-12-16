@@ -130,66 +130,176 @@ _WORK_MODE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ),
 )
 
-_REGION_KEYWORDS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    (
-        "india",
-        re.compile(
-            r"\bindia\b|\bbengaluru\b|\bbangalore\b|\bmumbai\b|\bdelhi\b|\bnew delhi\b|"
-            r"\bhyderabad\b|\bpune\b|\bchennai\b|\bgurgaon\b|\bgurugram\b|\bnoida\b|"
-            r"\bkolkata\b|\bahmedabad\b|\bkochi\b|\bjaipur\b",
-            re.I,
-        ),
-    ),
-    (
-        "us",
-        re.compile(
-            r"\busa\b|\bu\.s\.a?\.?\b|\bunited states\b|\bamerica\b|"
-            r"\bremote\b\s*[-,/]?\s*(?:us|usa)\b|\bus[- ](?:remote|based|only)\b|"
-            r"\bnew york\b|\bsan francisco\b|\bseattle\b|\baustin\b|\bboston\b|"
-            r"\bchicago\b|\blos angeles\b|\bdenver\b|\batlanta\b|\bwashington\b|"
-            r"\bsan jose\b|\bpalo alto\b|\bmountain view\b|\bremote[ -]usa\b",
-            re.I,
-        ),
-    ),
-    (
-        "eu",
-        re.compile(
-            r"\beurope\b|\beuropean union\b|\beu\b|\buk\b|\bunited kingdom\b|\blondon\b|"
-            r"\bgermany\b|\bberlin\b|\bmunich\b|\bfrance\b|\bparis\b|\bnetherlands\b|"
-            r"\bamsterdam\b|\bspain\b|\bmadrid\b|\bbarcelona\b|\bportugal\b|\blisbon\b|"
-            r"\bireland\b|\bdublin\b|\bpoland\b|\bwarsaw\b|\bsweden\b|\bstockholm\b|"
-            r"\bdenmark\b|\bcopenhagen\b|\bswitzerland\b|\bzurich\b|\bitaly\b|\bmilan\b|"
-            r"\bestonia\b|\btallinn\b|\bczech\b|\bprague\b|\baustria\b|\bvienna\b|"
-            r"\bbelgium\b|\bbrussels\b|\bnorway\b|\boslo\b|\bfinland\b|\bhelsinki\b",
-            re.I,
-        ),
-    ),
-    (
-        "apac",
-        re.compile(
-            r"\bapac\b|\basia\b|\bsingapore\b|\baustralia\b|\bsydney\b|\bmelbourne\b|"
-            r"\bjapan\b|\btokyo\b|\bkorea\b|\bseoul\b|\bchina\b|\bshanghai\b|\bbeijing\b|"
-            r"\bhong kong\b|\btaiwan\b|\bvietnam\b|\bindonesia\b|\bjakarta\b|"
-            r"\bmalaysia\b|\bphilippines\b|\bthailand\b|\bbangkok\b|\bnew zealand\b|"
-            r"\bauckland\b",
-            re.I,
-        ),
-    ),
-    (
-        "latam",
-        re.compile(
-            r"\blatam\b|\blatin america\b|\bbrazil\b|\bs[aã]o paulo\b|\bargentina\b|"
-            r"\bbuenos aires\b|\bmexico\b|\bmexico city\b|\bcolombia\b|\bbogot[aá]\b|"
-            r"\bchile\b|\bsantiago\b|\bperu\b|\blima\b|\buruguay\b|\bmontevideo\b|"
-            r"\bcosta rica\b",
-            re.I,
-        ),
-    ),
-    (
-        "global",
-        re.compile(r"\bglobal\b|\bworldwide\b|\banywhere\b|\bremote\b", re.I),
-    ),
+_LOCATION_INDIA_RE = re.compile(
+    r"\bindia\b|\bbengaluru\b|\bbangalore\b|\bmumbai\b|\bdelhi\b|\bnew delhi\b|"
+    r"\bhyderabad\b|\bpune\b|\bchennai\b|\bgurgaon\b|\bgurugram\b|\bnoida\b|"
+    r"\bkolkata\b|\bahmedabad\b|\bkochi\b|\bjaipur\b|\bchandigarh\b|\bindore\b|"
+    r"\bcoimbatore\b|\btrivandrum\b|\bthiruvananthapuram\b|\bkarnataka\b|"
+    r"\bmaharashtra\b|\btelangana\b|\btamil nadu\b|"
+    r"\bindian standard time\b|(?:gmt|utc)\s*\+\s*5:?30",
+    re.I,
 )
+_LOCATION_INDIA_TZ_RE = re.compile(r"\bIST\b")
+_LOCATION_US_RE = re.compile(
+    r"\busa\b|\bunited states\b|\bnorth america\b|\bcanada\b|"
+    r"(?<![A-Za-z0-9])u\.s\.(?:a\.?)?(?![A-Za-z0-9])|"
+    r"\bus\b|\bremote\s+in\s+(?:the\s+)?us\b|\bus\s*[-,/]\s*remote\b|"
+    r"\bnew york\b|\bnyc\b|\bbrooklyn\b|\bmanhattan\b|\bsan francisco\b|\bsf\b|"
+    r"\bbay area\b|\bsilicon valley\b|\bseattle\b|\baustin\b|\bboston\b|"
+    r"\bchicago\b|\blos angeles\b|\bdenver\b|\batlanta\b|\bwashington\b|"
+    r"\bmiami\b|\bdallas\b|\bhouston\b|\bphoenix\b|\bportland\b|\bsan diego\b|"
+    r"\bsan jose\b|\bpalo alto\b|\bmountain view\b|\bmenlo park\b|\bsunnyvale\b|"
+    r"\btoronto\b|\bvancouver\b|\bmontreal\b|\bottawa\b|\bcalgary\b|\bwaterloo\b|"
+    r"\b(?:pst|pdt|edt|cst|cdt|mst|mdt)\b|\best(?!\.?\s*(?:\d{4}|[$€£₹]))\b",
+    re.I,
+)
+_US_STATE_CODE_RE = re.compile(
+    r",\s*(?:AL|AK|AZ|AR|CA|CO|CT|DC|DE|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|"
+    r"MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY)"
+    r"(?![A-Za-z0-9])"
+)
+_LOCATION_EU_RE = re.compile(
+    r"\beurope\b|\beuropean union\b|\beu\b|\bemea\b|\buk\b|\bunited kingdom\b|"
+    r"\bgreat britain\b|\bengland\b|\bscotland\b|\bwales\b|\blondon\b|"
+    r"\bmanchester\b|\bedinburgh\b|\bbristol\b|"
+    r"\bgermany\b|\bberlin\b|\bmunich\b|\bfrankfurt\b|\bhamburg\b|\bcologne\b|\bstuttgart\b|"
+    r"\bfrance\b|\bparis\b|\blyon\b|\bnetherlands\b|\bamsterdam\b|\brotterdam\b|\butrecht\b|"
+    r"\bspain\b|\bmadrid\b|\bbarcelona\b|\bportugal\b|\blisbon\b|\bporto\b|"
+    r"\bireland\b|\bdublin\b|\bpoland\b|\bwarsaw\b|\bkrakow\b|\bwroclaw\b|"
+    r"\bsweden\b|\bstockholm\b|\bdenmark\b|\bcopenhagen\b|\bswitzerland\b|\bzurich\b|"
+    r"\bgeneva\b|\bbasel\b|\bitaly\b|\bmilan\b|\brome\b|\bestonia\b|\btallinn\b|"
+    r"\bczech\b|\bczechia\b|\bprague\b|\baustria\b|\bvienna\b|\bbelgium\b|\bbrussels\b|"
+    r"\bnorway\b|\boslo\b|\bfinland\b|\bhelsinki\b|\bromania\b|\bbucharest\b|"
+    r"\bhungary\b|\bbudapest\b|\bgreece\b|\bathens\b|\bluxembourg\b|"
+    r"\bcet\b|\bcest\b|\bbst\b",
+    re.I,
+)
+_LOCATION_APAC_RE = re.compile(
+    r"\bapac\b|\basia\b|\basia[- ]pacific\b|\bsingapore\b|\baustralia\b|\bsydney\b|"
+    r"\bmelbourne\b|\bbrisbane\b|\bperth\b|\badelaide\b|\bjapan\b|\btokyo\b|\bosaka\b|"
+    r"\bkorea\b|\bsouth korea\b|\bseoul\b|\bchina\b|\bshanghai\b|\bbeijing\b|"
+    r"\bhong kong\b|\btaiwan\b|\btaipei\b|\bvietnam\b|\bho chi minh\b|\bhanoi\b|"
+    r"\bindonesia\b|\bjakarta\b|\bmalaysia\b|\bkuala lumpur\b|\bphilippines\b|\bmanila\b|"
+    r"\bthailand\b|\bbangkok\b|\bnew zealand\b|\bauckland\b|\bwellington\b|"
+    r"\b(?:aest|aedt|jst|sgt|hkt|kst|nzst)\b",
+    re.I,
+)
+_LOCATION_LATAM_RE = re.compile(
+    r"\blatam\b|\blatin america\b|\bsouth america\b|\bcentral america\b|"
+    r"\bbrazil\b|\bs[aã]o paulo\b|\brio de janeiro\b|\bcuritiba\b|\bflorian[oó]polis\b|"
+    r"\bargentina\b|\bbuenos aires\b|\bmexico\b|\bmexico city\b|\bguadalajara\b|\bmonterrey\b|"
+    r"\bcolombia\b|\bbogot[aá]\b|\bmedell[ií]n\b|\bchile\b|\bsantiago\b|"
+    r"\bperu\b|\blima\b|\buruguay\b|\bmontevideo\b|\bcosta rica\b|\becuador\b|\bpanama\b",
+    re.I,
+)
+_GLOBAL_LOCATION_RE = re.compile(
+    r"\b(?:worldwide|global|anywhere|work from anywhere|international)\b",
+    re.I,
+)
+_GENERIC_REMOTE_RE = re.compile(
+    r"^\s*(?:fully|100%|all)?\s*"
+    r"(?:remote(?:[- ](?:first|friendly|only|ok))?|work from home|wfh|telecommute|virtual|distributed(?:\s+team)?)"
+    r"(?:\s*[/,&\-|()]+\s*(?:fully|100%)?\s*"
+    r"(?:remote(?:[- ](?:first|friendly|only|ok))?|work from home|wfh|telecommute|virtual|distributed(?:\s+team)?|flexible))*"
+    r"[.\s()-]*$",
+    re.I,
+)
+_OTHER_GEO_RE = re.compile(
+    r"\b(?:uae|united arab emirates|dubai|abu dhabi|sharjah|ksa|saudi arabia|riyadh|jeddah|"
+    r"qatar|doha|kuwait|bahrain|oman|jordan|amman|lebanon|beirut|middle east|mena|"
+    r"africa|south africa|cape town|johannesburg|nigeria|lagos|kenya|nairobi|egypt|cairo|"
+    r"morocco|casablanca|ghana|accra|tunisia|ethiopia|rwanda|israel|tel aviv|jerusalem|"
+    r"turkey|t[uü]rkiye|istanbul|ankara|russia|moscow|kazakhstan)\b",
+    re.I,
+)
+
+# Description-level checks intentionally match only explicit candidate restrictions or timezones,
+# never casual company HQ mentions like "Our HQ is in San Francisco".
+_DESC_RESTRICTION_RE = re.compile(
+    r"(?:"
+    r"(?:must|should|need\s+to|required\s+to)\s+be\s+(?:located|based|residing)\s+in|"
+    r"(?:candidates?|applicants?|engineers?|developers?|you|role|position)\s+"
+    r"(?:must\s+be\s+|should\s+be\s+|are\s+|is\s+)?(?:located|based)\s+in|"
+    r"\b(?:located|based)\s+in|"
+    r"\b(?:must\s+)?reside\s+in|"
+    r"\bresidents?\s+(?:of|in)|"
+    r"\b(?:work\s+authorization|authorized\s+to\s+work|eligible\s+to\s+work|right\s+to\s+work|work\s+permit)\s+(?:in|for)"
+    r")\s+(?P<geo>[^.;\n<>]{1,60})",
+    re.I,
+)
+_DESC_ONLY_RE = re.compile(
+    r"\b(?P<geo>(?:[A-Za-z.]{2,20}\s+){0,2}[A-Za-z.]{2,20})[- ]only\b",
+    re.I,
+)
+_HQ_PREFIX_RE = re.compile(
+    r"\b(?:hq|headquarters|headquartered|offices?|company|startup|firm|org|organization|"
+    r"team|we|founded)\s*(?:is|are)?\s*$",
+    re.I,
+)
+_DESC_INDIA_TZ_RE = re.compile(
+    r"\bist\s*(?:time\s*zone|timezone|hours?|overlap|only)\b|"
+    r"\b(?:time\s*zone|timezone|tz)\s*(?::|is|of|in)?\s*ist\b|"
+    r"(?:gmt|utc)\s*\+\s*5:?30|\bindian standard time\b",
+    re.I,
+)
+_DESC_US_TZ_UPPER_RE = re.compile(r"\b(?:PST|PDT|EST|EDT|CST|CDT|MST|MDT)\b")
+_DESC_US_TZ_CTX_RE = re.compile(
+    r"\b(?:pst|pdt|est|edt|cst|cdt|mst|mdt)\s*"
+    r"(?:/\s*(?:pst|pdt|est|edt|cst|cdt|mst|mdt)|time\s*zone|timezone|hours?|overlap|only)\b",
+    re.I,
+)
+_DESC_EU_TZ_RE = re.compile(
+    r"\b(?:cet|cest)\b|\bbst\s*(?:time\s*zone|timezone|hours?|overlap|only)\b",
+    re.I,
+)
+_DESC_EU_TZ_UPPER_RE = re.compile(r"\bBST\b")
+_DESC_APAC_TZ_UPPER_RE = re.compile(r"\b(?:AEST|AEDT|JST|SGT|HKT|KST|NZST)\b")
+
+_EXP_INTERN_RE = re.compile(r"\b(?:intern|internship|interns|co-?op|apprentice(?:ship)?)\b", re.I)
+_EXP_SENIOR_RE = re.compile(
+    r"\bsenior\b|\bsr(?![A-Za-z0-9])|\bstaff\b|\bprincipal\b|\blead\b|"
+    r"\barchitect\b|\bhead\s+of\b|\bdirector\b|\bvp\b|\bvice\s+president\b",
+    re.I,
+)
+_EXP_ENTRY_TITLE_RE = re.compile(
+    r"\bjunior\b|\bjr(?![A-Za-z0-9])|\bentry[- ]level\b|\bnew\s+grad(?:uate)?\b|"
+    r"\bfreshers?\b|\bassociate\b",
+    re.I,
+)
+_EXP_MID_TITLE_RE = re.compile(r"\bmid[- ]?level\b", re.I)
+
+_EXP_ENTRY_DESC_RE = re.compile(
+    r"\bno\s+(?:prior\s+|previous\s+)?experience(?:\s+(?:required|needed|necessary))?\b|"
+    r"\bnew\s+grad(?:uate)?s?\b|\bfreshers?\b|\bentry[- ]level\b",
+    re.I,
+)
+_EXP_NEGATED_ENTRY_RE = re.compile(r"\b(?:not|no)\s+(?:an?\s+)?(?:entry[- ]level|new\s+grad)\b", re.I)
+_EXP_COMPANY_AGE_RE = re.compile(
+    r"\b(?:founded|established|started|launched|created|built|incorporated|operating|"
+    r"in\s+business|serving\s+\w+)\s+(?:for\s+)?(?:over\s+|nearly\s+|about\s+|around\s+|more\s+than\s+)?"
+    r"\d{1,3}\s*(?:\+|[-–]\s*\d{1,3})?\s*years?(?:\s+ago)?\b|"
+    r"\b\d{1,3}\s*(?:\+\s*)?years?\s+ago\b|"
+    r"\b\d{1,3}\s*[-– ]?\s*year\s+(?:vesting|cliff|runway|roadmap|anniversary|history|warranty|contract|lease)\b",
+    re.I,
+)
+_EXP_RANGE_OR_PLUS_RE = re.compile(
+    r"(?P<low>\d{1,2})\s*(?:(?:-|–|—|to)\s*(?P<high>\d{1,2})\s*(?P<plus_r>\+)?|(?P<plus>\+))\s*"
+    r"(?:years?|yrs?)\b",
+    re.I,
+)
+_EXP_SINGLE_YEARS_RE = re.compile(
+    r"(?:(?P<ctx_pre>\b(?:minimum|at\s+least|requires?|require|with|experience\s*(?::|of)?)\s+))?"
+    r"(?P<years>\d{1,2})\s*(?:years?|yrs?)"
+    r"(?P<ctx_post>\s+(?:of\s+)?(?:[A-Za-z]+\s+){0,3}(?:experience|exp)\b)?",
+    re.I,
+)
+_EXP_LEVEL_RANK = {
+    "unspecified": 0,
+    "entry": 1,
+    "junior_mid": 2,
+    "mid": 3,
+    "senior": 4,
+}
 
 _ROLE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("fullstack", re.compile(r"\bfull[ -]?stack\b", re.I)),
@@ -275,6 +385,7 @@ class TaxonomyResult:
     work_mode: str = "unknown"
     region: str = "global"
     role_category: str = "other"
+    experience_level: str = "unspecified"
     salary_min: int | None = None
     salary_max: int | None = None
     salary_currency: str | None = None
@@ -299,14 +410,147 @@ def detect_work_mode(text: str) -> str:
     return "unknown"
 
 
-def detect_region(location: str, description: str = "") -> str:
-    combined = " ".join(part for part in (location, description) if part)
-    if not combined:
-        return "global"
-    for region, pattern in _REGION_KEYWORDS:
-        if pattern.search(combined):
+def _match_location_region(text: str) -> str | None:
+    if _LOCATION_INDIA_RE.search(text) or _LOCATION_INDIA_TZ_RE.search(text):
+        return "india"
+    if _LOCATION_US_RE.search(text):
+        return "us"
+    if _LOCATION_EU_RE.search(text):
+        return "eu"
+    if _LOCATION_APAC_RE.search(text):
+        return "apac"
+    if _LOCATION_LATAM_RE.search(text):
+        return "latam"
+    if _US_STATE_CODE_RE.search(text):
+        return "us"
+    return None
+
+
+def _detect_description_restriction(description: str) -> str | None:
+    if not description:
+        return None
+
+    for match in _DESC_RESTRICTION_RE.finditer(description):
+        prefix = description[max(0, match.start() - 32) : match.start()]
+        if _HQ_PREFIX_RE.search(prefix):
+            continue
+        geo = match.group("geo").strip()
+        if not geo:
+            continue
+        region = _match_location_region(geo)
+        if region is not None:
             return region
-    return "other" if location and location.strip() else "global"
+        if _GLOBAL_LOCATION_RE.search(geo):
+            continue
+        if _OTHER_GEO_RE.search(geo):
+            return "other"
+
+    for match in _DESC_ONLY_RE.finditer(description):
+        geo = match.group("geo").strip()
+        region = _match_location_region(geo)
+        if region is not None:
+            return region
+        if _OTHER_GEO_RE.search(geo):
+            return "other"
+
+    if _DESC_INDIA_TZ_RE.search(description):
+        return "india"
+    if _DESC_US_TZ_UPPER_RE.search(description) or _DESC_US_TZ_CTX_RE.search(description):
+        return "us"
+    if _DESC_EU_TZ_RE.search(description) or _DESC_EU_TZ_UPPER_RE.search(description):
+        return "eu"
+    if _DESC_APAC_TZ_UPPER_RE.search(description):
+        return "apac"
+    return None
+
+
+def detect_region(location: str, description: str = "") -> str:
+    loc = (location or "").strip()
+    if loc:
+        matched = _match_location_region(loc)
+        if matched is not None:
+            return matched
+        if _GLOBAL_LOCATION_RE.search(loc):
+            return "global"
+        if not _GENERIC_REMOTE_RE.match(loc):
+            return "other"
+
+    restricted = _detect_description_restriction(description)
+    return restricted if restricted is not None else "global"
+
+
+def _classify_years(low: int, high: int | None, is_plus: bool) -> str:
+    if high is not None:
+        if low > high:
+            low, high = high, low
+        if low == 0 and high <= 1:
+            return "entry"
+        if high <= 3:
+            return "junior_mid"
+        if low >= 5 or high >= 6:
+            return "senior"
+        return "mid"
+    if low == 0:
+        return "entry"
+    if low in (1, 2):
+        return "junior_mid"
+    if low in (3, 4):
+        return "mid"
+    if low >= 5:
+        return "senior"
+    return "unspecified"
+
+
+def detect_experience_level(title: str, description: str = "") -> str:
+    """Detect seniority/experience tier from job title first, then explicit years in description."""
+
+    clean_title = (title or "").strip()
+    if clean_title:
+        if _EXP_INTERN_RE.search(clean_title):
+            return "internship"
+        if _EXP_SENIOR_RE.search(clean_title):
+            return "senior"
+        if _EXP_ENTRY_TITLE_RE.search(clean_title):
+            return "entry"
+        if _EXP_MID_TITLE_RE.search(clean_title):
+            return "mid"
+
+    clean_desc = (description or "").strip()
+    if not clean_desc:
+        return "unspecified"
+
+    sanitized = _EXP_COMPANY_AGE_RE.sub(" ", clean_desc)
+    best = "unspecified"
+
+    for match in _EXP_RANGE_OR_PLUS_RE.finditer(sanitized):
+        low = int(match.group("low"))
+        high_raw = match.group("high")
+        high = int(high_raw) if high_raw is not None else None
+        is_plus = bool(match.group("plus") or match.group("plus_r"))
+        if low > 25 or (high is not None and high > 25):
+            continue
+        candidate = _classify_years(low, high, is_plus)
+        if _EXP_LEVEL_RANK[candidate] > _EXP_LEVEL_RANK[best]:
+            best = candidate
+
+    # Remove ranges/plus already matched so single-year regex doesn't double-parse the upper bound.
+    without_ranges = _EXP_RANGE_OR_PLUS_RE.sub(" ", sanitized)
+    for match in _EXP_SINGLE_YEARS_RE.finditer(without_ranges):
+        if not (match.group("ctx_pre") or match.group("ctx_post")):
+            continue
+        years = int(match.group("years"))
+        if years > 25:
+            continue
+        candidate = _classify_years(years, None, False)
+        if _EXP_LEVEL_RANK[candidate] > _EXP_LEVEL_RANK[best]:
+            best = candidate
+
+    if best == "unspecified":
+        desc_no_neg = _EXP_NEGATED_ENTRY_RE.sub(" ", sanitized)
+        if _EXP_ENTRY_DESC_RE.search(desc_no_neg):
+            return "entry"
+
+    return best
 
 
 def detect_role_category(title: str, tags: Iterable[str], text: str = "") -> str:
@@ -442,6 +686,7 @@ def analyze(
         work_mode=detect_work_mode(mode_text),
         region=detect_region(location, description),
         role_category=detect_role_category(title, ordered, description),
+        experience_level=detect_experience_level(title, description),
         salary_min=salary_min,
         salary_max=salary_max,
         salary_currency=salary_currency,
