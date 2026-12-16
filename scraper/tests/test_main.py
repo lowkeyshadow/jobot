@@ -6,11 +6,13 @@ from datetime import UTC, datetime
 
 from jobot_scraper.adapters import FeedAdapter, FetchResult, GreenhouseAdapter
 from jobot_scraper.main import (
+    DEFAULT_BASE_URL,
     build_adapters,
     collect_jobs,
     load_sources,
     parse_args,
     parse_shard,
+    resolve_base_url,
 )
 from jobot_scraper.models import NormalizedJob
 
@@ -105,6 +107,11 @@ def test_parse_args_defaults_and_flags() -> None:
     assert args.shard == "1/4"
     assert args.source == ["stripe,yelp"]
     assert args.limit == 5
+
+
+def test_resolve_base_url_empty_falls_back(monkeypatch) -> None:
+    monkeypatch.setenv("JOBOT_BASE_URL", "")
+    assert resolve_base_url() == DEFAULT_BASE_URL
 
 
 def test_load_sources_reads_default_file() -> None:

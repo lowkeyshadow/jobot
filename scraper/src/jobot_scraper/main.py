@@ -42,6 +42,10 @@ DEFAULT_CACHE = Path(__file__).resolve().parents[2] / ".cache" / "etags.json"
 DEFAULT_SOURCES = Path(__file__).resolve().parents[2] / "sources.json"
 
 
+def resolve_base_url() -> str:
+    return (os.environ.get("JOBOT_BASE_URL") or "").strip() or DEFAULT_BASE_URL
+
+
 @dataclass
 class RunStats:
     dry_run: bool = False
@@ -232,7 +236,7 @@ async def run(args: argparse.Namespace) -> RunStats:
         errors=errors,
     )
 
-    base_url = os.environ.get("JOBOT_BASE_URL", DEFAULT_BASE_URL)
+    base_url = resolve_base_url()
     secret = os.environ.get("INGEST_SECRET", "")
     if not args.dry_run and not secret:
         raise RuntimeError("INGEST_SECRET is required unless --dry-run is set")
