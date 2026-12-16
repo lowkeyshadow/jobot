@@ -5,7 +5,7 @@
 - **Database**: Cloudflare D1 (`DB` binding, Drizzle ORM + SQLite FTS5 `jobs_fts`), NOT Supabase or raw GitHub `jobs.json`.
 - **Scraper**: Python 3.12 (`uv`) in `scraper/`, run daily in GitHub Actions on a **public repo** (`.github/workflows/scrape.yml`).
 - **Nightly Trigger**: Worker `scheduled()` (`15 20 * * *` UTC) calls GitHub `workflow_dispatch` to bypass GitHub's 60-day `on: schedule` pause.
-- **Unknown Startup & YC Discovery**: `yc-oss/api` (`hiring.json` + rotating ATS probing) + Hacker News "Who is hiring?" (`hn.algolia.com`) discover early-stage startups without manual company lists.
+- **Unknown Startup & YC Discovery**: `yc-oss/api` (`hiring.json` + rotating ATS probing) + Hacker News "Who is hiring?" (`hn.algolia.com`) discover early-stage startups without manual company lists, plus weekly `jobot-discover` (`.github/workflows/discover.yml`) commits verified boards from YC, HN, and SimplifyJobs into `scraper/discovered_sources.json` (auto-merged by `load_sources()`).
 - **Remote-First Priority**: `remote` jobs always sort at the top by default (`remote` -> `hybrid` -> `unknown` -> `onsite`, newest-first within each tier).
 
 ## Infra & Repo

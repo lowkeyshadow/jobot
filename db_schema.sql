@@ -6,7 +6,7 @@ PRAGMA foreign_keys = ON;
 CREATE TABLE IF NOT EXISTS jobs (
   id TEXT PRIMARY KEY,                              -- sha256(source + ':' + canonical_url)[:24]
   content_hash TEXT NOT NULL,                       -- sha256 of mutable fields for delta ingest
-  source TEXT NOT NULL,                             -- greenhouse | lever | ashby | smartrecruiters | workable | rippling | recruitee | arbeitnow | jobicy | remoteok | wwr | remotive | himalayas | workingnomads | cryptocurrencyjobs | cryptojobslist | simplify_newgrad | simplify_internships | yc | hn
+  source TEXT NOT NULL,                             -- greenhouse | lever | ashby | smartrecruiters | workable | rippling | recruitee | arbeitnow | jobicy | remoteok | wwr | remotive | himalayas | workingnomads | cryptocurrencyjobs | cryptojobslist | simplify_newgrad | simplify_internships | speedyapply | vanshb | yc | hn
   external_id TEXT NOT NULL DEFAULT '',
   company TEXT NOT NULL,
   company_slug TEXT NOT NULL DEFAULT '',

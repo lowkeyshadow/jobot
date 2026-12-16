@@ -1,12 +1,12 @@
 import { stripControlCharacters } from "./format";
 import {
-  EXPERIENCE_LEVELS,
+  EXP_FILTERS,
   FRESHNESS_DAYS,
   REGIONS,
   ROLE_CATEGORIES,
   WORK_MODES,
   parseJobsQuery,
-  type ExperienceLevel,
+  type ExperienceFilter,
   type FreshnessDays,
   type Region,
   type RoleCategory,
@@ -21,7 +21,7 @@ export interface RadarFilters {
   mode: WorkMode | "";
   role: RoleCategory | "";
   region: Region | "";
-  exp: ExperienceLevel | "";
+  exp: ExperienceFilter | "";
   tags: string[];
   days: FreshnessDays | null;
   salaryOnly: boolean;
@@ -58,7 +58,7 @@ const STARTER_CREATED_AT = "2026-01-01T00:00:00.000Z";
 export const STARTER_RADARS: readonly Radar[] = [
   {
     id: "starter-remote-ts-rust",
-    name: "Remote TS / Rust",
+    name: "Remote TypeScript",
     builtin: true,
     createdAt: STARTER_CREATED_AT,
     filters: {
@@ -67,8 +67,8 @@ export const STARTER_RADARS: readonly Radar[] = [
       role: "",
       region: "",
       exp: "",
-      tags: ["typescript", "rust"],
-      days: 7,
+      tags: ["typescript"],
+      days: 14,
       salaryOnly: false,
     },
   },
@@ -90,7 +90,7 @@ export const STARTER_RADARS: readonly Radar[] = [
   },
   {
     id: "starter-fresh-ai-ml",
-    name: "Fresh AI / ML",
+    name: "Remote AI / ML",
     builtin: true,
     createdAt: STARTER_CREATED_AT,
     filters: {
@@ -99,9 +99,9 @@ export const STARTER_RADARS: readonly Radar[] = [
       role: "ai_ml",
       region: "",
       exp: "",
-      tags: ["llm", "pytorch"],
-      days: 3,
-      salaryOnly: true,
+      tags: [],
+      days: 7,
+      salaryOnly: false,
     },
   },
 ];
@@ -403,6 +403,22 @@ export function countActiveFilters(filters: RadarFilters): number {
   ].filter(Boolean).length;
 }
 
+export function formatRadarSummary(filters: RadarFilters): string {
+  const normalized = normalizeFilters(filters);
+  const parts = [
+    normalized.q ? `"${normalized.q}"` : "",
+    normalized.mode,
+    normalized.role,
+    normalized.region,
+    normalized.exp,
+    ...normalized.tags,
+    normalized.days ? `${normalized.days}d` : "",
+    normalized.salaryOnly ? "salary" : "",
+  ].filter(Boolean);
+
+  return parts.length > 0 ? parts.join(" · ") : "All jobs";
+}
+
 export function suggestRadarName(filters: RadarFilters): string {
   const normalized = normalizeFilters(filters);
   const parts = [
@@ -426,7 +442,7 @@ export function normalizeFilters(input: unknown): RadarFilters {
     mode: normalizeEnum<WorkMode>(record.mode, WORK_MODES),
     role: normalizeEnum<RoleCategory>(record.role, ROLE_CATEGORIES),
     region: normalizeEnum<Region>(record.region, REGIONS),
-    exp: normalizeEnum<ExperienceLevel>(record.exp, EXPERIENCE_LEVELS),
+    exp: normalizeEnum<ExperienceFilter>(record.exp, EXP_FILTERS),
     tags: normalizeTags(record.tags),
     days: normalizeDays(record.days),
     salaryOnly: record.salaryOnly === true,

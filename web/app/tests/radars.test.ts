@@ -6,6 +6,7 @@ import {
   clearHiddenIds,
   countActiveFilters,
   emptyRadarFilters,
+  formatRadarSummary,
   getBrowserStorage,
   getRadars,
   loadCustomRadars,
@@ -212,5 +213,24 @@ describe("filter helpers", () => {
   it("counts active filter dimensions", () => {
     expect(countActiveFilters(emptyRadarFilters())).toBe(0);
     expect(countActiveFilters(sampleFilters)).toBe(8);
+  });
+
+  it("summarizes empty filters as all jobs", () => {
+    expect(formatRadarSummary(emptyRadarFilters())).toBe("All jobs");
+  });
+
+  it("summarizes populated filters compactly", () => {
+    expect(
+      formatRadarSummary({
+        ...emptyRadarFilters(),
+        mode: "remote",
+        tags: ["typescript"],
+        days: 14,
+      }),
+    ).toBe("remote · typescript · 14d");
+
+    expect(formatRadarSummary(sampleFilters)).toBe(
+      '"react" · remote · backend · india · junior_mid · typescript · rust · 7d · salary',
+    );
   });
 });

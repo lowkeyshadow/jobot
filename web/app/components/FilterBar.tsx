@@ -6,7 +6,7 @@ import {
 } from "react";
 import { Form, Link } from "react-router";
 import {
-  EXPERIENCE_LEVELS,
+  EXP_FILTERS,
   FRESHNESS_DAYS,
   REGIONS,
   ROLE_CATEGORIES,
@@ -64,6 +64,7 @@ const REGION_LABELS: Record<string, string> = {
 };
 
 const EXPERIENCE_LABELS: Record<string, string> = {
+  beginner: "Fresher / 0-1 yrs & Intern",
   internship: "Internship",
   entry: "0-1 yrs / Entry",
   junior_mid: "1-3 yrs",
@@ -249,7 +250,7 @@ export function FilterBar({
             className={fieldClass}
           >
             <option value="">Any experience</option>
-            {EXPERIENCE_LEVELS.map((exp) => (
+            {EXP_FILTERS.map((exp) => (
               <option key={exp} value={exp}>
                 {EXPERIENCE_LABELS[exp] ?? exp}
               </option>

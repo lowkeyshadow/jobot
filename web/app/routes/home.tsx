@@ -159,6 +159,7 @@ export default function Home({ loaderData }: Route.ComponentProps) {
   const {
     jobs,
     page,
+    pageSize,
     total,
     totalPages,
     hasNext,
@@ -343,6 +344,10 @@ export default function Home({ loaderData }: Route.ComponentProps) {
     () => visibleJobs.find((job) => job.id === selectedId) ?? null,
     [visibleJobs, selectedId],
   );
+
+  const hiddenOnPage = jobs.length - visibleJobs.length;
+  const rangeStart = (page - 1) * pageSize + 1;
+  const rangeEnd = rangeStart + Math.max(visibleJobs.length - 1, 0);
 
   const showFilterReset =
     activeFilterCount > 0 && !(view === "all" && visibleJobs.length === 0);
@@ -642,6 +647,15 @@ export default function Home({ loaderData }: Route.ComponentProps) {
             isNavigating ? "opacity-60 transition-opacity" : ""
           }`}
         >
+          {view === "all" && visibleJobs.length > 0 ? (
+            <p className="mb-2 font-mono text-[11px] tabular-nums text-muted">
+              Showing {formatCount(rangeStart)}–{formatCount(rangeEnd)} of{" "}
+              {formatCount(total)}{" "}
+              {activeFilterCount > 0 ? "matching jobs" : "active jobs"}
+              {hiddenOnPage > 0 ? ` (${formatCount(hiddenOnPage)} hidden)` : ""}
+            </p>
+          ) : null}
+
           {visibleJobs.length > 0 ? (
             <JobList
               jobs={visibleJobs}
@@ -686,6 +700,10 @@ export default function Home({ loaderData }: Route.ComponentProps) {
       </main>
     </div>
   );
+}
+
+function formatCount(value: number): string {
+  return value.toLocaleString("en-US");
 }
 
 interface EmptyStateProps {

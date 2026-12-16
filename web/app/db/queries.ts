@@ -70,7 +70,13 @@ export async function queryJobs(
     conditions.push(eq(jobs.region, input.region));
   }
   if (input.exp) {
-    conditions.push(eq(jobs.experienceLevel, input.exp));
+    if (input.exp === "beginner") {
+      conditions.push(
+        inArray(jobs.experienceLevel, ["internship", "entry"]),
+      );
+    } else {
+      conditions.push(eq(jobs.experienceLevel, input.exp));
+    }
   }
   if (input.source) {
     conditions.push(eq(jobs.source, input.source));

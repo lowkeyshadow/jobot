@@ -96,9 +96,32 @@ describe("ingestPayloadSchema", () => {
     expect(bad.success).toBe(false);
   });
 
+  it("accepts simplify source ids", () => {
+    for (const source of ["simplify_newgrad", "simplify_internships"]) {
+      const result = ingestPayloadSchema.safeParse({
+        jobs: [{ ...validJob, source }],
+      });
+      expect(result.success).toBe(true);
+      if (result.success) {
+        expect(result.data.jobs[0]?.source).toBe(source);
+      }
+    }
+  });
+
+  it("parses newer source query params", () => {
+    for (const source of ["workable", "himalayas", "simplify_newgrad"]) {
+      expect(parseJobsQuery(new URLSearchParams(`source=${source}`)).source).toBe(
+        source,
+      );
+    }
+  });
+
   it("parses valid exp query param and ignores invalid values", () => {
     expect(parseJobsQuery(new URLSearchParams("exp=entry")).exp).toBe("entry");
     expect(parseJobsQuery(new URLSearchParams("exp=SENIOR")).exp).toBe("senior");
+    expect(parseJobsQuery(new URLSearchParams("exp=beginner")).exp).toBe(
+      "beginner",
+    );
     expect(parseJobsQuery(new URLSearchParams("exp=wizard")).exp).toBeUndefined();
   });
 

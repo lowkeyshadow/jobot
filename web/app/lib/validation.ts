@@ -30,14 +30,29 @@ export const SOURCES = [
   "lever",
   "ashby",
   "smartrecruiters",
+  "workable",
+  "rippling",
+  "recruitee",
   "arbeitnow",
   "jobicy",
   "remoteok",
   "wwr",
+  "remotive",
+  "himalayas",
+  "workingnomads",
+  "simplify_newgrad",
+  "simplify_internships",
+  "speedyapply",
+  "vanshb",
+  "cryptocurrencyjobs",
+  "cryptojobslist",
   "yc",
   "hn",
 ] as const;
 export type Source = (typeof SOURCES)[number];
+
+export const EXP_FILTERS = ["beginner", ...EXPERIENCE_LEVELS] as const;
+export type ExperienceFilter = (typeof EXP_FILTERS)[number];
 
 const isoDateTime = z
   .string()
@@ -131,7 +146,7 @@ export const jobsQuerySchema = z.object({
   mode: z.enum(WORK_MODES).optional(),
   role: z.enum(ROLE_CATEGORIES).optional(),
   region: z.enum(REGIONS).optional(),
-  exp: z.enum(EXPERIENCE_LEVELS).optional(),
+  exp: z.enum(EXP_FILTERS).optional(),
   source: z.enum(SOURCES).optional(),
   tags: z.string().max(500).default(""),
   sort: z.enum(["remote_first", "newest"]).default("remote_first"),
@@ -159,7 +174,7 @@ export interface JobsQueryInput {
   mode?: WorkMode;
   role?: RoleCategory;
   region?: Region;
-  exp?: ExperienceLevel;
+  exp?: ExperienceFilter;
   source?: Source;
   tags: string[];
   days?: FreshnessDays;
@@ -244,7 +259,7 @@ export function parseJobsQuery(params: URLSearchParams): JobsQueryInput {
     mode: pickEnum(params.get("mode"), WORK_MODES),
     role: pickEnum(params.get("role"), ROLE_CATEGORIES),
     region: pickEnum(params.get("region"), REGIONS),
-    exp: pickEnum(params.get("exp"), EXPERIENCE_LEVELS),
+    exp: pickEnum(params.get("exp"), EXP_FILTERS),
     source,
     tags: parseTags(params.get("tags")),
     days: parseFreshnessDays(params.get("days")),
