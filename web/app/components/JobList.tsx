@@ -1,5 +1,9 @@
 import type { JobRow } from "../db/schema";
-import { formatRelativeTime, formatSalary } from "../lib/format";
+import {
+  formatExperienceLabel,
+  formatRelativeTime,
+  formatSalary,
+} from "../lib/format";
 
 interface JobListProps {
   jobs: JobRow[];
@@ -46,7 +50,7 @@ export function JobList({
                 data-job-id={job.id}
                 onClick={() => onSelect(job.id)}
                 onDoubleClick={() => onInspect(job.id)}
-                className={`grid cursor-pointer grid-cols-[1.75rem_minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 border-b border-hairline px-2 py-1.5 last:border-b-0 lg:grid-cols-[1.75rem_minmax(0,1fr)_8rem_9rem_5.5rem_auto] ${
+                className={`grid cursor-pointer grid-cols-[1.75rem_minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 border-b border-hairline px-2 py-1.5 last:border-b-0 lg:grid-cols-[1.75rem_minmax(0,1fr)_8rem_13rem_5.5rem_auto] ${
                   selected ? "bg-surface-2" : "hover:bg-surface-hover"
                 }`}
               >
@@ -89,13 +93,18 @@ export function JobList({
                   {salary ?? "—"}
                 </span>
 
-                <div className="hidden items-center gap-1 lg:flex">
+                <div className="hidden flex-wrap items-center gap-1 lg:flex">
                   <span className="rounded border border-hairline bg-surface-2 px-1 py-0.5 font-mono text-[10px] uppercase tracking-wide text-remote">
                     {job.workMode}
                   </span>
                   <span className="rounded border border-hairline bg-surface-2 px-1 py-0.5 font-mono text-[10px] uppercase tracking-wide text-muted">
                     {job.region}
                   </span>
+                  {job.experienceLevel !== "unspecified" ? (
+                    <span className="rounded border border-hairline bg-surface-2 px-1 py-0.5 font-mono text-[10px] uppercase tracking-wide text-body">
+                      {formatExperienceLabel(job.experienceLevel)}
+                    </span>
+                  ) : null}
                   <span
                     className={`rounded border border-hairline px-1 py-0.5 font-mono text-[10px] uppercase tracking-wide ${
                       job.source === "yc" || job.source === "hn"

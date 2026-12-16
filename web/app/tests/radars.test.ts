@@ -45,6 +45,7 @@ const sampleFilters: RadarFilters = {
   mode: "remote",
   role: "backend",
   region: "india",
+  exp: "junior_mid",
   tags: ["typescript", "rust"],
   days: 7,
   salaryOnly: true,
@@ -110,6 +111,7 @@ describe("radar persistence", () => {
         mode: "teleport" as RadarFilters["mode"],
         role: "",
         region: "",
+        exp: "guru" as RadarFilters["exp"],
         tags: ["TypeScript", "typescript", "__bad tag__"],
         days: 9 as RadarFilters["days"],
         salaryOnly: true,
@@ -121,6 +123,7 @@ describe("radar persistence", () => {
     expect(radar.name).toBe("Named radar");
     expect(radar.filters.q).toBe("react");
     expect(radar.filters.mode).toBe("");
+    expect(radar.filters.exp).toBe("");
     expect(radar.filters.tags).toEqual(["typescript"]);
     expect(radar.filters.days).toBeNull();
   });
@@ -197,10 +200,17 @@ describe("filter helpers", () => {
         days: 14,
       }),
     ).toBe(false);
+
+    expect(
+      sameFilters(sampleFilters, {
+        ...sampleFilters,
+        exp: "senior",
+      }),
+    ).toBe(false);
   });
 
   it("counts active filter dimensions", () => {
     expect(countActiveFilters(emptyRadarFilters())).toBe(0);
-    expect(countActiveFilters(sampleFilters)).toBe(7);
+    expect(countActiveFilters(sampleFilters)).toBe(8);
   });
 });

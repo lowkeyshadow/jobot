@@ -103,6 +103,19 @@ function normalizeCurrency(value: string | null): string {
   return "USD";
 }
 
+const EXPERIENCE_BADGE_LABELS: Record<string, string> = {
+  internship: "Intern",
+  entry: "0-1 yrs",
+  junior_mid: "1-3 yrs",
+  mid: "3-5 yrs",
+  senior: "5+ yrs",
+  unspecified: "Unspecified",
+};
+
+export function formatExperienceLabel(value: string): string {
+  return EXPERIENCE_BADGE_LABELS[value] ?? value;
+}
+
 export function escapeHtml(value: string): string {
   return value
     .replace(/&/g, "&amp;")

@@ -1,5 +1,6 @@
 import type { JobRow } from "../db/schema";
 import {
+  formatExperienceLabel,
   formatRelativeTime,
   formatSalary,
   formatUtcDate,
@@ -80,6 +81,11 @@ export function JobDetailInspector({
               <span className="rounded border border-hairline bg-surface-2 px-1.5 py-0.5 text-muted">
                 {job.region}
               </span>
+              {job.experienceLevel !== "unspecified" ? (
+                <span className="rounded border border-hairline bg-surface-2 px-1.5 py-0.5 text-body">
+                  {formatExperienceLabel(job.experienceLevel)}
+                </span>
+              ) : null}
               <span
                 className={`rounded border border-hairline px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wide ${
                   job.source === "yc" || job.source === "hn"

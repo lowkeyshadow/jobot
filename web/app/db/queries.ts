@@ -11,7 +11,7 @@ import type {
   SourceStat,
 } from "../lib/validation";
 
-const JOB_COLUMNS_PER_ROW = 24;
+const JOB_COLUMNS_PER_ROW = 25;
 const MAX_BOUND_PARAMS = 100;
 const JOB_INSERT_CHUNK_SIZE = Math.floor(MAX_BOUND_PARAMS / JOB_COLUMNS_PER_ROW);
 const EXPIRE_CHUNK_SIZE = MAX_BOUND_PARAMS - 10;
@@ -68,6 +68,9 @@ export async function queryJobs(
   }
   if (input.region) {
     conditions.push(eq(jobs.region, input.region));
+  }
+  if (input.exp) {
+    conditions.push(eq(jobs.experienceLevel, input.exp));
   }
   if (input.source) {
     conditions.push(eq(jobs.source, input.source));
@@ -223,6 +226,7 @@ export async function applyIngestBatch(
             workMode: sql`excluded.work_mode`,
             region: sql`excluded.region`,
             roleCategory: sql`excluded.role_category`,
+            experienceLevel: sql`excluded.experience_level`,
             tagsJson: sql`excluded.tags_json`,
             tagsText: sql`excluded.tags_text`,
             salaryMin: sql`excluded.salary_min`,
@@ -326,6 +330,7 @@ function toJobRow(job: IngestJob): NewJobRow {
     workMode: job.work_mode,
     region: job.region,
     roleCategory: job.role_category,
+    experienceLevel: job.experience_level,
     tagsJson: JSON.stringify(job.tags),
     tagsText: job.tags.join(" "),
     salaryMin: job.salary_min ?? null,

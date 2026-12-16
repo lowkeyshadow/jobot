@@ -14,6 +14,14 @@ export const ROLE_CATEGORIES = [
   "product",
   "other",
 ] as const;
+export const EXPERIENCE_LEVELS = [
+  "internship",
+  "entry",
+  "junior_mid",
+  "mid",
+  "senior",
+  "unspecified",
+] as const;
 export const SOURCE_STATUSES = ["ok", "not_modified", "error", "pending"] as const;
 export const RUN_STATUSES = ["ok", "partial", "error"] as const;
 export const FRESHNESS_DAYS = [1, 3, 7, 14] as const;
@@ -54,6 +62,7 @@ export const ingestJobSchema = z
     work_mode: z.enum(WORK_MODES).default("unknown"),
     region: z.enum(REGIONS).default("global"),
     role_category: z.enum(ROLE_CATEGORIES).default("other"),
+    experience_level: z.enum(EXPERIENCE_LEVELS).default("unspecified"),
     tags: z
       .array(z.string().trim().min(1).max(64))
       .max(64)
@@ -122,6 +131,7 @@ export const jobsQuerySchema = z.object({
   mode: z.enum(WORK_MODES).optional(),
   role: z.enum(ROLE_CATEGORIES).optional(),
   region: z.enum(REGIONS).optional(),
+  exp: z.enum(EXPERIENCE_LEVELS).optional(),
   source: z.enum(SOURCES).optional(),
   tags: z.string().max(500).default(""),
   sort: z.enum(["remote_first", "newest"]).default("remote_first"),
@@ -140,6 +150,7 @@ export const jobsQuerySchema = z.object({
 export type WorkMode = (typeof WORK_MODES)[number];
 export type Region = (typeof REGIONS)[number];
 export type RoleCategory = (typeof ROLE_CATEGORIES)[number];
+export type ExperienceLevel = (typeof EXPERIENCE_LEVELS)[number];
 export type FreshnessDays = (typeof FRESHNESS_DAYS)[number];
 export type SortOrder = "remote_first" | "newest";
 
@@ -148,6 +159,7 @@ export interface JobsQueryInput {
   mode?: WorkMode;
   role?: RoleCategory;
   region?: Region;
+  exp?: ExperienceLevel;
   source?: Source;
   tags: string[];
   days?: FreshnessDays;
@@ -232,6 +244,7 @@ export function parseJobsQuery(params: URLSearchParams): JobsQueryInput {
     mode: pickEnum(params.get("mode"), WORK_MODES),
     role: pickEnum(params.get("role"), ROLE_CATEGORIES),
     region: pickEnum(params.get("region"), REGIONS),
+    exp: pickEnum(params.get("exp"), EXPERIENCE_LEVELS),
     source,
     tags: parseTags(params.get("tags")),
     days: parseFreshnessDays(params.get("days")),

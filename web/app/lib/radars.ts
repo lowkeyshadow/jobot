@@ -1,10 +1,12 @@
 import { stripControlCharacters } from "./format";
 import {
+  EXPERIENCE_LEVELS,
   FRESHNESS_DAYS,
   REGIONS,
   ROLE_CATEGORIES,
   WORK_MODES,
   parseJobsQuery,
+  type ExperienceLevel,
   type FreshnessDays,
   type Region,
   type RoleCategory,
@@ -19,6 +21,7 @@ export interface RadarFilters {
   mode: WorkMode | "";
   role: RoleCategory | "";
   region: Region | "";
+  exp: ExperienceLevel | "";
   tags: string[];
   days: FreshnessDays | null;
   salaryOnly: boolean;
@@ -63,6 +66,7 @@ export const STARTER_RADARS: readonly Radar[] = [
       mode: "remote",
       role: "",
       region: "",
+      exp: "",
       tags: ["typescript", "rust"],
       days: 7,
       salaryOnly: false,
@@ -78,6 +82,7 @@ export const STARTER_RADARS: readonly Radar[] = [
       mode: "",
       role: "backend",
       region: "india",
+      exp: "",
       tags: [],
       days: 14,
       salaryOnly: false,
@@ -93,6 +98,7 @@ export const STARTER_RADARS: readonly Radar[] = [
       mode: "remote",
       role: "ai_ml",
       region: "",
+      exp: "",
       tags: ["llm", "pytorch"],
       days: 3,
       salaryOnly: true,
@@ -106,6 +112,7 @@ export function emptyRadarFilters(): RadarFilters {
     mode: "",
     role: "",
     region: "",
+    exp: "",
     tags: [],
     days: null,
     salaryOnly: false,
@@ -118,6 +125,7 @@ export function cloneFilters(filters: RadarFilters): RadarFilters {
     mode: filters.mode,
     role: filters.role,
     region: filters.region,
+    exp: filters.exp,
     tags: [...filters.tags],
     days: filters.days,
     salaryOnly: filters.salaryOnly,
@@ -320,6 +328,9 @@ export function radarFiltersToSearchParams(
   if (normalized.region) {
     params.set("region", normalized.region);
   }
+  if (normalized.exp) {
+    params.set("exp", normalized.exp);
+  }
   if (normalized.tags.length > 0) {
     params.set("tags", normalized.tags.join(","));
   }
@@ -341,6 +352,7 @@ export function searchParamsToRadarFilters(
     mode: parsed.mode ?? "",
     role: parsed.role ?? "",
     region: parsed.region ?? "",
+    exp: parsed.exp ?? "",
     tags: parsed.tags,
     days: parsed.days ?? null,
     salaryOnly: parsed.salaryOnly,
@@ -369,6 +381,7 @@ export function sameFilters(a: RadarFilters, b: RadarFilters): boolean {
     left.mode === right.mode &&
     left.role === right.role &&
     left.region === right.region &&
+    left.exp === right.exp &&
     left.days === right.days &&
     left.salaryOnly === right.salaryOnly &&
     left.tags.length === right.tags.length &&
@@ -383,6 +396,7 @@ export function countActiveFilters(filters: RadarFilters): number {
     normalized.mode,
     normalized.role,
     normalized.region,
+    normalized.exp,
     normalized.tags.length > 0 ? "tags" : "",
     normalized.days ? "days" : "",
     normalized.salaryOnly ? "salary" : "",
@@ -395,6 +409,7 @@ export function suggestRadarName(filters: RadarFilters): string {
     normalized.q,
     normalized.role ? titleCase(normalized.role) : "",
     normalized.region ? titleCase(normalized.region) : "",
+    normalized.exp ? titleCase(normalized.exp) : "",
     normalized.mode ? titleCase(normalized.mode) : "",
     ...normalized.tags.slice(0, 2),
     normalized.days ? `${normalized.days}d` : "",
@@ -411,6 +426,7 @@ export function normalizeFilters(input: unknown): RadarFilters {
     mode: normalizeEnum<WorkMode>(record.mode, WORK_MODES),
     role: normalizeEnum<RoleCategory>(record.role, ROLE_CATEGORIES),
     region: normalizeEnum<Region>(record.region, REGIONS),
+    exp: normalizeEnum<ExperienceLevel>(record.exp, EXPERIENCE_LEVELS),
     tags: normalizeTags(record.tags),
     days: normalizeDays(record.days),
     salaryOnly: record.salaryOnly === true,

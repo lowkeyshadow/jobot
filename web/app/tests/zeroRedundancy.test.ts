@@ -86,10 +86,29 @@ describe("zero redundancy and semantic tokens", () => {
     expect(home).toContain("event.metaKey || event.ctrlKey");
   });
 
+  it("wires experience filter and clarified region labels without duplicating badges on unspecified", () => {
+    const filterBar = read(join(APP_DIR, "components", "FilterBar.tsx"));
+    const jobList = read(join(APP_DIR, "components", "JobList.tsx"));
+    const inspector = read(join(APP_DIR, "components", "JobDetailInspector.tsx"));
+
+    expect(filterBar).toContain('name="exp"');
+    expect(filterBar).toContain("Any experience");
+    expect(filterBar).toContain("Anywhere (Global)");
+    expect(filterBar).toContain("India (IST)");
+    expect(filterBar).toContain("US / N. America (PST-EST)");
+    expect(filterBar).toContain("EU / UK / EMEA (CET/GMT)");
+    expect(jobList).toContain('experienceLevel !== "unspecified"');
+    expect(inspector).toContain('experienceLevel !== "unspecified"');
+  });
+
   describe("remote-first job ordering", () => {
+    const whereCalls: unknown[] = [];
     const orderByCalls: unknown[][] = [];
     const chain = {
-      where: () => chain,
+      where: (clause: unknown) => {
+        whereCalls.push(clause);
+        return chain;
+      },
       orderBy: (...args: unknown[]) => {
         orderByCalls.push(args);
         return chain;
@@ -109,13 +128,18 @@ describe("zero redundancy and semantic tokens", () => {
       return dialect.sqlToQuery(value as SQL).sql;
     }
 
-    async function run(sort: SortOrder): Promise<unknown[][]> {
+    async function run(
+      sort: SortOrder,
+      overrides: Partial<JobsQueryInput> = {},
+    ): Promise<unknown[][]> {
+      whereCalls.length = 0;
       orderByCalls.length = 0;
       const input: JobsQueryInput = {
         q: undefined,
         mode: undefined,
         role: undefined,
         region: undefined,
+        exp: undefined,
         source: undefined,
         tags: [],
         days: undefined,
@@ -123,10 +147,19 @@ describe("zero redundancy and semantic tokens", () => {
         sort,
         page: 1,
         pageSize: 25,
+        ...overrides,
       };
       await queryJobs(mockDb, input);
       return orderByCalls.map((call) => [...call]);
     }
+
+    it("filters by experience_level when exp is provided", async () => {
+      await run("newest", { exp: "entry" });
+      expect(whereCalls.length).toBeGreaterThan(0);
+      const rendered = dialect.sqlToQuery(whereCalls[0] as SQL);
+      expect(rendered.sql).toContain("experience_level");
+      expect(rendered.params).toContain("entry");
+    });
 
     it("sorts remote_first with remote tier first, then posted_at desc, id desc", async () => {
       const calls = await run("remote_first");

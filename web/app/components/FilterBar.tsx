@@ -6,6 +6,7 @@ import {
 } from "react";
 import { Form, Link } from "react-router";
 import {
+  EXPERIENCE_LEVELS,
   FRESHNESS_DAYS,
   REGIONS,
   ROLE_CATEGORIES,
@@ -53,13 +54,22 @@ const ROLE_LABELS: Record<string, string> = {
 };
 
 const REGION_LABELS: Record<string, string> = {
-  global: "Global",
-  us: "US",
-  eu: "EU",
-  india: "India",
+  global: "Anywhere (Global)",
+  us: "US / N. America (PST-EST)",
+  eu: "EU / UK / EMEA (CET/GMT)",
+  india: "India (IST)",
   apac: "APAC",
   latam: "LATAM",
   other: "Other",
+};
+
+const EXPERIENCE_LABELS: Record<string, string> = {
+  internship: "Internship",
+  entry: "0-1 yrs / Entry",
+  junior_mid: "1-3 yrs",
+  mid: "3-5 yrs",
+  senior: "5+ yrs / Senior",
+  unspecified: "Unspecified",
 };
 
 const pillClass =
@@ -87,6 +97,7 @@ export function FilterBar({
     filters.mode,
     filters.role,
     filters.region,
+    filters.exp,
     tagsKey,
     filters.days ?? "",
     filters.salaryOnly ? "1" : "0",
@@ -221,6 +232,26 @@ export function FilterBar({
             {REGIONS.map((region) => (
               <option key={region} value={region}>
                 {REGION_LABELS[region] ?? region}
+              </option>
+            ))}
+          </select>
+        </label>
+
+        <label className="flex items-center gap-1">
+          <span className="font-mono text-[10px] uppercase tracking-wide text-muted">
+            Exp
+          </span>
+          <select
+            name="exp"
+            aria-label="Experience"
+            defaultValue={filters.exp}
+            onChange={submit}
+            className={fieldClass}
+          >
+            <option value="">Any experience</option>
+            {EXPERIENCE_LEVELS.map((exp) => (
+              <option key={exp} value={exp}>
+                {EXPERIENCE_LABELS[exp] ?? exp}
               </option>
             ))}
           </select>

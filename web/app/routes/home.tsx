@@ -38,6 +38,7 @@ interface Filters {
   mode: string;
   role: string;
   region: string;
+  exp: string;
   tags: string;
   days: FreshnessDays | null;
   salaryOnly: boolean;
@@ -57,6 +58,7 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     mode: input.mode ?? "",
     role: input.role ?? "",
     region: input.region ?? "",
+    exp: input.exp ?? "",
     tags: input.tags.join(","),
     days: input.days ?? null,
     salaryOnly: input.salaryOnly,
@@ -106,6 +108,7 @@ export default function Home({ loaderData }: Route.ComponentProps) {
       mode: (filters.mode || "") as RadarFilters["mode"],
       role: (filters.role || "") as RadarFilters["role"],
       region: (filters.region || "") as RadarFilters["region"],
+      exp: (filters.exp || "") as RadarFilters["exp"],
       tags: filters.tags ? filters.tags.split(",").filter(Boolean) : [],
       days: filters.days,
       salaryOnly: filters.salaryOnly,
@@ -115,6 +118,7 @@ export default function Home({ loaderData }: Route.ComponentProps) {
       filters.mode,
       filters.role,
       filters.region,
+      filters.exp,
       filters.tags,
       filters.days,
       filters.salaryOnly,
@@ -520,6 +524,7 @@ function pageHref(targetPage: number, filters: Filters): string {
   if (filters.mode) params.set("mode", filters.mode);
   if (filters.role) params.set("role", filters.role);
   if (filters.region) params.set("region", filters.region);
+  if (filters.exp) params.set("exp", filters.exp);
   if (filters.tags) params.set("tags", filters.tags);
   if (filters.days) params.set("days", String(filters.days));
   if (filters.salaryOnly) params.set("salary", "1");

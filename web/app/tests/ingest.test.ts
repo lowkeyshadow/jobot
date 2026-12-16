@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { ingestPayloadSchema } from "../lib/validation";
+import {
+  EXPERIENCE_LEVELS,
+  ingestPayloadSchema,
+  parseJobsQuery,
+} from "../lib/validation";
 
 const validJob = {
   id: "abc123def456",
@@ -28,6 +32,7 @@ describe("ingestPayloadSchema", () => {
     expect(job?.work_mode).toBe("unknown");
     expect(job?.region).toBe("global");
     expect(job?.role_category).toBe("other");
+    expect(job?.experience_level).toBe("unspecified");
     expect(job?.tags).toEqual([]);
     expect(job?.source_url).toBe("");
     expect(job?.description_snippet).toBe("");
@@ -72,6 +77,29 @@ describe("ingestPayloadSchema", () => {
     });
 
     expect(result.success).toBe(false);
+  });
+
+  it("accepts all valid experience_level values and rejects invalid ones", () => {
+    for (const level of EXPERIENCE_LEVELS) {
+      const ok = ingestPayloadSchema.safeParse({
+        jobs: [{ ...validJob, experience_level: level }],
+      });
+      expect(ok.success).toBe(true);
+      if (ok.success) {
+        expect(ok.data.jobs[0]?.experience_level).toBe(level);
+      }
+    }
+
+    const bad = ingestPayloadSchema.safeParse({
+      jobs: [{ ...validJob, experience_level: "principal" }],
+    });
+    expect(bad.success).toBe(false);
+  });
+
+  it("parses valid exp query param and ignores invalid values", () => {
+    expect(parseJobsQuery(new URLSearchParams("exp=entry")).exp).toBe("entry");
+    expect(parseJobsQuery(new URLSearchParams("exp=SENIOR")).exp).toBe("senior");
+    expect(parseJobsQuery(new URLSearchParams("exp=wizard")).exp).toBeUndefined();
   });
 
   it("rejects inverted salary ranges", () => {

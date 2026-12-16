@@ -14,6 +14,7 @@ export const jobs = sqliteTable(
     workMode: text("work_mode").notNull().default("unknown"),
     region: text("region").notNull().default("global"),
     roleCategory: text("role_category").notNull().default("other"),
+    experienceLevel: text("experience_level").notNull().default("unspecified"),
     tagsJson: text("tags_json").notNull().default("[]"),
     tagsText: text("tags_text").notNull().default(""),
     salaryMin: integer("salary_min"),
@@ -43,6 +44,11 @@ export const jobs = sqliteTable(
     index("idx_jobs_active_region_posted").on(
       table.isActive,
       table.region,
+      table.postedAt,
+    ),
+    index("idx_jobs_active_exp_posted").on(
+      table.isActive,
+      table.experienceLevel,
       table.postedAt,
     ),
     index("idx_jobs_source_active").on(table.source, table.isActive),
