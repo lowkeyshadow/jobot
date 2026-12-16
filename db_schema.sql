@@ -27,13 +27,15 @@ CREATE TABLE IF NOT EXISTS jobs (
   posted_at TEXT NOT NULL,                          -- ISO-8601 UTC timestamp
   first_seen_at TEXT NOT NULL,                      -- ISO-8601 UTC timestamp
   last_seen_at TEXT NOT NULL,                       -- ISO-8601 UTC timestamp
-  is_active INTEGER NOT NULL DEFAULT 1              -- 1 = active, 0 = expired (>14d unseen)
+  is_active INTEGER NOT NULL DEFAULT 1,             -- 1 = active, 0 = expired (>14d unseen)
+  experience_level TEXT NOT NULL DEFAULT 'unspecified' -- internship | entry | junior_mid | mid | senior | unspecified
 );
 
 CREATE INDEX IF NOT EXISTS idx_jobs_active_posted ON jobs (is_active, posted_at DESC);
 CREATE INDEX IF NOT EXISTS idx_jobs_active_mode_posted ON jobs (is_active, work_mode, posted_at DESC);
 CREATE INDEX IF NOT EXISTS idx_jobs_active_role_posted ON jobs (is_active, role_category, posted_at DESC);
 CREATE INDEX IF NOT EXISTS idx_jobs_active_region_posted ON jobs (is_active, region, posted_at DESC);
+CREATE INDEX IF NOT EXISTS idx_jobs_active_exp_posted ON jobs (is_active, experience_level, posted_at DESC);
 CREATE INDEX IF NOT EXISTS idx_jobs_source_active ON jobs (source, is_active);
 CREATE INDEX IF NOT EXISTS idx_jobs_last_seen ON jobs (is_active, last_seen_at);
 

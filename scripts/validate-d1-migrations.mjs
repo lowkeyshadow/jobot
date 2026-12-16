@@ -22,6 +22,7 @@ const REQUIRED_INDEXES = [
   "idx_jobs_active_mode_posted",
   "idx_jobs_active_role_posted",
   "idx_jobs_active_region_posted",
+  "idx_jobs_active_exp_posted",
   "idx_jobs_source_active",
   "idx_jobs_last_seen",
   "idx_ingest_runs_started",
@@ -66,11 +67,21 @@ function extractColumns(body) {
 
 function extractTables(sql) {
   const tables = new Map();
+  const stripped = stripComments(sql);
   const re =
     /CREATE\s+(?:VIRTUAL\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(\w+)(?:\s+USING\s+\w+)?\s*\(([\s\S]*?)\)\s*;/gi;
   let match;
-  while ((match = re.exec(stripComments(sql))) !== null) {
+  while ((match = re.exec(stripped)) !== null) {
     tables.set(match[1], extractColumns(match[2]));
+  }
+  const alterRe =
+    /ALTER\s+TABLE\s+(\w+)\s+ADD\s+(?:COLUMN\s+)?(\w+)\b[^;]*;/gi;
+  let alterMatch;
+  while ((alterMatch = alterRe.exec(stripped)) !== null) {
+    const tableCols = tables.get(alterMatch[1]);
+    if (tableCols && !tableCols.includes(alterMatch[2])) {
+      tableCols.push(alterMatch[2]);
+    }
   }
   return tables;
 }
