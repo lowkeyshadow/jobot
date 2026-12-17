@@ -10,7 +10,7 @@
 
 ## Infra & Repo
 - **GitHub**: `git@github.com:lowky-shadow/jobot.git` (`main` branch, `--object-format=sha256`).
-- **Cloudflare D1**: `jobot-db` (`57a0d44e-6a5a-4258-a07b-ec8da8b039da`, region `APAC`).
+- **Cloudflare D1**: `jobot-db` (`4924e38d-87ab-4e65-accd-c29ab992330b`, region `APAC`).
 
 ## Commands
 - `pnpm test` — Unified `TZ=UTC` verification (migration check, web typecheck/lint/vitest, python pytest).
