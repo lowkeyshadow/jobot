@@ -20,6 +20,7 @@ import {
   revokeUserOAuthConnection,
 } from "../lib/mcp/oauth";
 import { executeToolCall, MCP_TOOLS } from "../lib/mcp/tools";
+import { handleMcpOrOAuthRequest } from "../lib/mcp/handler";
 import {
   action as approveRouteAction,
 } from "../routes/api.oauth.approve";
@@ -1059,5 +1060,208 @@ describe("GET/POST /profile MCP connectors", () => {
         env,
       ),
     ).toBeNull();
+  });
+});
+
+describe("OAuth state handling, iss redirect parameter, and Basic auth token exchange", () => {
+  let mock: D1Mock;
+  let env: Env;
+  let context: unknown;
+
+  beforeEach(() => {
+    mock = createD1Mock();
+    ({ env, context } = makeContext(mock));
+  });
+
+  afterEach(() => {
+    mock.close();
+  });
+
+  function execContext() {
+    return {
+      waitUntil: (promise: Promise<unknown>) => {
+        void promise.catch(() => {});
+      },
+      passThroughOnException: () => {},
+    } as unknown as ExecutionContext;
+  }
+
+  function authorizeUrl(clientId: string, state?: string) {
+    const url = new URL(`${ORIGIN}/oauth/authorize`);
+    url.searchParams.set("client_id", clientId);
+    url.searchParams.set("redirect_uri", REDIRECT_URI);
+    url.searchParams.set("response_type", "code");
+    url.searchParams.set("code_challenge", "a".repeat(43));
+    url.searchParams.set("code_challenge_method", "S256");
+    if (state !== undefined) {
+      url.searchParams.set("state", state);
+    }
+    return url;
+  }
+
+  it("rejects state longer than 4096 characters", async () => {
+    const client = await registerClient(env);
+    const response = await handleMcpOrOAuthRequest(
+      new Request(authorizeUrl(client.client_id, "x".repeat(5000)).toString()),
+      env,
+      execContext(),
+    );
+    expect(response?.status).toBe(400);
+    expect((await response?.json()) as { error: string }).toMatchObject({
+      error: "invalid_request",
+    });
+  });
+
+  it("preserves a state longer than 512 chars through authorize and the connect approve redirect", async () => {
+    const { token } = await createUser(env);
+    const client = await registerClient(env);
+    const state = "connect-state-".repeat(100);
+    expect(state.length).toBeGreaterThan(512);
+    const authorizeResponse = await handleMcpOrOAuthRequest(
+      new Request(authorizeUrl(client.client_id, state).toString()),
+      env,
+      execContext(),
+    );
+    expect(authorizeResponse?.status).toBe(302);
+    const location = authorizeResponse?.headers.get("location") ?? "";
+    const requestId = decodeURIComponent(location.split("=")[1] ?? "");
+    const info = await getPendingOAuthRequestInfo(env, requestId);
+    expect(info?.state).toBe(state);
+
+    const body = new URLSearchParams({
+      oauth_request_id: requestId,
+      action: "approve",
+    }).toString();
+    const approveResponse = await connectAction(
+      actionArgs(
+        new Request(`${CONNECT_URL}`, {
+          method: "POST",
+          headers: {
+            origin: ORIGIN,
+            "content-type": "application/x-www-form-urlencoded",
+            cookie: `jobot_session=${token}`,
+          },
+          body,
+        }),
+        context,
+      ),
+    );
+    expect(approveResponse.status).toBe(302);
+    const redirectUrl = new URL(approveResponse.headers.get("location") ?? "");
+    expect(redirectUrl.searchParams.get("state")).toBe(state);
+    expect(redirectUrl.searchParams.get("iss")).toBe(ORIGIN);
+    expect(redirectUrl.searchParams.get("code")).toMatch(/^jobot_code_/);
+  });
+
+  it("includes iss in the deny redirect", async () => {
+    const { token } = await createUser(env);
+    const client = await registerClient(env);
+    const pending = await createPendingRequest(env, client.client_id);
+    const body = new URLSearchParams({
+      oauth_request_id: pending.id,
+      action: "deny",
+    }).toString();
+    const denyResponse = await connectAction(
+      actionArgs(
+        new Request(`${CONNECT_URL}`, {
+          method: "POST",
+          headers: {
+            origin: ORIGIN,
+            "content-type": "application/x-www-form-urlencoded",
+            cookie: `jobot_session=${token}`,
+          },
+          body,
+        }),
+        context,
+      ),
+    );
+    expect(denyResponse.status).toBe(302);
+    const redirectUrl = new URL(denyResponse.headers.get("location") ?? "");
+    expect(redirectUrl.searchParams.get("error")).toBe("access_denied");
+    expect(redirectUrl.searchParams.get("iss")).toBe(ORIGIN);
+    expect(redirectUrl.searchParams.get("state")).toBe("connect-state");
+  });
+
+  it("includes iss in the api.oauth.approve redirectTo", async () => {
+    const { token } = await createUser(env);
+    const client = await registerClient(env);
+    const pending = await createPendingRequest(env, client.client_id);
+    const response = await approveRouteAction(
+      actionArgs(
+        jsonRequest(
+          `${ORIGIN}/api/oauth/approve`,
+          token,
+          { action: "approve", oauth_request_id: pending.id },
+        ),
+        context,
+      ),
+    );
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as { redirectTo: string };
+    const redirectUrl = new URL(body.redirectTo);
+    expect(redirectUrl.searchParams.get("iss")).toBe(ORIGIN);
+  });
+
+  it("exchanges an authorization code using Basic auth client_id", async () => {
+    const { user } = await createUser(env);
+    const client = await registerClient(env);
+    const verifier = randomToken(32);
+    const challenge = await computeCodeChallenge(verifier);
+    const url = new URL(`${ORIGIN}/oauth/authorize`);
+    url.searchParams.set("client_id", client.client_id);
+    url.searchParams.set("redirect_uri", REDIRECT_URI);
+    url.searchParams.set("response_type", "code");
+    url.searchParams.set("code_challenge", challenge);
+    url.searchParams.set("code_challenge_method", "S256");
+    url.searchParams.set("state", "basic-state");
+    const pending = await createPendingOAuthRequest(env, url);
+    const approved = await approvePendingOAuthRequest(
+      env,
+      pending.id,
+      user.id,
+    );
+
+    const basic = `Basic ${btoa(`${client.client_id}:`)}`;
+    const response = await handleMcpOrOAuthRequest(
+      new Request(`${ORIGIN}/oauth/token`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/x-www-form-urlencoded",
+          authorization: basic,
+        },
+        body: new URLSearchParams({
+          grant_type: "authorization_code",
+          code: approved.code,
+          code_verifier: verifier,
+          redirect_uri: REDIRECT_URI,
+        }).toString(),
+      }),
+      env,
+      execContext(),
+    );
+    expect(response?.status).toBe(200);
+    const body = (await response?.json()) as { access_token: string };
+    expect(body.access_token).toMatch(/^jobot_oauth_/);
+  });
+
+  it("rejects a Basic auth client with a non-empty secret", async () => {
+    const client = await registerClient(env);
+    const bad = `Basic ${btoa(`${client.client_id}:secret`)}`;
+    const response = await handleMcpOrOAuthRequest(
+      new Request(`${ORIGIN}/oauth/token`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/x-www-form-urlencoded",
+          authorization: bad,
+        },
+        body: "grant_type=refresh_token&refresh_token=x",
+      }),
+      env,
+      execContext(),
+    );
+    expect(response?.status).toBe(401);
+    expect((await response?.json()) as { error: string }).toMatchObject({
+      error: "invalid_client",
+    });
   });
 });

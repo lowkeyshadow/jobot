@@ -6,6 +6,7 @@ import { verifySameOrigin } from "../lib/google-oauth";
 import { getSessionFromRequest } from "../lib/session";
 import {
   approvePendingOAuthRequest,
+  buildOAuthCallbackRedirect,
   denyPendingOAuthRequest,
   getPendingOAuthRequestInfo,
   type PendingOAuthRequestInfo,
@@ -22,18 +23,19 @@ const approveBodySchema = z.object({
 function redirectToFor(
   info: PendingOAuthRequestInfo,
   action: "approve" | "deny",
+  issuerOrigin: string,
   code?: string,
 ): string {
-  const redirect = new URL(info.redirectUri);
   if (action === "approve" && code) {
-    redirect.searchParams.set("code", code);
-  } else if (action === "deny") {
-    redirect.searchParams.set("error", "access_denied");
+    return buildOAuthCallbackRedirect(info.redirectUri, issuerOrigin, {
+      code,
+      state: info.state,
+    });
   }
-  if (info.state) {
-    redirect.searchParams.set("state", info.state);
-  }
-  return redirect.toString();
+  return buildOAuthCallbackRedirect(info.redirectUri, issuerOrigin, {
+    error: "access_denied",
+    state: info.state,
+  });
 }
 
 export async function action({ request, context }: Route.ActionArgs) {
@@ -109,14 +111,26 @@ export async function action({ request, context }: Route.ActionArgs) {
       return Response.json(
         {
           ok: true,
-          redirectTo: redirectToFor(info, "approve", approved.code),
+          redirectTo: redirectToFor(
+            info,
+            "approve",
+            new URL(request.url).origin,
+            approved.code,
+          ),
         },
         { headers: NO_STORE },
       );
     }
     await denyPendingOAuthRequest(env, oauth_request_id);
     return Response.json(
-      { ok: true, redirectTo: redirectToFor(info, "deny") },
+      {
+        ok: true,
+        redirectTo: redirectToFor(
+          info,
+          "deny",
+          new URL(request.url).origin,
+        ),
+      },
       { headers: NO_STORE },
     );
   } catch (error) {

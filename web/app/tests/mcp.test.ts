@@ -848,7 +848,7 @@ describe("MCP handler transport", () => {
 
     const controller = new AbortController();
     const sseResponse = await handleMcpOrOAuthRequest(
-      new Request("https://jobot.example/mcp", {
+      new Request("https://jobot.example/mcp/sse", {
         headers: { authorization: `Bearer ${key.token}` },
         signal: controller.signal,
       }),
@@ -866,6 +866,16 @@ describe("MCP handler transport", () => {
     expect(text).toContain("data: /mcp");
     controller.abort();
     await reader?.cancel().catch(() => {});
+
+    const getMcp = await handleMcpOrOAuthRequest(
+      new Request("https://jobot.example/mcp", {
+        headers: { authorization: `Bearer ${key.token}` },
+      }),
+      env,
+      ctx,
+    );
+    expect(getMcp?.status).toBe(405);
+    expect(getMcp?.headers.get("allow")).toBe("POST, OPTIONS");
 
     const initialize = await postMcp(env, ctx, key.token, {
       jsonrpc: "2.0",
@@ -887,7 +897,7 @@ describe("MCP handler transport", () => {
       jsonrpc: "2.0",
       method: "notifications/initialized",
     });
-    expect(initialized.status).toBe(204);
+    expect(initialized.status).toBe(202);
 
     const ping = await postMcp(env, ctx, key.token, {
       jsonrpc: "2.0",
@@ -1263,5 +1273,138 @@ describe("MCP tools", () => {
     expect(getMcpPrompt("missing")).toBeNull();
     expect(getMcpPrompt("find_jobs", { query: "rust" })?.messages[0]?.content
       .text).toContain("rust");
+  });
+});
+
+describe("MCP JSON-RPC batch handling and set_job_state schema", () => {
+  let mock: D1Mock;
+  let env: Env;
+  let auth: McpAuth;
+  let keyToken: string;
+
+  beforeEach(async () => {
+    mock = createD1Mock();
+    env = makeEnv(mock);
+    resetRateLimiterForTests();
+    const created = await createUser(env);
+    const key = await createUserApiKey(env, created.user.id, "Batch Key");
+    auth = await authenticate(env, key.token);
+    keyToken = key.token;
+  });
+
+  afterEach(() => {
+    mock.close();
+  });
+
+  it("returns the JSON array of non-null responses for mixed batches", async () => {
+    const { ctx } = makeContext();
+    const response = await postMcp(env, ctx, keyToken, [
+      { jsonrpc: "2.0", id: 1, method: "ping" },
+      { jsonrpc: "2.0", method: "notifications/initialized" },
+    ]);
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as Array<Record<string, unknown>>;
+    expect(body).toHaveLength(1);
+    expect((body[0] as { result: unknown }).result).toEqual({});
+  });
+
+  it("returns 202 for notification-only batches", async () => {
+    const { ctx } = makeContext();
+    const response = await postMcp(env, ctx, keyToken, [
+      { jsonrpc: "2.0", method: "notifications/initialized" },
+    ]);
+    expect(response.status).toBe(202);
+  });
+
+  it("returns -32600 Invalid Request for an empty batch", async () => {
+    const { ctx } = makeContext();
+    const response = await postMcp(env, ctx, keyToken, []);
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as {
+      error: { code: number; message: string };
+    };
+    expect(body.error).toMatchObject({
+      code: -32600,
+      message: "Invalid Request",
+    });
+  });
+
+  it("returns -32600 item errors for non-object batch items", async () => {
+    const { ctx } = makeContext();
+    const response = await postMcp(env, ctx, keyToken, [
+      "nope",
+      { jsonrpc: "2.0", id: 2, method: "ping" },
+    ]);
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as Array<Record<string, unknown>>;
+    expect(body).toHaveLength(2);
+    expect((body[0] as { error: { code: number } }).error).toMatchObject({
+      code: -32600,
+    });
+    expect((body[1] as { result: unknown }).result).toEqual({});
+  });
+
+  it("exposes set_job_state with a string enum schema and clears on null and none", async () => {
+    const tool = MCP_TOOLS.find((entry) => entry.name === "set_job_state");
+    expect(tool?.inputSchema).toMatchObject({
+      type: "object",
+      properties: {
+        state: {
+          type: "string",
+          enum: ["saved", "hidden", "none"],
+          description:
+            "Job state: 'saved', 'hidden', or 'none' to clear.",
+        },
+      },
+    });
+    await insertJob(env, { id: "job-schema" });
+
+    await executeToolCall(
+      "set_job_state",
+      { job_id: "job-schema", state: "saved" },
+      auth,
+      env,
+    );
+    let saved = (await executeToolCall(
+      "list_saved_jobs",
+      {},
+      auth,
+      env,
+    )) as { jobs: Array<{ id: string }> };
+    expect(saved.jobs.map((job) => job.id)).toEqual(["job-schema"]);
+
+    await executeToolCall(
+      "set_job_state",
+      { job_id: "job-schema", state: null },
+      auth,
+      env,
+    );
+    saved = (await executeToolCall(
+      "list_saved_jobs",
+      {},
+      auth,
+      env,
+    )) as { jobs: Array<{ id: string }> };
+    expect(saved.jobs).toEqual([]);
+
+    await executeToolCall(
+      "set_job_state",
+      { job_id: "job-schema", state: "saved" },
+      auth,
+      env,
+    );
+    await executeToolCall(
+      "set_job_state",
+      { job_id: "job-schema", state: "none" },
+      auth,
+      env,
+    );
+    saved = (await executeToolCall(
+      "list_saved_jobs",
+      {},
+      auth,
+      env,
+    )) as { jobs: Array<{ id: string }> };
+    expect(saved.jobs).toEqual([]);
   });
 });

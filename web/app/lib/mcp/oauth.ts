@@ -109,6 +109,83 @@ function oauthError(message: string, status = 400): McpError {
   return new McpError(-32000, message, { status, retryable: false });
 }
 
+export interface OAuthCallbackRedirectParams {
+  code?: string;
+  error?: string;
+  state?: string;
+}
+
+export function buildOAuthCallbackRedirect(
+  redirectUri: string,
+  issuerOrigin: string,
+  params: OAuthCallbackRedirectParams,
+): string {
+  const redirect = new URL(redirectUri);
+  if (params.code) {
+    redirect.searchParams.set("code", params.code);
+  }
+  if (params.error) {
+    redirect.searchParams.set("error", params.error);
+  }
+  if (params.state) {
+    redirect.searchParams.set("state", params.state);
+  }
+  redirect.searchParams.set("iss", issuerOrigin);
+  return redirect.toString();
+}
+
+export interface BasicAuthCredentials {
+  clientId: string;
+  clientSecret: string;
+}
+
+function decodeBasicComponent(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+export function parseBasicAuthCredentials(
+  authHeader: string | null,
+): BasicAuthCredentials | null {
+  if (!authHeader || !authHeader.startsWith("Basic ")) {
+    return null;
+  }
+  let decoded: string;
+  try {
+    decoded = atob(authHeader.slice("Basic ".length).trim());
+  } catch {
+    return null;
+  }
+  const separator = decoded.indexOf(":");
+  if (separator <= 0) {
+    return null;
+  }
+  const clientId = decodeBasicComponent(decoded.slice(0, separator));
+  if (!clientId) {
+    return null;
+  }
+  return {
+    clientId,
+    clientSecret: decodeBasicComponent(decoded.slice(separator + 1)),
+  };
+}
+
+export function requireBasicAuthCredentials(
+  authHeader: string | null,
+): BasicAuthCredentials | null {
+  if (!authHeader || !authHeader.startsWith("Basic ")) {
+    return null;
+  }
+  const credentials = parseBasicAuthCredentials(authHeader);
+  if (!credentials || !credentials.clientId || credentials.clientSecret) {
+    throw oauthError("invalid_client", 401);
+  }
+  return credentials;
+}
+
 function timingSafeStringEqual(left: string, right: string): boolean {
   const leftBytes = encoder.encode(left);
   const rightBytes = encoder.encode(right);
@@ -353,7 +430,10 @@ export async function createPendingOAuthRequest(
     url.searchParams.get("resource") ?? `${url.origin}/mcp`,
     url.origin,
   );
-  const state = (url.searchParams.get("state") ?? "").slice(0, 512);
+  const state = url.searchParams.get("state") ?? "";
+  if (state.length > 4096) {
+    throw oauthError("invalid_request");
+  }
   const id = crypto.randomUUID();
   const createdAt = iso(now);
   const expiresAt = iso(now + PENDING_TTL_MS);
@@ -552,13 +632,31 @@ async function mintTokenPair(
   };
 }
 
+function resolveClientId(
+  params: TokenParams,
+  basicClientId: string | undefined,
+): string | null {
+  const bodyClientId = readParam(params, "client_id");
+  if (bodyClientId) {
+    if (basicClientId !== undefined && basicClientId !== bodyClientId) {
+      throw oauthError("invalid_client");
+    }
+    return bodyClientId;
+  }
+  if (basicClientId !== undefined) {
+    return basicClientId;
+  }
+  return null;
+}
+
 async function exchangeAuthorizationCode(
   env: Env,
   params: TokenParams,
+  basicClientId: string | undefined,
   now: number,
 ): Promise<OAuthTokenResponse> {
   const code = readParam(params, "code");
-  const clientId = readParam(params, "client_id");
+  const clientId = resolveClientId(params, basicClientId);
   const redirectUri = readParam(params, "redirect_uri");
   const codeVerifier = readParam(params, "code_verifier");
 
@@ -626,10 +724,11 @@ async function exchangeAuthorizationCode(
 async function exchangeRefreshToken(
   env: Env,
   params: TokenParams,
+  basicClientId: string | undefined,
   now: number,
 ): Promise<OAuthTokenResponse> {
   const refreshToken = readParam(params, "refresh_token");
-  const clientId = readParam(params, "client_id");
+  const clientId = resolveClientId(params, basicClientId);
   if (!refreshToken) {
     throw oauthError("invalid_request");
   }
@@ -739,14 +838,32 @@ export async function exchangeOAuthToken(
   env: Env,
   _origin: string,
   params: TokenParams,
-  now: number = Date.now(),
+  nowOrBasicClientId?: number | string,
+  basicClientIdOrNow?: string | number,
+  now?: number,
 ): Promise<OAuthTokenResponse> {
+  let basicClientId: string | undefined;
+  let effectiveNow: number | undefined;
+  if (typeof nowOrBasicClientId === "string") {
+    basicClientId = nowOrBasicClientId;
+    if (typeof basicClientIdOrNow === "number") {
+      effectiveNow = basicClientIdOrNow;
+    }
+  } else if (typeof nowOrBasicClientId === "number") {
+    effectiveNow = nowOrBasicClientId;
+    if (typeof basicClientIdOrNow === "string") {
+      basicClientId = basicClientIdOrNow;
+    }
+  }
+  if (effectiveNow === undefined) {
+    effectiveNow = now ?? Date.now();
+  }
   const grantType = readParam(params, "grant_type");
   if (grantType === "authorization_code") {
-    return exchangeAuthorizationCode(env, params, now);
+    return exchangeAuthorizationCode(env, params, basicClientId, effectiveNow);
   }
   if (grantType === "refresh_token") {
-    return exchangeRefreshToken(env, params, now);
+    return exchangeRefreshToken(env, params, basicClientId, effectiveNow);
   }
   throw oauthError("unsupported_grant_type");
 }

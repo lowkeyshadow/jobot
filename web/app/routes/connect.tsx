@@ -3,6 +3,7 @@ import { verifySameOrigin } from "../lib/google-oauth";
 import { getSessionFromRequest } from "../lib/session";
 import {
   approvePendingOAuthRequest,
+  buildOAuthCallbackRedirect,
   denyPendingOAuthRequest,
   getPendingOAuthRequestInfo,
   type PendingOAuthRequestInfo,
@@ -149,29 +150,34 @@ export async function action({ request, context }: Route.ActionArgs) {
     );
   }
 
-  const redirectUrl = new URL(info.redirectUri);
-  if (info.state) {
-    redirectUrl.searchParams.set("state", info.state);
-  }
-
   if (intent === "approve") {
     const approved = await approvePendingOAuthRequest(
       env,
       oauthRequestId,
       session.user.id,
     );
-    redirectUrl.searchParams.set("code", approved.code);
-    return redirect(redirectUrl.toString(), {
-      headers: { "cache-control": "no-store" },
-    });
+    return redirect(
+      buildOAuthCallbackRedirect(info.redirectUri, url.origin, {
+        code: approved.code,
+        state: info.state,
+      }),
+      {
+        headers: { "cache-control": "no-store" },
+      },
+    );
   }
 
   if (intent === "deny") {
     await denyPendingOAuthRequest(env, oauthRequestId);
-    redirectUrl.searchParams.set("error", "access_denied");
-    return redirect(redirectUrl.toString(), {
-      headers: { "cache-control": "no-store" },
-    });
+    return redirect(
+      buildOAuthCallbackRedirect(info.redirectUri, url.origin, {
+        error: "access_denied",
+        state: info.state,
+      }),
+      {
+        headers: { "cache-control": "no-store" },
+      },
+    );
   }
 
   return redirect("/profile", { headers: { "cache-control": "no-store" } });
@@ -385,14 +391,14 @@ function SignedInConsent({
       </p>
 
       <div className="mt-4 flex flex-wrap items-center gap-2">
-        <Form method="post">
+        <Form method="post" reloadDocument>
           <input type="hidden" name="oauth_request_id" value={request.id} />
           <input type="hidden" name="action" value="approve" />
           <button type="submit" className={accentButtonClass}>
             Approve
           </button>
         </Form>
-        <Form method="post">
+        <Form method="post" reloadDocument>
           <input type="hidden" name="oauth_request_id" value={request.id} />
           <input type="hidden" name="action" value="deny" />
           <button type="submit" className={dangerButtonClass}>

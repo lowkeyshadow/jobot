@@ -4,6 +4,7 @@ import {
   type McpAuth,
 } from "./auth";
 import {
+  buildOAuthCallbackRedirect,
   createPendingOAuthRequest,
   denyPendingOAuthRequest,
   exchangeOAuthToken,
@@ -11,6 +12,7 @@ import {
   getPendingOAuthRequestInfo,
   getProtectedResourceMetadata,
   registerOAuthClient,
+  requireBasicAuthCredentials,
 } from "./oauth";
 import { checkRateLimit, extractClientIp, type RateLimitResult } from "./rateLimit";
 import { executeToolCall, getMcpPrompt, MCP_PROMPTS, MCP_TOOLS } from "./tools";
@@ -51,7 +53,7 @@ function jsonResponse(
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function rateLimitedResponse(
@@ -107,12 +109,22 @@ function rpcResult(
   return { jsonrpc: "2.0", id, result };
 }
 
-function noContent(): Response {
+function acceptedEmpty(): Response {
   return new Response(null, {
-    status: 204,
+    status: 202,
     headers: withCors({
       "cache-control": "no-store",
       "content-security-policy": MCP_CSP,
+    }),
+  });
+}
+
+function methodNotAllowedResponse(allow: string): Response {
+  return new Response(null, {
+    status: 405,
+    headers: withCors({
+      "cache-control": "no-store",
+      allow,
     }),
   });
 }
@@ -454,15 +466,14 @@ export async function handleMcpOrOAuthRequest(
       });
     }
     await denyPendingOAuthRequest(env, id);
-    const redirect = new URL(info.redirectUri);
-    redirect.searchParams.set("error", "access_denied");
-    if (info.state) {
-      redirect.searchParams.set("state", info.state);
-    }
+    const redirect = buildOAuthCallbackRedirect(info.redirectUri, url.origin, {
+      error: "access_denied",
+      state: info.state,
+    });
     return new Response(null, {
       status: 302,
       headers: withCors({
-        location: redirect.toString(),
+        location: redirect,
         "cache-control": "no-store",
       }),
     });
@@ -483,7 +494,21 @@ export async function handleMcpOrOAuthRequest(
 
     try {
       const params = await parseTokenParams(request);
-      const token = await exchangeOAuthToken(env, url.origin, params);
+      const basicCredentials = requireBasicAuthCredentials(
+        request.headers.get("authorization"),
+      );
+      let basicClientId: string | undefined;
+      if (basicCredentials) {
+        if (basicCredentials.clientId) {
+          basicClientId = basicCredentials.clientId;
+        }
+      }
+      const token = await exchangeOAuthToken(
+        env,
+        url.origin,
+        params,
+        basicClientId,
+      );
       return jsonResponse(token, 200, { "cache-control": "no-store" });
     } catch (error) {
       if (error instanceof McpError) {
@@ -512,6 +537,9 @@ export async function handleMcpOrOAuthRequest(
     );
     if (!limit.allowed) {
       return rateLimitedResponse(limit);
+    }
+    if (pathname === "/mcp") {
+      return methodNotAllowedResponse("POST, OPTIONS");
     }
     return createSseEndpointResponse(request);
   }
@@ -553,6 +581,34 @@ export async function handleMcpOrOAuthRequest(
         "content-security-policy": MCP_CSP,
       });
     }
+
+    if (Array.isArray(parsed)) {
+      if (parsed.length === 0) {
+        return jsonResponse(rpcError(null, -32600, "Invalid Request"), 200, {
+          "cache-control": "no-store",
+          "content-security-policy": MCP_CSP,
+        });
+      }
+      const responses: Record<string, unknown>[] = [];
+      for (const item of parsed) {
+        if (!isRecord(item)) {
+          responses.push(rpcError(null, -32600, "Invalid Request"));
+          continue;
+        }
+        const itemResponse = await handleJsonRpc(item, auth, env, ctx);
+        if (itemResponse !== null) {
+          responses.push(itemResponse);
+        }
+      }
+      if (responses.length === 0) {
+        return acceptedEmpty();
+      }
+      return jsonResponse(responses, 200, {
+        "cache-control": "no-store",
+        "content-security-policy": MCP_CSP,
+      });
+    }
+
     if (!isRecord(parsed)) {
       return jsonResponse(rpcError(rpcId, -32600, "Invalid Request"), 200, {
         "cache-control": "no-store",
@@ -562,7 +618,7 @@ export async function handleMcpOrOAuthRequest(
 
     const response = await handleJsonRpc(parsed, auth, env, ctx);
     if (response === null) {
-      return noContent();
+      return acceptedEmpty();
     }
 
     const accept = request.headers.get("accept") ?? "";
