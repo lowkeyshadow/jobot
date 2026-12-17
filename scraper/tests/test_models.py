@@ -97,6 +97,8 @@ def test_to_record_and_to_payload_include_experience_level() -> None:
     assert payload["experience_level"] == "senior"
     assert payload["is_active"] is True
     assert payload["tags"] == job.tags
+    assert payload["description_key"] == ""
+    assert job.to_ingest_dict() == payload
     expected = {
         "id",
         "content_hash",
@@ -119,12 +121,16 @@ def test_to_record_and_to_payload_include_experience_level() -> None:
         "source_url",
         "description_snippet",
         "description_html",
+        "description_key",
         "posted_at",
         "first_seen_at",
         "last_seen_at",
         "is_active",
     }
     assert set(record) == expected
+    assert "description_key" not in CONTENT_HASH_FIELDS
+    with_key = job.model_copy(update={"description_key": f"jobs/{job.content_hash}.html"})
+    assert with_key.compute_content_hash() == job.compute_content_hash()
 
 
 def test_build_requires_a_url() -> None:

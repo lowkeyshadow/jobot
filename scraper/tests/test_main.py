@@ -13,6 +13,7 @@ from jobot_scraper.main import (
     parse_args,
     parse_shard,
     resolve_base_url,
+    resolve_max_rows_written,
 )
 from jobot_scraper.models import NormalizedJob
 
@@ -102,11 +103,42 @@ def test_parse_args_defaults_and_flags() -> None:
     assert args.dry_run is False
     assert args.limit == 0
     assert args.concurrency == 8
-    args = parse_args(["--dry-run", "--shard", "1/4", "--source", "stripe,yelp", "--limit", "5"])
+    assert args.max_rows_written is None
+    args = parse_args(
+        [
+            "--dry-run",
+            "--shard",
+            "1/4",
+            "--source",
+            "stripe,yelp",
+            "--limit",
+            "5",
+            "--max-rows-written",
+            "65000",
+        ]
+    )
     assert args.dry_run is True
     assert args.shard == "1/4"
     assert args.source == ["stripe,yelp"]
     assert args.limit == 5
+    assert args.max_rows_written == 65000
+
+
+def test_resolve_max_rows_written_cli_and_env(monkeypatch) -> None:
+    monkeypatch.delenv("JOBOT_MAX_ROWS_WRITTEN", raising=False)
+    assert resolve_max_rows_written(None) is None
+
+    monkeypatch.setenv("JOBOT_MAX_ROWS_WRITTEN", "50000")
+    assert resolve_max_rows_written(None) == 50000
+    assert resolve_max_rows_written(12000) == 12000
+
+    monkeypatch.setenv("JOBOT_MAX_ROWS_WRITTEN", "not-an-int")
+    try:
+        resolve_max_rows_written(None)
+    except ValueError as exc:
+        assert "JOBOT_MAX_ROWS_WRITTEN" in str(exc)
+    else:  # pragma: no cover
+        raise AssertionError("expected ValueError")
 
 
 def test_resolve_base_url_empty_falls_back(monkeypatch) -> None:

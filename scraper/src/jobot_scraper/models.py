@@ -216,6 +216,7 @@ class NormalizedJob(BaseModel):
     source_url: str = ""
     description_snippet: str = ""
     description_html: str = ""
+    description_key: str = ""
     posted_at: str
     first_seen_at: str
     last_seen_at: str
@@ -283,6 +284,11 @@ class NormalizedJob(BaseModel):
         payload["tags"] = self.tags[:64]
         payload["is_active"] = bool(self.is_active)
         return payload
+
+    def to_ingest_dict(self) -> dict[str, Any]:
+        """Alias for :meth:`to_payload` for ingest serialization callers."""
+
+        return self.to_payload()
 
     @classmethod
     def build(

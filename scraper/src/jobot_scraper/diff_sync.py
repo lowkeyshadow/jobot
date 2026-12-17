@@ -10,13 +10,16 @@ from typing import Any
 
 import httpx
 
-from .models import NormalizedJob, parse_timestamp, utcnow
+from .models import NormalizedJob, parse_timestamp, to_iso, utcnow
+from .r2 import R2Uploader
 
 STATE_PATH = "/api/ingest/state"
 INGEST_PATH = "/api/ingest"
 DEFAULT_EXPIRE_DAYS = 14
+DEFAULT_PRUNE_DAYS = 30
 DEFAULT_CHUNK_SIZE = 100
 SOURCE_STATS_CHUNK = 200
+CONSERVATIVE_ROWS_PER_JOB = 14
 RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
 MAX_ATTEMPTS = 3
 BISECT_MIN_JOBS = 10
@@ -65,6 +68,10 @@ class SyncResult:
     updated: int = 0
     expired: int = 0
     batches: int = 0
+    rows_written: int = 0
+    jobs_pruned: int = 0
+    budget_exhausted: bool = False
+    deferred_jobs: int = 0
     dry_run: bool = False
     payloads: list[dict[str, Any]] = field(default_factory=list)
 
@@ -74,6 +81,10 @@ class SyncResult:
             "updated": self.updated,
             "expired": self.expired,
             "batches": self.batches,
+            "rows_written": self.rows_written,
+            "jobs_pruned": self.jobs_pruned,
+            "budget_exhausted": self.budget_exhausted,
+            "deferred_jobs": self.deferred_jobs,
             "dry_run": self.dry_run,
         }
 
@@ -202,6 +213,7 @@ def build_payload(
     shard: str | None = None,
     notes: str | None = None,
     source_stats: Sequence[dict[str, Any]] = (),
+    prune_before: str | None = None,
     run: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     payload: dict[str, Any] = {"jobs": [job.to_payload() for job in jobs]}
@@ -209,6 +221,8 @@ def build_payload(
         payload["expire_ids"] = list(expired_ids)
     if source_stats:
         payload["source_stats"] = list(source_stats)
+    if prune_before:
+        payload["prune_before"] = prune_before
     if run is not None:
         payload["run"] = run
     if source:
@@ -268,6 +282,36 @@ async def post_ingest(
     raise RuntimeError("post_ingest exhausted attempts without a response")  # pragma: no cover
 
 
+def _extract_non_negative_int(data: dict[str, Any], key: str) -> int | None:
+    value = data.get(key)
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value if value >= 0 else None
+
+
+def _finalize_run_summary(
+    run_summary: dict[str, Any] | None,
+    result: SyncResult,
+) -> dict[str, Any] | None:
+    if run_summary is None:
+        return None
+    summary = dict(run_summary)
+    if result.budget_exhausted:
+        if summary.get("status", "ok") == "ok":
+            summary["status"] = "partial"
+        if "inserted_count" in summary:
+            summary["inserted_count"] = result.inserted
+        if "updated_count" in summary:
+            summary["updated_count"] = result.updated
+        note = (
+            f"write budget exhausted ({result.rows_written} rows written); "
+            f"deferred {result.deferred_jobs} jobs"
+        )
+        existing_notes = str(summary.get("notes") or "").strip()
+        summary["notes"] = (f"{existing_notes}; {note}" if existing_notes else note)[:2000]
+    return summary
+
+
 async def run_sync(
     client: httpx.AsyncClient,
     *,
@@ -283,6 +327,9 @@ async def run_sync(
     shard: str | None = None,
     source_stats: Sequence[dict[str, Any]] = (),
     run_summary: dict[str, Any] | None = None,
+    max_rows_written: int | None = None,
+    prune_days: int | None = DEFAULT_PRUNE_DAYS,
+    r2_uploader: R2Uploader | None = None,
 ) -> SyncResult:
     """Diff local jobs against remote state and push chunked batches."""
 
@@ -301,12 +348,16 @@ async def run_sync(
     )
 
     source_arg = source_list[0] if source_list and len(source_list) == 1 else None
+    prune_before = (
+        to_iso(moment - timedelta(days=prune_days)) if prune_days is not None else None
+    )
 
     async def deliver(
         jobs: Sequence[NormalizedJob],
         expired_ids: Sequence[str],
         stats_chunk: Sequence[dict[str, Any]],
         run: dict[str, Any] | None,
+        batch_prune_before: str | None,
     ) -> None:
         payload = build_payload(
             jobs,
@@ -314,21 +365,31 @@ async def run_sync(
             source=source_arg,
             shard=shard,
             source_stats=stats_chunk,
+            prune_before=batch_prune_before,
             run=run,
         )
         if dry_run:
             result.payloads.append(payload)
             return
         try:
-            await post_ingest(client, base_url=base_url, secret=secret, payload=payload)
+            response_data = await post_ingest(
+                client, base_url=base_url, secret=secret, payload=payload
+            )
         except httpx.HTTPStatusError as exc:
             status = exc.response.status_code if exc.response is not None else 0
             if (status == 413 or status >= 500) and len(jobs) > BISECT_MIN_JOBS:
                 middle = len(jobs) // 2
-                await deliver(jobs[:middle], expired_ids, [], None)
-                await deliver(jobs[middle:], [], stats_chunk, run)
+                await deliver(jobs[:middle], expired_ids, [], None, None)
+                await deliver(jobs[middle:], [], stats_chunk, run, batch_prune_before)
                 return
             raise
+        written = _extract_non_negative_int(response_data, "rows_written")
+        if written is None:
+            written = len(jobs) * CONSERVATIVE_ROWS_PER_JOB
+        result.rows_written += written
+        pruned = _extract_non_negative_int(response_data, "jobs_pruned")
+        if pruned is not None:
+            result.jobs_pruned += pruned
         result.payloads.append(payload)
         result.batches += 1
 
@@ -344,30 +405,80 @@ async def run_sync(
             stats_chunks = [[]]
         last_stats = len(stats_chunks) - 1
         for index, chunk in enumerate(stats_chunks):
+            is_last = index == last_stats
             await deliver(
                 [],
                 [],
                 chunk,
-                run_summary if index == last_stats else None,
+                run_summary if is_last else None,
+                prune_before if is_last else None,
             )
         return result
 
     batches = list(chunked(delta.changed, chunk_size)) or [[]]
     last_index = len(batches) - 1
-    for index, batch in enumerate(batches):
-        expired_for_batch = list(delta.expired) if index == 0 else []
-        is_last = index == last_index
-        batch_stats = stats_chunks[0] if is_last and stats_chunks else []
-        run = run_summary if is_last and len(stats_chunks) <= 1 else None
-        await deliver(batch, expired_for_batch, batch_stats, run)
+    sent_jobs_count = 0
+    expired_sent = False
+
+    if not dry_run and max_rows_written is not None and max_rows_written <= 0 and delta.changed:
+        result.budget_exhausted = True
+        result.deferred_jobs = len(delta.changed)
+    else:
+        for index, batch in enumerate(batches):
+            if r2_uploader is not None and r2_uploader.enabled and not dry_run and batch:
+                batch = await r2_uploader.upload_jobs(client, batch)
+            expired_for_batch = list(delta.expired) if index == 0 else []
+            if expired_for_batch:
+                expired_sent = True
+            is_last = index == last_index
+            attach_final = is_last and len(stats_chunks) <= 1
+            batch_stats = stats_chunks[0] if is_last and stats_chunks else []
+            run = run_summary if attach_final else None
+            batch_prune = prune_before if attach_final else None
+            await deliver(batch, expired_for_batch, batch_stats, run, batch_prune)
+            if not dry_run:
+                sent_jobs_count += len(batch)
+                remaining = sum(len(item) for item in batches[index + 1 :])
+                if (
+                    max_rows_written is not None
+                    and result.rows_written >= max_rows_written
+                    and remaining > 0
+                ):
+                    result.budget_exhausted = True
+                    result.deferred_jobs = remaining
+                    break
+
+    if not dry_run and delta.changed:
+        result.inserted = min(sent_jobs_count, len(delta.new))
+        result.updated = max(0, sent_jobs_count - len(delta.new))
+
+    if result.budget_exhausted:
+        final_run = _finalize_run_summary(run_summary, result)
+        pending_expired = [] if expired_sent else list(delta.expired)
+        if stats_chunks:
+            last_chunk = len(stats_chunks) - 1
+            for index, chunk in enumerate(stats_chunks):
+                is_last = index == last_chunk
+                await deliver(
+                    [],
+                    pending_expired if index == 0 else [],
+                    chunk,
+                    final_run if is_last else None,
+                    prune_before if is_last else None,
+                )
+        elif final_run is not None or prune_before is not None or pending_expired:
+            await deliver([], pending_expired, [], final_run, prune_before)
+        return result
 
     followups = stats_chunks[1:]
     last_followup = len(followups) - 1
     for index, chunk in enumerate(followups):
+        is_last = index == last_followup
         await deliver(
             [],
             [],
             chunk,
-            run_summary if index == last_followup else None,
+            run_summary if is_last else None,
+            prune_before if is_last else None,
         )
     return result

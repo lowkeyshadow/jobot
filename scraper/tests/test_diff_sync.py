@@ -18,7 +18,8 @@ from jobot_scraper.diff_sync import (
     post_ingest,
     run_sync,
 )
-from jobot_scraper.models import NormalizedJob
+from jobot_scraper.models import NormalizedJob, to_iso
+from jobot_scraper.r2 import R2Uploader
 
 NOW = datetime(2026, 12, 15, 20, 15, 0, tzinfo=UTC)
 
@@ -366,3 +367,162 @@ async def test_run_sync_posts_remaining_source_stats_as_followups() -> None:
     assert len(payloads[1]["source_stats"]) == 50
     assert payloads[1]["run"] == {"duration_ms": 2}
     assert result.batches == 2
+
+
+async def test_run_sync_tracks_rows_written_pruned_and_conservative_estimate() -> None:
+    jobs = [_job("1"), _job("2"), _job("3")]
+    payloads: list[dict] = []
+    call_idx = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal call_idx
+        payloads.append(json.loads(request.content))
+        call_idx += 1
+        if call_idx == 1:
+            return httpx.Response(200, json={"ok": True, "rows_written": 25})
+        # Second batch omits rows_written -> falls back to len(jobs) * 14 = 14
+        return httpx.Response(200, json={"ok": True, "jobs_pruned": 7})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        result = await run_sync(
+            client,
+            base_url="https://jobot.example",
+            secret="s3cret",
+            local_jobs=jobs,
+            state=IngestState(),
+            now=NOW,
+            chunk_size=2,
+            prune_days=30,
+        )
+
+    assert result.rows_written == 25 + 14
+    assert result.jobs_pruned == 7
+    assert result.budget_exhausted is False
+    assert result.deferred_jobs == 0
+    assert "prune_before" not in payloads[0]
+    assert payloads[1]["prune_before"] == to_iso(NOW - diff_sync.timedelta(days=30))
+    assert result.to_dict()["rows_written"] == 39
+    assert result.to_dict()["jobs_pruned"] == 7
+
+
+async def test_run_sync_stops_cleanly_when_write_budget_exhausted() -> None:
+    new_jobs = [
+        _job("new-1", work_mode="remote", posted_at="2026-12-10T00:00:00Z"),
+        _job("new-2", work_mode="remote", posted_at="2026-12-09T00:00:00Z"),
+        _job("new-3", work_mode="remote", posted_at="2026-12-08T00:00:00Z"),
+    ]
+    updated_job = _job("upd-1", title="Staff Engineer", work_mode="onsite")
+    state = IngestState(
+        jobs={
+            updated_job.id: RemoteJobState(
+                id=updated_job.id,
+                content_hash="stale-hash",
+                last_seen_at="2026-12-14T00:00:00Z",
+                source="greenhouse",
+            )
+        }
+    )
+
+    payloads: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        payloads.append(payload)
+        if payload["jobs"]:
+            return httpx.Response(200, json={"ok": True, "rows_written": 60})
+        return httpx.Response(200, json={"ok": True, "rows_written": 5, "jobs_pruned": 3})
+
+    run_summary = {
+        "started_at": "2026-12-15T20:15:00Z",
+        "status": "ok",
+        "fetched_count": 4,
+        "inserted_count": 3,
+        "updated_count": 1,
+        "expired_count": 0,
+        "duration_ms": 123,
+    }
+    stats = [{"key": "greenhouse:acme", "adapter": "greenhouse", "label": "Acme"}]
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        result = await run_sync(
+            client,
+            base_url="https://jobot.example",
+            secret="s3cret",
+            local_jobs=[updated_job, *new_jobs],
+            state=state,
+            now=NOW,
+            chunk_size=2,
+            max_rows_written=50,
+            prune_days=14,
+            source_stats=stats,
+            run_summary=run_summary,
+        )
+
+    assert len(payloads) == 2
+    assert len(payloads[0]["jobs"]) == 2
+    # new jobs must be sent before updated jobs
+    assert [job["id"] for job in payloads[0]["jobs"]] == [new_jobs[0].id, new_jobs[1].id]
+    assert payloads[1]["jobs"] == []
+    assert payloads[1]["source_stats"] == stats
+    assert payloads[1]["prune_before"] == to_iso(NOW - diff_sync.timedelta(days=14))
+    assert payloads[1]["run"]["status"] == "partial"
+    assert "deferred 2 jobs" in payloads[1]["run"]["notes"]
+    assert payloads[1]["run"]["inserted_count"] == 2
+    assert payloads[1]["run"]["updated_count"] == 0
+    # Caller's original dict is not mutated
+    assert run_summary["status"] == "ok"
+
+    assert result.budget_exhausted is True
+    assert result.deferred_jobs == 2
+    assert result.inserted == 2
+    assert result.updated == 0
+    assert result.rows_written == 65
+    assert result.jobs_pruned == 3
+    assert result.batches == 2
+
+
+async def test_run_sync_uploads_only_synced_batches_to_r2() -> None:
+    jobs = [_job("1"), _job("2"), _job("3")]
+    r2_puts: list[str] = []
+    ingest_payloads: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "acct.r2.cloudflarestorage.com":
+            if request.method == "HEAD":
+                return httpx.Response(404)
+            r2_puts.append(request.url.path)
+            return httpx.Response(200)
+        payload = json.loads(request.content)
+        ingest_payloads.append(payload)
+        return httpx.Response(200, json={"ok": True, "rows_written": 100})
+
+    uploader = R2Uploader(
+        endpoint="https://acct.r2.cloudflarestorage.com",
+        bucket="jobot-html",
+        access_key_id="key",
+        secret_access_key="secret",
+    )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        result = await run_sync(
+            client,
+            base_url="https://jobot.example",
+            secret="s3cret",
+            local_jobs=jobs,
+            state=IngestState(),
+            now=NOW,
+            chunk_size=2,
+            max_rows_written=50,
+            prune_days=None,
+            r2_uploader=uploader,
+        )
+
+    # Batch 0 (2 jobs) hits budget cutoff; batch 1 (1 job) is deferred and not uploaded to R2.
+    assert len(r2_puts) == 2
+    assert len(ingest_payloads) == 1
+    for synced_job in ingest_payloads[0]["jobs"]:
+        assert synced_job["description_key"] == f"jobs/{synced_job['content_hash']}.html"
+        assert synced_job["description_html"] == ""
+    assert "prune_before" not in ingest_payloads[0]
+    assert result.budget_exhausted is True
+    assert result.deferred_jobs == 1

@@ -40,6 +40,7 @@ from .diff_sync import (
 from .http import HttpClient, load_cache_file, save_cache_file
 from .models import NormalizedJob, utcnow
 from .notify import NotifySettings, filter_jobs, notify
+from .r2 import R2Uploader
 
 DEFAULT_BASE_URL = "http://127.0.0.1:8787"
 DEFAULT_CACHE = Path(__file__).resolve().parents[2] / ".cache" / "etags.json"
@@ -48,6 +49,27 @@ DEFAULT_SOURCES = Path(__file__).resolve().parents[2] / "sources.json"
 
 def resolve_base_url() -> str:
     return (os.environ.get("JOBOT_BASE_URL") or "").strip() or DEFAULT_BASE_URL
+
+
+def resolve_max_rows_written(cli_value: int | None = None) -> int | None:
+    """Resolve D1 write budget from CLI flag or ``JOBOT_MAX_ROWS_WRITTEN`` env var."""
+
+    if cli_value is not None:
+        if cli_value < 0:
+            raise ValueError("--max-rows-written must be non-negative")
+        return cli_value
+    raw = (os.environ.get("JOBOT_MAX_ROWS_WRITTEN") or "").strip()
+    if not raw:
+        return None
+    try:
+        parsed = int(raw)
+    except ValueError as exc:
+        raise ValueError(
+            f"invalid JOBOT_MAX_ROWS_WRITTEN={raw!r}; expected an integer"
+        ) from exc
+    if parsed < 0:
+        raise ValueError("JOBOT_MAX_ROWS_WRITTEN must be non-negative")
+    return parsed
 
 
 @dataclass
@@ -60,6 +82,10 @@ class RunStats:
     updated: int = 0
     expired: int = 0
     batches: int = 0
+    rows_written: int = 0
+    jobs_pruned: int = 0
+    budget_exhausted: bool = False
+    deferred_jobs: int = 0
     adapters: list[dict[str, Any]] = field(default_factory=list)
     notify: dict[str, Any] = field(default_factory=dict)
     errors: list[str] = field(default_factory=list)
@@ -74,6 +100,10 @@ class RunStats:
             "updated": self.updated,
             "expired": self.expired,
             "batches": self.batches,
+            "rows_written": self.rows_written,
+            "jobs_pruned": self.jobs_pruned,
+            "budget_exhausted": self.budget_exhausted,
+            "deferred_jobs": self.deferred_jobs,
             "adapters": self.adapters,
             "notify": self.notify,
             "errors": self.errors,
@@ -325,6 +355,8 @@ async def run(args: argparse.Namespace) -> RunStats:
     )
 
     base_url = resolve_base_url()
+    max_rows_written = resolve_max_rows_written(args.max_rows_written)
+    r2_uploader = R2Uploader.from_env(concurrency=min(max(args.concurrency, 1), 8))
     secret = os.environ.get("INGEST_SECRET", "")
     if not args.dry_run and not secret:
         raise RuntimeError("INGEST_SECRET is required unless --dry-run is set")
@@ -385,6 +417,8 @@ async def run(args: argparse.Namespace) -> RunStats:
             shard=args.shard,
             source_stats=source_stats_payload,
             run_summary=run_summary_payload,
+            max_rows_written=max_rows_written,
+            r2_uploader=r2_uploader,
         )
         if not args.dry_run:
             save_cache_file(str(cache_path), cache)
@@ -392,6 +426,10 @@ async def run(args: argparse.Namespace) -> RunStats:
         stats.updated = sync.updated
         stats.expired = sync.expired
         stats.batches = sync.batches
+        stats.rows_written = sync.rows_written
+        stats.jobs_pruned = sync.jobs_pruned
+        stats.budget_exhausted = sync.budget_exhausted
+        stats.deferred_jobs = sync.deferred_jobs
 
         if args.notify:
             settings = NotifySettings.from_env()
@@ -433,6 +471,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--concurrency", type=int, default=8, help="Max concurrent requests")
     parser.add_argument("--expire-days", type=int, default=DEFAULT_EXPIRE_DAYS)
     parser.add_argument("--chunk-size", type=int, default=DEFAULT_CHUNK_SIZE)
+    parser.add_argument(
+        "--max-rows-written",
+        type=int,
+        default=None,
+        help="Max cumulative D1 rows_written before deferring remaining job batches",
+    )
     return parser.parse_args(argv)
 
 
