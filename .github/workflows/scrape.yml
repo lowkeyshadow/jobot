@@ -7,8 +7,6 @@ on:
         description: "Dispatch source (cloudflare-cron or manual)"
         required: false
         default: "manual"
-  schedule:
-    - cron: "37 20 * * *"
 
 concurrency:
   group: scrape
