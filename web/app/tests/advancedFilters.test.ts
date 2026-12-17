@@ -299,6 +299,42 @@ describe("advanced filters integration", () => {
     expect(result.jobs.map((j: { id: string }) => j.id).sort()).toEqual(["job-1", "job-2"]);
   });
 
+  it("groups beginner into internship and fresher while entry stays 0-1 yrs", async () => {
+    const now = new Date().toISOString();
+    insertJob(mock, { id: "job-intern", company: "InternCo", experienceLevel: "internship", firstSeenAt: now });
+    insertJob(mock, { id: "job-fresher", company: "FresherCo", experienceLevel: "fresher", firstSeenAt: now });
+    insertJob(mock, { id: "job-entry", company: "EntryCo", experienceLevel: "entry", firstSeenAt: now });
+    insertJob(mock, { id: "job-mid", company: "MidCo", experienceLevel: "mid", firstSeenAt: now });
+
+    const db = getDb(env.DB);
+    const ids = (result: Awaited<ReturnType<typeof queryJobs>>) =>
+      result.jobs.map((j: { id: string }) => j.id).sort();
+
+    const beginner = await queryJobs(
+      db,
+      parseJobsQuery(new URLSearchParams("exp=beginner")),
+    );
+    expect(ids(beginner)).toEqual(["job-fresher", "job-intern"]);
+
+    const entry = await queryJobs(
+      db,
+      parseJobsQuery(new URLSearchParams("exp=entry")),
+    );
+    expect(ids(entry)).toEqual(["job-entry"]);
+
+    const fresher = await queryJobs(
+      db,
+      parseJobsQuery(new URLSearchParams("exp=fresher")),
+    );
+    expect(ids(fresher)).toEqual(["job-fresher"]);
+
+    const multi = await queryJobs(
+      db,
+      parseJobsQuery(new URLSearchParams("exps=beginner,entry")),
+    );
+    expect(ids(multi)).toEqual(["job-entry", "job-fresher", "job-intern"]);
+  });
+
   it("filters by multiple sources", async () => {
     const now = new Date().toISOString();
     insertJob(mock, { id: "job-1", company: "GHCo", source: "greenhouse", firstSeenAt: now });

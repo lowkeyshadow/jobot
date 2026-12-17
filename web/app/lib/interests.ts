@@ -306,6 +306,11 @@ function slimJobColumns() {
     firstSeenAt: jobs.firstSeenAt,
     lastSeenAt: jobs.lastSeenAt,
     isActive: jobs.isActive,
+    canonicalKey: jobs.canonicalKey,
+    yearsMin: jobs.yearsMin,
+    yearsMax: jobs.yearsMax,
+    qualityScore: jobs.qualityScore,
+    intelligenceJson: jobs.intelligenceJson,
   };
 }
 
@@ -912,30 +917,33 @@ export async function findRecommendedJobsForUser(
   return result.jobs;
 }
 
-function jobMatchesRadarFilters(
+export function jobMatchesRadarFilters(
   job: JobRow,
   filters: RadarFilters,
   nowMs: number,
   tags: readonly string[],
   tokens: ReadonlySet<string>,
 ): boolean {
-  if (filters.mode && job.workMode !== filters.mode) {
+  const modes = filters.modes && filters.modes.length > 0 ? filters.modes : filters.mode ? [filters.mode] : [];
+  if (modes.length > 0 && !modes.includes(job.workMode as typeof modes[number])) {
     return false;
   }
-  if (filters.role && job.roleCategory !== filters.role) {
+  const roles = filters.roles && filters.roles.length > 0 ? filters.roles : filters.role ? [filters.role] : [];
+  if (roles.length > 0 && !roles.includes(job.roleCategory as typeof roles[number])) {
     return false;
   }
-  if (filters.region && job.region !== filters.region) {
+  const regions = filters.regions && filters.regions.length > 0 ? filters.regions : filters.region ? [filters.region] : [];
+  if (regions.length > 0 && !regions.includes(job.region as typeof regions[number])) {
     return false;
   }
-  if (filters.exp) {
-    if (filters.exp === "beginner") {
-      if (
-        !["internship", "entry"].includes(job.experienceLevel)
-      ) {
-        return false;
-      }
-    } else if (job.experienceLevel !== filters.exp) {
+  const exps = filters.exps && filters.exps.length > 0 ? filters.exps : filters.exp ? [filters.exp] : [];
+  if (exps.length > 0) {
+    const allowedLevels = new Set(
+      exps.flatMap((exp) =>
+        exp === "beginner" ? ["internship", "fresher"] : [exp],
+      ),
+    );
+    if (!allowedLevels.has(job.experienceLevel)) {
       return false;
     }
   }
@@ -951,17 +959,67 @@ function jobMatchesRadarFilters(
       return false;
     }
   }
-  if (filters.q) {
-    const queryTokens = textTokens(filters.q);
-    for (const token of queryTokens) {
-      if (!tokens.has(token)) {
+  if (filters.locations && filters.locations.length > 0) {
+    const location = job.location.toLowerCase();
+    const jobRegion = job.region.toLowerCase();
+    const matchedLocation = filters.locations.some((entry) => {
+      const needle = entry.trim().toLowerCase();
+      if (!needle) {
         return false;
       }
+      if (needle === "remote" && job.workMode === "remote") {
+        return true;
+      }
+      return location.includes(needle) || jobRegion === needle;
+    });
+    if (!matchedLocation) {
+      return false;
     }
   }
-  for (const tag of filters.tags) {
-    if (!tags.includes(tag) && !tokens.has(tag)) {
+  const queryTexts = [
+    ...(filters.queries ?? []),
+    ...(filters.q ? [filters.q] : []),
+  ];
+  if (queryTexts.length > 0) {
+    const matchedQuery = queryTexts.some((text) => {
+      const queryTokens = textTokens(text);
+      if (queryTokens.size === 0) {
+        return false;
+      }
+      for (const token of queryTokens) {
+        if (!tokens.has(token)) {
+          return false;
+        }
+      }
+      return true;
+    });
+    if (!matchedQuery) {
       return false;
+    }
+  }
+  if (filters.excludeTags && filters.excludeTags.length > 0) {
+    if (
+      filters.excludeTags.some(
+        (tag) => tags.includes(tag) || tokens.has(tag),
+      )
+    ) {
+      return false;
+    }
+  }
+  const tagMatcher = (tag: string): boolean =>
+    tags.includes(tag) || tokens.has(tag);
+  if (
+    filters.tags.length > 0 &&
+    filters.tagMode === "any"
+  ) {
+    if (!filters.tags.some(tagMatcher)) {
+      return false;
+    }
+  } else {
+    for (const tag of filters.tags) {
+      if (!tagMatcher(tag)) {
+        return false;
+      }
     }
   }
   return true;

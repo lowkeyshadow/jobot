@@ -12,11 +12,39 @@ import {
   loadUserSavedJobs,
   saveUserInterests,
 } from "../interests";
+import { applyNaturalLanguageQuery } from "../nlQuery";
 import {
   normalizeFilters,
   STARTER_RADARS,
   type RadarFilters,
 } from "../radars";
+import {
+  analyzeResumeForJob,
+  parseResumeText,
+  type ParsedResume,
+} from "../resumeAnalysis";
+import {
+  computeProfileCompleteness,
+  scoreJobForCandidate,
+  type CandidateProfile,
+} from "../matching";
+import {
+  getDefaultCandidateProfile,
+  listCandidateProfiles,
+  upsertCandidateProfile,
+} from "../profiles";
+import {
+  getPipelineCounts,
+  listApplications,
+  upsertApplication,
+  type JobApplicationRecord,
+} from "../pipeline";
+import {
+  loadFeedbackAdjustments,
+  normalizeFeedbackSignal,
+  recordJobFeedback,
+  type JobFeedbackRecord,
+} from "../feedback";
 import {
   loadUserSyncState,
   setUserJobState,
@@ -29,6 +57,7 @@ import {
   SORT_ORDERS,
   SOURCES,
   WORK_MODES,
+  parseJobsQuery,
   type JobsQueryInput,
 } from "../validation";
 import type { McpAuth } from "./auth";
@@ -136,6 +165,19 @@ const RADAR_FILTERS_SCHEMA: Record<string, unknown> = {
     },
     tag_mode: { type: "string", enum: ["all", "any"] },
     min_salary: { type: "integer", minimum: 0, maximum: 10000000 },
+    queries: {
+      type: "array",
+      maxItems: 10,
+      items: { type: "string", maxLength: 120 },
+    },
+    locations: {
+      type: "array",
+      maxItems: 10,
+      items: { type: "string", maxLength: 120 },
+    },
+    min_match_score: { type: "integer", minimum: 0, maximum: 100 },
+    notify_new_matches: { type: "boolean" },
+    last_scanned_at: { type: "string", maxLength: 64 },
     days: { type: "integer", enum: [1, 3, 7, 14] },
     salaryOnly: { type: "boolean" },
   },
@@ -193,6 +235,16 @@ export const MCP_TOOLS: readonly McpTool[] = [
         },
         tag_mode: { type: "string", enum: ["all", "any"] },
         min_salary: { type: "integer", minimum: 0, maximum: 10000000 },
+        queries: {
+          type: "array",
+          maxItems: 10,
+          items: { type: "string", maxLength: 120 },
+        },
+        locations: {
+          type: "array",
+          maxItems: 10,
+          items: { type: "string", maxLength: 120 },
+        },
         days: { type: "integer", enum: [1, 3, 7, 14] },
         salaryOnly: { type: "boolean" },
         sort: { type: "string", enum: [...SORT_ORDERS] },
@@ -377,6 +429,174 @@ export const MCP_TOOLS: readonly McpTool[] = [
       additionalProperties: false,
     },
   },
+  {
+    name: "discover_jobs_nl",
+    description:
+      "Translate a natural-language job request into indexed Jobot filters and return matching active jobs. Hidden jobs are excluded.",
+    annotations: READ_ONLY,
+    inputSchema: {
+      type: "object",
+      properties: {
+        q: { type: "string", minLength: 1, maxLength: 400 },
+        page: { type: "integer", minimum: 1, maximum: 100 },
+        page_size: { type: "integer", minimum: 1, maximum: 50 },
+      },
+      required: ["q"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "list_candidate_profiles",
+    description:
+      "List the authenticated user's candidate profiles, including the active default profile.",
+    annotations: READ_ONLY,
+    inputSchema: {
+      type: "object",
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "upsert_candidate_profile",
+    description:
+      "Create or update a candidate profile for the authenticated user.",
+    annotations: MUTATING,
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string", maxLength: 128 },
+        profile_id: { type: "string", maxLength: 128 },
+        name: { type: "string", maxLength: 100 },
+        target_titles: {
+          type: "array",
+          maxItems: 20,
+          items: { type: "string", maxLength: 120 },
+        },
+        roles: {
+          type: "array",
+          maxItems: 20,
+          items: { type: "string", enum: [...ROLE_CATEGORIES] },
+        },
+        work_modes: {
+          type: "array",
+          maxItems: 20,
+          items: { type: "string", enum: [...WORK_MODES] },
+        },
+        regions: {
+          type: "array",
+          maxItems: 20,
+          items: { type: "string", enum: [...REGIONS] },
+        },
+        preferred_locations: {
+          type: "array",
+          maxItems: 20,
+          items: { type: "string", maxLength: 120 },
+        },
+        experience_levels: {
+          type: "array",
+          maxItems: 20,
+          items: { type: "string", enum: [...EXPERIENCE_LEVELS] },
+        },
+        years_experience: { type: "number", minimum: 0, maximum: 60 },
+        education_level: { type: "string", maxLength: 60 },
+        degree: { type: "string", maxLength: 120 },
+        graduation_year: { type: ["integer", "null"] },
+        skills: {
+          type: "array",
+          maxItems: 50,
+          items: { type: ["string", "object"] },
+        },
+        excluded_skills: {
+          type: "array",
+          maxItems: 50,
+          items: { type: "string", maxLength: 64 },
+        },
+        projects: { type: "array", maxItems: 20, items: { type: "object" } },
+        experience: { type: "array", maxItems: 30, items: { type: "object" } },
+        links: { type: "object" },
+        resume_text: { type: "string", maxLength: 20000 },
+        salary_min: { type: ["integer", "null"] },
+        salary_currency: { type: "string", maxLength: 3 },
+        salary_only: { type: "boolean" },
+        work_auth: { type: "object" },
+        companies: {
+          type: "array",
+          maxItems: 50,
+          items: { type: "string", maxLength: 120 },
+        },
+        is_default: { type: "boolean" },
+      },
+      required: ["name"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "analyze_job_match",
+    description:
+      "Analyze how well a job matches the authenticated user's candidate profile and optionally a supplied resume.",
+    annotations: READ_ONLY,
+    inputSchema: {
+      type: "object",
+      properties: {
+        job_id: { type: "string", minLength: 1, maxLength: 128 },
+        profile_id: { type: "string", maxLength: 128 },
+        resume_text: { type: "string", maxLength: 20000 },
+      },
+      required: ["job_id"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "list_pipeline",
+    description:
+      "List the authenticated user's job application pipeline entries and per-stage counts.",
+    annotations: READ_ONLY,
+    inputSchema: {
+      type: "object",
+      properties: {
+        stage: { type: "string", maxLength: 40 },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "update_pipeline_stage",
+    description:
+      "Create or update a job application pipeline entry for the authenticated user.",
+    annotations: MUTATING,
+    inputSchema: {
+      type: "object",
+      properties: {
+        job_id: { type: "string", minLength: 1, maxLength: 128 },
+        profile_id: { type: "string", maxLength: 128 },
+        stage: { type: "string", maxLength: 40 },
+        applied_at: { type: "string", maxLength: 64 },
+        follow_up_at: { type: "string", maxLength: 64 },
+        recruiter_name: { type: "string", maxLength: 120 },
+        recruiter_contact: { type: "string", maxLength: 240 },
+        notes: { type: "string", maxLength: 4000 },
+        rejection_reason: { type: "string", maxLength: 1000 },
+      },
+      required: ["job_id"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "submit_job_feedback",
+    description:
+      "Record relevance feedback for a job to personalize future job matching.",
+    annotations: MUTATING,
+    inputSchema: {
+      type: "object",
+      properties: {
+        job_id: { type: "string", minLength: 1, maxLength: 128 },
+        signal: { type: "string", maxLength: 40 },
+        metadata: { type: "object" },
+      },
+      required: ["job_id", "signal"],
+      additionalProperties: false,
+    },
+  },
 ] as const;
 
 export const MCP_PROMPTS: readonly McpPrompt[] = [
@@ -532,10 +752,143 @@ function filtersToQueryInput(
     minSalary: filters.minSalary,
     days: filters.days ?? undefined,
     salaryOnly: filters.salaryOnly,
+    queries: filters.queries,
+    locations: filters.locations,
     sort: "remote_first",
     page,
     pageSize,
   };
+}
+
+function normalizeRadarFiltersArgs(value: unknown): RadarFilters {
+  const raw: Record<string, unknown> = isRecord(value) ? value : {};
+  return normalizeFilters({
+    ...raw,
+    excludeTags: raw.excludeTags ?? raw.exclude_tags,
+    tagMode: raw.tagMode ?? raw.tag_mode,
+    minSalary: raw.minSalary ?? raw.min_salary,
+    minMatchScore: raw.minMatchScore ?? raw.min_match_score,
+    notifyNewMatches: raw.notifyNewMatches ?? raw.notify_new_matches,
+    lastScannedAt: raw.lastScannedAt ?? raw.last_scanned_at,
+  });
+}
+
+function profileInputFromToolArgs(
+  input: Record<string, unknown>,
+): Record<string, unknown> {
+  const raw = isRecord(input.profile) ? { ...input.profile } : { ...input };
+  const aliases: Record<string, string> = {
+    profile_id: "id",
+    target_titles: "targetTitles",
+    work_modes: "workModes",
+    preferred_locations: "preferredLocations",
+    experience_levels: "experienceLevels",
+    years_experience: "yearsExperience",
+    education_level: "educationLevel",
+    graduation_year: "graduationYear",
+    excluded_skills: "excludedSkills",
+    resume_text: "resumeText",
+    salary_min: "salaryMin",
+    salary_currency: "salaryCurrency",
+    salary_only: "salaryOnly",
+    work_auth: "workAuth",
+    is_default: "isDefault",
+  };
+  const mapped: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (key === "profile") {
+      continue;
+    }
+    mapped[aliases[key] ?? key] = value;
+  }
+  if (mapped.id === undefined && input.profile_id !== undefined) {
+    mapped.id = input.profile_id;
+  }
+  return mapped;
+}
+
+function serializeApplicationForMcp(
+  application: JobApplicationRecord,
+): Record<string, unknown> {
+  return {
+    job_id: application.jobId,
+    jobId: application.jobId,
+    profile_id: application.profileId,
+    profileId: application.profileId,
+    stage: application.stage,
+    applied_at: application.appliedAt,
+    appliedAt: application.appliedAt,
+    follow_up_at: application.followUpAt,
+    followUpAt: application.followUpAt,
+    recruiter_name: application.recruiterName,
+    recruiterName: application.recruiterName,
+    recruiter_contact: application.recruiterContact,
+    recruiterContact: application.recruiterContact,
+    notes: application.notes,
+    rejection_reason: application.rejectionReason,
+    rejectionReason: application.rejectionReason,
+    job_snapshot: application.jobSnapshot,
+    jobSnapshot: application.jobSnapshot,
+    created_at: application.createdAt,
+    createdAt: application.createdAt,
+    updated_at: application.updatedAt,
+    updatedAt: application.updatedAt,
+  };
+}
+
+function serializeFeedbackForMcp(
+  feedback: JobFeedbackRecord,
+): Record<string, unknown> {
+  return {
+    job_id: feedback.jobId,
+    jobId: feedback.jobId,
+    user_id: feedback.userId,
+    userId: feedback.userId,
+    signal: feedback.signal,
+    metadata: feedback.metadata,
+    created_at: feedback.createdAt,
+    createdAt: feedback.createdAt,
+    updated_at: feedback.updatedAt,
+    updatedAt: feedback.updatedAt,
+  };
+}
+
+function applyParsedResume(
+  profile: CandidateProfile,
+  resumeText: string,
+  parsed: ParsedResume,
+): CandidateProfile {
+  const next: CandidateProfile = {
+    ...profile,
+    resumeText,
+    skills:
+      parsed.skills.length > 0
+        ? parsed.skills.map((name) => ({ name, level: "intermediate" }))
+        : profile.skills,
+    targetTitles:
+      parsed.targetTitles.length > 0
+        ? parsed.targetTitles
+        : profile.targetTitles,
+    educationLevel:
+      parsed.educationLevel && parsed.educationLevel !== "unknown"
+        ? parsed.educationLevel
+        : profile.educationLevel,
+    degree: parsed.degree || profile.degree,
+    graduationYear: parsed.graduationYear ?? profile.graduationYear,
+    yearsExperience:
+      parsed.yearsExperience > 0
+        ? parsed.yearsExperience
+        : profile.yearsExperience,
+    projects:
+      parsed.projects.length > 0 ? parsed.projects : profile.projects,
+    experience:
+      parsed.internships.length > 0
+        ? parsed.internships
+        : profile.experience,
+    links: { ...profile.links, ...parsed.links },
+  };
+  next.completeness = computeProfileCompleteness(next);
+  return next;
 }
 
 function requireScope(auth: McpAuth, scope: McpScope): void {
@@ -563,7 +916,7 @@ export async function executeToolCall(
   switch (name) {
     case "search_jobs": {
       requireScope(auth, "jobs:read");
-      const filters = normalizeFilters({
+      const filters = normalizeRadarFiltersArgs({
         q: stringArg(input, "q"),
         mode: input.mode,
         modes: input.modes,
@@ -575,11 +928,13 @@ export async function executeToolCall(
         exps: input.exps,
         sources: input.sources,
         tags: input.tags,
-        excludeTags: input.exclude_tags,
-        tagMode: input.tag_mode,
-        minSalary: input.min_salary,
+        exclude_tags: input.exclude_tags ?? input.excludeTags,
+        tag_mode: input.tag_mode ?? input.tagMode,
+        min_salary: input.min_salary ?? input.minSalary,
         days: input.days,
         salaryOnly: input.salaryOnly,
+        queries: input.queries ?? input.query,
+        locations: input.locations ?? input.location,
       });
       const page = clampInt(input.page, 1, 1, 100);
       const pageSize = clampInt(
@@ -743,7 +1098,7 @@ export async function executeToolCall(
           resource_type: "radar",
         });
       }
-      const filters = normalizeFilters(
+      const filters = normalizeRadarFiltersArgs(
         isRecord(input.filters) ? input.filters : input,
       );
       await upsertUserRadar(env, auth.userId, {
@@ -846,6 +1201,212 @@ export async function executeToolCall(
           hidden_jobs: Number(hiddenRows[0]?.count ?? 0),
           radars: Number(radarRows[0]?.count ?? 0),
         },
+      };
+    }
+    case "discover_jobs_nl": {
+      requireScope(auth, "jobs:read");
+      const text = stringArg(input, "q") ?? stringArg(input, "query") ?? "";
+      if (!text.trim()) {
+        throw new McpError(-32602, "query is required", {
+          operation: "discover_jobs_nl",
+          resource_type: "query",
+        });
+      }
+      const base = parseJobsQuery(new URLSearchParams());
+      const applied = applyNaturalLanguageQuery(
+        { ...base, q: text.trim(), nl: true },
+        text.trim(),
+      );
+      const page = clampInt(input.page, 1, 1, 100);
+      const pageSize = clampInt(
+        input.page_size ?? input.pageSize,
+        25,
+        1,
+        50,
+      );
+      const result = await queryJobs(
+        db,
+        { ...applied.input, page, pageSize },
+        { excludeHiddenForUserId: auth.userId },
+      );
+      return {
+        jobs: result.jobs.map(serializeJob),
+        pagination: {
+          page: result.page,
+          page_size: result.pageSize,
+          total: result.total,
+          total_pages: result.totalPages,
+          has_next: result.hasNext,
+          has_prev: result.hasPrev,
+        },
+        parsedQuery: applied.parsedQuery,
+        parsed_query: applied.parsedQuery,
+      };
+    }
+    case "list_candidate_profiles": {
+      requireScope(auth, "profile:read");
+      const profiles = await listCandidateProfiles(env, auth.userId);
+      const defaultProfile = await getDefaultCandidateProfile(env, auth.userId);
+      return {
+        profiles,
+        defaultProfile,
+        default_profile: defaultProfile,
+        defaultProfileId: defaultProfile.id,
+        default_profile_id: defaultProfile.id,
+      };
+    }
+    case "upsert_candidate_profile": {
+      requireScope(auth, "profile:write");
+      try {
+        const profile = await upsertCandidateProfile(
+          env,
+          auth.userId,
+          profileInputFromToolArgs(input),
+        );
+        return { profile };
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : "profile_error";
+        throw new McpError(
+          message === "profile_limit_reached" ? -32002 : -32602,
+          message,
+          {
+            status: message === "profile_limit_reached" ? 409 : 400,
+            operation: "upsert_candidate_profile",
+            resource_type: "profile",
+          },
+        );
+      }
+    }
+    case "analyze_job_match": {
+      requireScope(auth, "jobs:read");
+      requireScope(auth, "profile:read");
+      const jobId = validateJobId(input.job_id ?? input.jobId);
+      const rows = await db
+        .select()
+        .from(jobs)
+        .where(and(eq(jobs.id, jobId), eq(jobs.isActive, true)))
+        .limit(1);
+      const job = rows[0];
+      if (!job) {
+        throw new McpError(-32002, "job_not_found", {
+          status: 404,
+          resource_type: "job",
+          resource_id: jobId,
+        });
+      }
+      const rawProfileId = input.profile_id ?? input.profileId;
+      let profile: CandidateProfile;
+      if (typeof rawProfileId === "string" && rawProfileId.trim()) {
+        const profiles = await listCandidateProfiles(env, auth.userId);
+        const found = profiles.find((entry) => entry.id === rawProfileId.trim());
+        if (!found) {
+          throw new McpError(-32002, "profile_not_found", {
+            status: 404,
+            resource_type: "profile",
+            resource_id: rawProfileId.trim().slice(0, 128),
+          });
+        }
+        profile = found;
+      } else {
+        profile = await getDefaultCandidateProfile(env, auth.userId);
+      }
+      const resumeText = stringArg(input, "resume_text") ?? stringArg(input, "resumeText");
+      let effective = profile;
+      if (resumeText && resumeText.trim()) {
+        const parsed = parseResumeText(resumeText);
+        effective = applyParsedResume(profile, resumeText.slice(0, 20_000), parsed);
+      }
+      const adjustments = await loadFeedbackAdjustments(env, auth.userId);
+      return {
+        job: serializeJob(job),
+        job_id: jobId,
+        profile_id: profile.id,
+        analysis: analyzeResumeForJob(effective, job),
+        match: scoreJobForCandidate(job, effective, {
+          feedbackAdjustments: adjustments,
+        }),
+      };
+    }
+    case "list_pipeline": {
+      requireScope(auth, "profile:read");
+      const stage =
+        typeof input.stage === "string" && input.stage.trim()
+          ? input.stage.trim()
+          : undefined;
+      const [applications, counts] = await Promise.all([
+        listApplications(env, auth.userId, { stage }),
+        getPipelineCounts(env, auth.userId),
+      ]);
+      return {
+        applications: applications.map(serializeApplicationForMcp),
+        counts,
+      };
+    }
+    case "update_pipeline_stage": {
+      requireScope(auth, "profile:write");
+      const jobId = input.job_id ?? input.jobId;
+      try {
+        const application = await upsertApplication(env, auth.userId, {
+          ...input,
+          jobId,
+          stage: input.stage,
+          profileId: input.profile_id ?? input.profileId,
+          appliedAt: input.applied_at ?? input.appliedAt,
+          followUpAt: input.follow_up_at ?? input.followUpAt,
+          recruiterName: input.recruiter_name ?? input.recruiterName,
+          recruiterContact:
+            input.recruiter_contact ?? input.recruiterContact,
+          rejectionReason:
+            input.rejection_reason ?? input.rejectionReason,
+          notes: input.notes,
+        });
+        const counts = await getPipelineCounts(env, auth.userId);
+        return {
+          application: serializeApplicationForMcp(application),
+          counts,
+        };
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : "pipeline_error";
+        throw new McpError(
+          message === "job_not_found" ? -32002 : -32602,
+          message,
+          {
+            status: message === "job_not_found" ? 404 : 400,
+            operation: "update_pipeline_stage",
+            resource_type: "job",
+            ...(typeof jobId === "string"
+              ? { resource_id: jobId.slice(0, 128) }
+              : {}),
+          },
+        );
+      }
+    }
+    case "submit_job_feedback": {
+      requireScope(auth, "profile:write");
+      const jobId = validateJobId(input.job_id ?? input.jobId);
+      const signal =
+        typeof input.signal === "string" ? input.signal.trim() : "";
+      if (!normalizeFeedbackSignal(signal)) {
+        throw new McpError(-32602, "invalid_feedback_signal", {
+          operation: "submit_job_feedback",
+          resource_type: "job",
+          resource_id: jobId,
+        });
+      }
+      const metadata = isRecord(input.metadata) ? input.metadata : undefined;
+      const feedback = await recordJobFeedback(
+        env,
+        auth.userId,
+        jobId,
+        signal,
+        metadata,
+      );
+      const adjustments = await loadFeedbackAdjustments(env, auth.userId);
+      return {
+        feedback: serializeFeedbackForMcp(feedback),
+        adjustments,
       };
     }
     default:

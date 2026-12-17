@@ -74,9 +74,10 @@ const SALARY_STEPS: Array<{ label: string; minSalary: number | null; salaryOnly?
 ];
 
 const EXPERIENCE_LABELS: Record<string, string> = {
-  beginner: "Fresher / 0–1 yrs & Intern",
+  beginner: "0 yrs (Fresher & Intern)",
   internship: "Internship",
-  entry: "0–1 yrs / Entry",
+  fresher: "0 yrs / Fresher",
+  entry: "0-1 yrs / Entry",
   junior_mid: "1–3 yrs",
   mid: "3–5 yrs",
   senior: "5+ yrs / Senior",
@@ -102,6 +103,23 @@ const MODE_LABELS: Record<WorkMode, string> = {
   onsite: "Onsite",
   unknown: "Unknown",
 };
+
+function splitTextList(value: string): string[] {
+  const result: string[] = [];
+  for (const part of value.split(/[,\n]/)) {
+    const trimmed = part.trim().slice(0, 120);
+    if (
+      trimmed &&
+      !result.some((existing) => existing.toLowerCase() === trimmed.toLowerCase())
+    ) {
+      result.push(trimmed);
+    }
+    if (result.length >= 10) {
+      break;
+    }
+  }
+  return result;
+}
 
 const facetCount = (
   facets: JobFacets | null,
@@ -142,6 +160,15 @@ export function AdvancedFiltersDrawer({
   const [tagMode, setTagMode] = useState<"all" | "any">(filters.tagMode ?? "all");
   const [includeTags, setIncludeTags] = useState<string[]>(filters.tags);
   const [excludeTags, setExcludeTags] = useState<string[]>(filters.excludeTags ?? []);
+  const [queriesText, setQueriesText] = useState<string>(
+    () => (filters.queries ?? []).join(", "),
+  );
+  const [locationsText, setLocationsText] = useState<string>(
+    () => (filters.locations ?? []).join(", "),
+  );
+  const [minMatchScoreText, setMinMatchScoreText] = useState<string>(
+    () => (filters.minMatchScore != null ? String(filters.minMatchScore) : ""),
+  );
   const [liveCount, setLiveCount] = useState<number | null>(null);
   const [isCounting, setIsCounting] = useState(false);
 
@@ -181,6 +208,15 @@ export function AdvancedFiltersDrawer({
   }, []);
 
   const buildDraftFilters = useCallback((): RadarFilters => {
+    const queries = splitTextList(queriesText);
+    const locations = splitTextList(locationsText);
+    const parsedMinMatchScore = Number.parseInt(minMatchScoreText, 10);
+    const minMatchScore =
+      Number.isFinite(parsedMinMatchScore) &&
+      parsedMinMatchScore >= 0 &&
+      parsedMinMatchScore <= 100
+        ? parsedMinMatchScore
+        : undefined;
     return {
       ...filters,
       mode: modes.length === 1 ? modes[0] : "",
@@ -197,6 +233,9 @@ export function AdvancedFiltersDrawer({
       tagMode,
       tags: includeTags,
       excludeTags: excludeTags.length > 0 ? excludeTags : undefined,
+      queries: queries.length > 0 ? queries : undefined,
+      locations: locations.length > 0 ? locations : undefined,
+      minMatchScore,
     };
   }, [
     filters,
@@ -210,6 +249,9 @@ export function AdvancedFiltersDrawer({
     tagMode,
     includeTags,
     excludeTags,
+    queriesText,
+    locationsText,
+    minMatchScoreText,
   ]);
 
   useEffect(() => {
@@ -268,6 +310,9 @@ export function AdvancedFiltersDrawer({
     setTagMode("all");
     setIncludeTags([]);
     setExcludeTags([]);
+    setQueriesText("");
+    setLocationsText("");
+    setMinMatchScoreText("");
   }, []);
 
   if (!open) {
@@ -601,6 +646,54 @@ export function AdvancedFiltersDrawer({
                 );
               })}
             </div>
+          </section>
+
+          <section className="space-y-2.5">
+            <div className="font-mono text-[11px] font-medium uppercase tracking-wide text-muted">
+              Match &amp; Radar Queries
+            </div>
+            <label className="block space-y-1">
+              <span className="font-mono text-[10px] uppercase tracking-wide text-muted">
+                Role queries (comma or newline separated)
+              </span>
+              <textarea
+                value={queriesText}
+                onChange={(event) => setQueriesText(event.target.value)}
+                rows={2}
+                placeholder="software engineer intern, backend developer"
+                className="w-full rounded-md border border-hairline bg-surface-2 px-2.5 py-1.5 text-xs text-heading outline-none placeholder:text-muted focus:border-accent"
+              />
+            </label>
+            <label className="block space-y-1">
+              <span className="font-mono text-[10px] uppercase tracking-wide text-muted">
+                Locations (comma or newline separated)
+              </span>
+              <textarea
+                value={locationsText}
+                onChange={(event) => setLocationsText(event.target.value)}
+                rows={2}
+                placeholder="Dehradun, Rishikesh, Remote"
+                className="w-full rounded-md border border-hairline bg-surface-2 px-2.5 py-1.5 text-xs text-heading outline-none placeholder:text-muted focus:border-accent"
+              />
+            </label>
+            <label className="block space-y-1">
+              <span className="flex items-center justify-between font-mono text-[10px] uppercase tracking-wide text-muted">
+                <span>Minimum match score %</span>
+                <span className="tabular-nums text-heading">
+                  {minMatchScoreText || "Any"}
+                </span>
+              </span>
+              <input
+                type="number"
+                min={0}
+                max={100}
+                step={5}
+                value={minMatchScoreText}
+                onChange={(event) => setMinMatchScoreText(event.target.value)}
+                placeholder="Any"
+                className="h-8 w-full rounded-md border border-hairline bg-surface-2 px-2.5 font-mono text-xs text-heading outline-none placeholder:text-muted focus:border-accent"
+              />
+            </label>
           </section>
 
           <section className="space-y-2">

@@ -20,6 +20,7 @@ import type { RadarFilters } from "../lib/radars";
 import { radarFiltersToSearchParams } from "../lib/radars";
 import { AdvancedFiltersDrawer } from "./AdvancedFiltersDrawer";
 import { SuperDetailedTagsModal } from "./SuperDetailedTagsModal";
+import type { ParsedNaturalLanguageQuery } from "../lib/nlQuery";
 
 interface FilterBarProps {
   filters: RadarFilters;
@@ -33,6 +34,8 @@ interface FilterBarProps {
   facets: JobFacets | null;
   loadFacets: () => void;
   initialTotal: number;
+  parsedQuery?: ParsedNaturalLanguageQuery | null;
+  nl?: boolean;
 }
 
 export const MODE_LABELS: Record<string, string> = {
@@ -66,8 +69,9 @@ export const REGION_LABELS: Record<string, string> = {
 };
 
 export const EXPERIENCE_LABELS: Record<string, string> = {
-  beginner: "Fresher / 0-1 yrs & Intern",
+  beginner: "0 yrs (Fresher & Intern)",
   internship: "Internship",
+  fresher: "0 yrs / Fresher",
   entry: "0-1 yrs / Entry",
   junior_mid: "1-3 yrs",
   mid: "3-5 yrs",
@@ -109,6 +113,8 @@ export function FilterBar({
   facets,
   loadFacets,
   initialTotal,
+  parsedQuery,
+  nl,
 }: FilterBarProps) {
   const navigate = useNavigate();
   const formRef = useRef<HTMLFormElement>(null);
@@ -144,6 +150,10 @@ export function FilterBar({
     filters.sources?.join(",") ?? "",
     filters.tagMode ?? "",
     String(filters.minSalary ?? 0),
+    (filters.queries ?? []).join(","),
+    (filters.locations ?? []).join(","),
+    String(filters.minMatchScore ?? ""),
+    nl ? "1" : "0",
     sort,
     useInterests ? "1" : "0",
   ].join("|");
@@ -169,6 +179,9 @@ export function FilterBar({
       filters.excludeTags?.length ?? 0,
       filters.tagMode === "any" ? 1 : 0,
       filters.minSalary != null && filters.minSalary > 0 ? 1 : 0,
+      filters.queries?.length ?? 0,
+      filters.locations?.length ?? 0,
+      filters.minMatchScore != null && filters.minMatchScore > 0 ? 1 : 0,
     ].filter((count) => count > 0).length,
     [
       filters.modes,
@@ -179,6 +192,9 @@ export function FilterBar({
       filters.excludeTags,
       filters.tagMode,
       filters.minSalary,
+      filters.queries,
+      filters.locations,
+      filters.minMatchScore,
     ],
   );
 
@@ -225,10 +241,13 @@ export function FilterBar({
       if (useInterests) {
         params.set("interests", "1");
       }
+      if (nl) {
+        params.set("nl", "1");
+      }
       const query = params.toString();
       navigate(query ? `/?${query}` : "/");
     },
-    [navigate, sort, useInterests],
+    [navigate, nl, sort, useInterests],
   );
 
   const applyDrawer = useCallback(
@@ -305,6 +324,22 @@ export function FilterBar({
             </kbd>
           </span>
         </div>
+
+        <label className="cursor-pointer">
+          <input
+            type="checkbox"
+            name="nl"
+            value="1"
+            defaultChecked={Boolean(nl)}
+            onChange={submit}
+            className="peer sr-only"
+          />
+          <span
+            className={`${pillClass} ${nl ? pillActive : pillIdle} peer-checked:border-accent peer-checked:bg-accent-soft peer-checked:text-accent`}
+          >
+            Smart NL
+          </span>
+        </label>
 
         {signedIn && hasInterests ? (
           <label className="cursor-pointer">
@@ -451,6 +486,8 @@ export function FilterBar({
         </label>
       </div>
 
+      {parsedQuery ? <ParsedQuerySummary parsedQuery={parsedQuery} /> : null}
+
       {useInterests && interestSummary ? (
         <div className="flex w-full flex-wrap items-center gap-2 border border-hairline bg-surface-1 px-2 py-1.5 font-mono text-[11px] text-muted">
           <span>Active interests: {interestSummary}</span>
@@ -515,6 +552,7 @@ export function FilterBar({
           </span>
           {[
             { value: "remote_first", label: "Remote First" },
+            { value: "best_match", label: "Best Match" },
             { value: "newest", label: "Newest" },
             { value: "salary_desc", label: "Top Salary" },
           ].map(({ value, label }) => (
@@ -648,6 +686,27 @@ export function FilterBar({
             value={String(filters.minSalary)}
           />
         )}
+        {filters.queries && filters.queries.length > 0 && (
+          <input
+            type="hidden"
+            name="queries"
+            value={filters.queries.join(",")}
+          />
+        )}
+        {filters.locations && filters.locations.length > 0 && (
+          <input
+            type="hidden"
+            name="locations"
+            value={filters.locations.join(",")}
+          />
+        )}
+        {filters.minMatchScore != null && filters.minMatchScore > 0 && (
+          <input
+            type="hidden"
+            name="min_match_score"
+            value={String(filters.minMatchScore)}
+          />
+        )}
 
         <div className="ml-auto flex items-center gap-2">
           <button
@@ -718,5 +777,51 @@ export function ResetFiltersButton({ className = "" }: { className?: string }) {
     >
       Reset filters
     </Link>
+  );
+}
+
+function ParsedQuerySummary({
+  parsedQuery,
+}: {
+  parsedQuery: ParsedNaturalLanguageQuery;
+}) {
+  const parts: string[] = [];
+  if (parsedQuery.extractedSkills.length > 0) {
+    parts.push(`Skills: ${parsedQuery.extractedSkills.join(", ")}`);
+  }
+  if (parsedQuery.extractedLocations.length > 0) {
+    parts.push(`Locations: ${parsedQuery.extractedLocations.join(", ")}`);
+  }
+  const filters = parsedQuery.filters;
+  if (filters.mode) {
+    parts.push(`Mode: ${filters.mode}`);
+  }
+  if (filters.role) {
+    parts.push(`Role: ${filters.role}`);
+  }
+  if (filters.exp) {
+    parts.push(`Exp: ${filters.exp}`);
+  }
+  if (filters.region) {
+    parts.push(`Region: ${filters.region}`);
+  }
+  if (filters.days) {
+    parts.push(`Days: ${filters.days}`);
+  }
+  if (parts.length === 0) {
+    return null;
+  }
+  return (
+    <div className="flex w-full flex-wrap items-center gap-1 border border-hairline bg-surface-1 px-2 py-1.5 font-mono text-[11px] text-muted">
+      <span>NL parsed: {parsedQuery.explanation}</span>
+      {parts.map((part) => (
+        <span
+          key={part}
+          className="rounded border border-hairline bg-surface-2 px-1.5 py-0.5 text-body"
+        >
+          {part}
+        </span>
+      ))}
+    </div>
   );
 }

@@ -145,8 +145,9 @@ const REGION_TZ: Record<Region, string> = {
 };
 
 const EXPERIENCE_LABELS: Record<ExperienceFilter, string> = {
-  beginner: "Fresher / 0-1 yrs & Intern",
+  beginner: "0 yrs (Fresher & Intern)",
   internship: "Internship",
+  fresher: "0 yrs / Fresher",
   entry: "0-1 yrs / Entry",
   junior_mid: "1-3 yrs",
   mid: "3-5 yrs",

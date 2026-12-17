@@ -3,6 +3,7 @@ import {
   index,
   integer,
   primaryKey,
+  real,
   sqliteTable,
   text,
   uniqueIndex,
@@ -37,6 +38,11 @@ export const jobs = sqliteTable(
     firstSeenAt: text("first_seen_at").notNull(),
     lastSeenAt: text("last_seen_at").notNull(),
     isActive: integer("is_active", { mode: "boolean" }).notNull().default(true),
+    canonicalKey: text("canonical_key").notNull().default(""),
+    yearsMin: integer("years_min"),
+    yearsMax: integer("years_max"),
+    qualityScore: integer("quality_score").notNull().default(70),
+    intelligenceJson: text("intelligence_json").notNull().default("{}"),
   },
   (table) => [
     index("idx_jobs_active_posted").on(table.isActive, table.postedAt),
@@ -79,6 +85,15 @@ export const jobs = sqliteTable(
     index("idx_jobs_active_company_slug_lower").on(
       table.isActive,
       sql`lower(${table.companySlug})`,
+    ),
+    index("idx_jobs_active_canonical").on(
+      table.isActive,
+      table.canonicalKey,
+    ),
+    index("idx_jobs_active_quality_posted").on(
+      table.isActive,
+      desc(table.qualityScore),
+      desc(table.postedAt),
     ),
   ],
 );
@@ -320,6 +335,104 @@ export const oauthAccessTokens = sqliteTable(
   ],
 );
 
+export const candidateProfiles = sqliteTable(
+  "candidate_profiles",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    isDefault: integer("is_default", { mode: "boolean" })
+      .notNull()
+      .default(false),
+    targetTitlesJson: text("target_titles_json").notNull().default("[]"),
+    rolesJson: text("roles_json").notNull().default("[]"),
+    workModesJson: text("work_modes_json").notNull().default("[]"),
+    regionsJson: text("regions_json").notNull().default("[]"),
+    preferredLocationsJson: text("preferred_locations_json")
+      .notNull()
+      .default("[]"),
+    experienceLevelsJson: text("experience_levels_json")
+      .notNull()
+      .default("[]"),
+    yearsExperience: real("years_experience").notNull().default(0),
+    educationLevel: text("education_level").notNull().default("bachelors"),
+    degree: text("degree").notNull().default(""),
+    graduationYear: integer("graduation_year"),
+    skillsJson: text("skills_json").notNull().default("[]"),
+    excludedSkillsJson: text("excluded_skills_json").notNull().default("[]"),
+    projectsJson: text("projects_json").notNull().default("[]"),
+    experienceJson: text("experience_json").notNull().default("[]"),
+    linksJson: text("links_json").notNull().default("{}"),
+    resumeText: text("resume_text").notNull().default(""),
+    salaryMin: integer("salary_min"),
+    salaryCurrency: text("salary_currency").notNull().default("USD"),
+    salaryOnly: integer("salary_only", { mode: "boolean" })
+      .notNull()
+      .default(false),
+    workAuthJson: text("work_auth_json").notNull().default("{}"),
+    companiesJson: text("companies_json").notNull().default("[]"),
+    completeness: integer("completeness").notNull().default(0),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [
+    index("idx_candidate_profiles_user").on(
+      table.userId,
+      desc(table.isDefault),
+      desc(table.updatedAt),
+    ),
+  ],
+);
+
+export const jobApplications = sqliteTable(
+  "job_applications",
+  {
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    jobId: text("job_id").notNull(),
+    profileId: text("profile_id"),
+    stage: text("stage").notNull().default("shortlisted"),
+    appliedAt: text("applied_at"),
+    followUpAt: text("follow_up_at"),
+    recruiterName: text("recruiter_name").notNull().default(""),
+    recruiterContact: text("recruiter_contact").notNull().default(""),
+    notes: text("notes").notNull().default(""),
+    rejectionReason: text("rejection_reason").notNull().default(""),
+    jobSnapshotJson: text("job_snapshot_json").notNull().default("{}"),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.userId, table.jobId] }),
+    index("idx_job_applications_user_stage").on(
+      table.userId,
+      table.stage,
+      desc(table.updatedAt),
+    ),
+  ],
+);
+
+export const jobFeedback = sqliteTable(
+  "job_feedback",
+  {
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    jobId: text("job_id").notNull(),
+    signal: text("signal").notNull(),
+    metadataJson: text("metadata_json").notNull().default("{}"),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.userId, table.jobId] }),
+    index("idx_job_feedback_user").on(table.userId, desc(table.updatedAt)),
+  ],
+);
+
 export type JobRow = typeof jobs.$inferSelect;
 export type NewJobRow = typeof jobs.$inferInsert;
 export type SourceRow = typeof sources.$inferSelect;
@@ -341,3 +454,9 @@ export type OAuthClientRow = typeof oauthClients.$inferSelect;
 export type OAuthPendingRequestRow = typeof oauthPendingRequests.$inferSelect;
 export type OAuthAuthorizationCodeRow = typeof oauthAuthorizationCodes.$inferSelect;
 export type OAuthAccessTokenRow = typeof oauthAccessTokens.$inferSelect;
+export type CandidateProfileRow = typeof candidateProfiles.$inferSelect;
+export type NewCandidateProfileRow = typeof candidateProfiles.$inferInsert;
+export type JobApplicationRow = typeof jobApplications.$inferSelect;
+export type NewJobApplicationRow = typeof jobApplications.$inferInsert;
+export type JobFeedbackRow = typeof jobFeedback.$inferSelect;
+export type NewJobFeedbackRow = typeof jobFeedback.$inferInsert;

@@ -16,6 +16,7 @@ import {
   EXPERIENCE_LEVELS,
   REGIONS,
   ROLE_CATEGORIES,
+  SOURCES,
   WORK_MODES,
 } from "../lib/validation";
 import type { Route } from "./+types/api.account.sync";
@@ -36,12 +37,25 @@ const optionalEnum = <T extends readonly [string, ...string[]]>(values: T) =>
 const radarFiltersSchema = z.object({
   q: z.string().max(200).optional(),
   mode: optionalEnum(WORK_MODES),
+  modes: z.array(z.enum(WORK_MODES)).max(20).optional(),
   role: optionalEnum(ROLE_CATEGORIES),
+  roles: z.array(z.enum(ROLE_CATEGORIES)).max(20).optional(),
   region: optionalEnum(REGIONS),
+  regions: z.array(z.enum(REGIONS)).max(20).optional(),
   exp: optionalEnum(EXP_FILTERS),
-  tags: z.array(z.string().max(64)).max(10).optional(),
+  exps: z.array(z.enum(EXP_FILTERS)).max(20).optional(),
+  sources: z.array(z.enum(SOURCES)).max(30).optional(),
+  tags: z.array(z.string().max(64)).max(20).optional(),
+  excludeTags: z.array(z.string().max(64)).max(20).optional(),
+  tagMode: z.enum(["all", "any"]).optional(),
+  minSalary: z.number().int().min(0).optional(),
   days: z.number().int().nullable().optional(),
   salaryOnly: z.boolean().optional(),
+  queries: z.array(z.string().max(120)).max(10).optional(),
+  locations: z.array(z.string().max(120)).max(10).optional(),
+  minMatchScore: z.number().int().min(0).max(100).optional(),
+  notifyNewMatches: z.boolean().optional(),
+  lastScannedAt: z.string().max(64).optional(),
 });
 
 const radarSchema = z.object({
@@ -49,6 +63,8 @@ const radarSchema = z.object({
   name: z.string().min(1).max(80),
   filters: radarFiltersSchema,
   createdAt: z.string().max(64).optional(),
+  notifyNewMatches: z.boolean().optional(),
+  lastScannedAt: z.string().max(64).optional(),
 });
 
 const themeSchema = z.enum(["dark", "light"]);

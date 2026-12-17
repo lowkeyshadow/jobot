@@ -122,6 +122,7 @@ function normalizeCurrency(value: string | null): string {
 
 const EXPERIENCE_BADGE_LABELS: Record<string, string> = {
   internship: "Intern",
+  fresher: "0 yrs / Fresher",
   entry: "0-1 yrs",
   junior_mid: "1-3 yrs",
   mid: "3-5 yrs",

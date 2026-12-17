@@ -35,6 +35,11 @@ export interface RadarFilters {
   minSalary?: number;
   days: FreshnessDays | null;
   salaryOnly: boolean;
+  queries?: string[];
+  locations?: string[];
+  minMatchScore?: number;
+  notifyNewMatches?: boolean;
+  lastScannedAt?: string;
 }
 
 export interface Radar {
@@ -43,6 +48,8 @@ export interface Radar {
   filters: RadarFilters;
   builtin: boolean;
   createdAt: string;
+  notifyNewMatches?: boolean;
+  lastScannedAt?: string;
 }
 
 export interface StorageLike {
@@ -114,6 +121,39 @@ export const STARTER_RADARS: readonly Radar[] = [
       salaryOnly: false,
     },
   },
+  {
+    id: "starter-india-internships",
+    name: "India Internships",
+    builtin: true,
+    createdAt: STARTER_CREATED_AT,
+    filters: {
+      q: "",
+      mode: "",
+      role: "",
+      region: "",
+      regions: ["india", "global"],
+      exp: "beginner",
+      tags: [],
+      days: 14,
+      salaryOnly: false,
+      queries: [
+        "software engineer intern",
+        "intern",
+        "internship",
+        "graduate engineer trainee",
+      ],
+      locations: [
+        "india",
+        "bangalore",
+        "bengaluru",
+        "hyderabad",
+        "pune",
+        "chennai",
+        "mumbai",
+        "remote",
+      ],
+    },
+  },
 ];
 
 export function emptyRadarFilters(): RadarFilters {
@@ -147,16 +187,37 @@ export function cloneFilters(filters: RadarFilters): RadarFilters {
     minSalary: filters.minSalary,
     days: filters.days,
     salaryOnly: filters.salaryOnly,
+    ...(filters.queries && filters.queries.length > 0
+      ? { queries: [...filters.queries] }
+      : {}),
+    ...(filters.locations && filters.locations.length > 0
+      ? { locations: [...filters.locations] }
+      : {}),
+    ...(filters.minMatchScore != null
+      ? { minMatchScore: filters.minMatchScore }
+      : {}),
+    ...(filters.notifyNewMatches !== undefined
+      ? { notifyNewMatches: filters.notifyNewMatches }
+      : {}),
+    ...(filters.lastScannedAt
+      ? { lastScannedAt: filters.lastScannedAt }
+      : {}),
   };
 }
 
 export function cloneRadar(radar: Radar): Radar {
+  const notify =
+    radar.notifyNewMatches ?? radar.filters.notifyNewMatches;
+  const lastScanned =
+    radar.lastScannedAt ?? radar.filters.lastScannedAt;
   return {
     id: radar.id,
     name: radar.name,
     filters: cloneFilters(radar.filters),
     builtin: radar.builtin,
     createdAt: radar.createdAt,
+    ...(notify !== undefined ? { notifyNewMatches: notify } : {}),
+    ...(lastScanned ? { lastScannedAt: lastScanned } : {}),
   };
 }
 
@@ -211,12 +272,19 @@ export function addRadar(
   name: string,
   storage: StorageLike | null = getBrowserStorage(),
 ): Radar {
+  const normalized = normalizeFilters(filters);
   const radar: Radar = {
     id: createId(),
     name: sanitizeName(name),
-    filters: cloneFilters(normalizeFilters(filters)),
+    filters: cloneFilters(normalized),
     builtin: false,
     createdAt: new Date().toISOString(),
+    ...(normalized.notifyNewMatches !== undefined
+      ? { notifyNewMatches: normalized.notifyNewMatches }
+      : {}),
+    ...(normalized.lastScannedAt
+      ? { lastScannedAt: normalized.lastScannedAt }
+      : {}),
   };
 
   const custom = loadCustomRadars(storage);
@@ -382,6 +450,21 @@ export function radarFiltersToSearchParams(
   if (normalized.salaryOnly) {
     params.set("salary", "1");
   }
+  if (normalized.queries && normalized.queries.length > 0) {
+    params.set("queries", normalized.queries.join(","));
+  }
+  if (normalized.locations && normalized.locations.length > 0) {
+    params.set("locations", normalized.locations.join(","));
+  }
+  if (normalized.minMatchScore != null && normalized.minMatchScore > 0) {
+    params.set("min_match_score", String(normalized.minMatchScore));
+  }
+  if (normalized.notifyNewMatches !== undefined) {
+    params.set("notify", normalized.notifyNewMatches ? "1" : "0");
+  }
+  if (normalized.lastScannedAt) {
+    params.set("last_scanned_at", normalized.lastScannedAt);
+  }
   return params;
 }
 
@@ -397,6 +480,29 @@ export function searchParamsToRadarFilters(
   const hasExcludeTags = params.has("exclude_tags") || params.has("not_tags");
   const hasTagMode = params.has("tag_mode") || params.has("tagMode");
   const hasMinSalary = params.has("min_salary") || params.has("minSalary");
+  const queries = normalizeStringList(
+    params.get("queries") ?? params.get("query"),
+    120,
+    10,
+  );
+  const locations = normalizeStringList(
+    params.get("locations") ?? params.get("location"),
+    120,
+    10,
+  );
+  const minMatchScore = parseOptionalScore(
+    params.get("min_match_score") ?? params.get("minMatchScore"),
+  );
+  const notifyParam =
+    params.get("notify") ?? params.get("notify_new_matches") ?? params.get("notifyNewMatches");
+  const notifyNewMatches =
+    notifyParam == null
+      ? undefined
+      : ["1", "true", "yes", "on"].includes(notifyParam.trim().toLowerCase())
+        ? true
+        : false;
+  const lastScannedAt =
+    params.get("last_scanned_at") ?? params.get("lastScannedAt") ?? undefined;
   
   return {
     q: parsed.q ?? "",
@@ -415,6 +521,11 @@ export function searchParamsToRadarFilters(
     minSalary: hasMinSalary ? parsed.minSalary : undefined,
     days: parsed.days ?? null,
     salaryOnly: parsed.salaryOnly,
+    ...(queries.length > 0 ? { queries } : {}),
+    ...(locations.length > 0 ? { locations } : {}),
+    ...(minMatchScore != null ? { minMatchScore } : {}),
+    ...(notifyNewMatches !== undefined ? { notifyNewMatches } : {}),
+    ...(lastScannedAt ? { lastScannedAt: lastScannedAt.slice(0, 64) } : {}),
   };
 }
 
@@ -452,7 +563,12 @@ export function sameFilters(a: RadarFilters, b: RadarFilters): boolean {
     left.tags.every((tag, index) => tag === right.tags[index]) &&
     arraysEqual(left.excludeTags, right.excludeTags) &&
     left.tagMode === right.tagMode &&
-    left.minSalary === right.minSalary
+    left.minSalary === right.minSalary &&
+    arraysEqual(left.queries, right.queries) &&
+    arraysEqual(left.locations, right.locations) &&
+    left.minMatchScore === right.minMatchScore &&
+    left.notifyNewMatches === right.notifyNewMatches &&
+    left.lastScannedAt === right.lastScannedAt
   );
 }
 
@@ -488,6 +604,11 @@ export function countActiveFilters(filters: RadarFilters): number {
     normalized.minSalary != null && normalized.minSalary > 0 ? "minSalary" : "",
     normalized.days ? "days" : "",
     normalized.salaryOnly ? "salary" : "",
+    normalized.queries && normalized.queries.length > 0 ? "queries" : "",
+    normalized.locations && normalized.locations.length > 0 ? "locations" : "",
+    normalized.minMatchScore != null && normalized.minMatchScore > 0
+      ? "minMatchScore"
+      : "",
   ].filter(Boolean).length;
 }
 
@@ -526,6 +647,13 @@ export function formatRadarSummary(filters: RadarFilters): string {
       : "",
     normalized.days ? `${normalized.days}d` : "",
     normalized.salaryOnly ? "salary" : "",
+    ...(normalized.queries ?? []),
+    normalized.locations && normalized.locations.length > 0
+      ? normalized.locations.join(",")
+      : "",
+    normalized.minMatchScore != null && normalized.minMatchScore > 0
+      ? `match≥${normalized.minMatchScore}%`
+      : "",
   ].filter(Boolean);
 
   return parts.length > 0 ? parts.join(" · ") : "All jobs";
@@ -539,7 +667,9 @@ export function suggestRadarName(filters: RadarFilters): string {
     normalized.region ? titleCase(normalized.region) : "",
     normalized.exp ? titleCase(normalized.exp) : "",
     normalized.mode ? titleCase(normalized.mode) : "",
+    ...(normalized.queries ?? []).slice(0, 1),
     ...normalized.tags.slice(0, 2),
+    ...(normalized.locations ?? []).slice(0, 1),
     normalized.days ? `${normalized.days}d` : "",
     normalized.salaryOnly ? "salary" : "",
   ].filter(Boolean);
@@ -570,6 +700,30 @@ export function normalizeFilters(input: unknown): RadarFilters {
         : undefined,
     days: normalizeDays(record.days),
     salaryOnly: record.salaryOnly === true,
+    ...(() => {
+      const queries = normalizeStringList(record.queries, 120, 10);
+      return queries.length > 0 ? { queries } : {};
+    })(),
+    ...(() => {
+      const locations = normalizeStringList(record.locations, 120, 10);
+      return locations.length > 0 ? { locations } : {};
+    })(),
+    ...(() => {
+      const minMatchScore =
+        typeof record.minMatchScore === "number" &&
+        Number.isFinite(record.minMatchScore) &&
+        record.minMatchScore >= 0 &&
+        record.minMatchScore <= 100
+          ? Math.round(record.minMatchScore)
+          : undefined;
+      return minMatchScore !== undefined ? { minMatchScore } : {};
+    })(),
+    ...(typeof record.notifyNewMatches === "boolean"
+      ? { notifyNewMatches: record.notifyNewMatches }
+      : {}),
+    ...(typeof record.lastScannedAt === "string" && record.lastScannedAt.trim()
+      ? { lastScannedAt: record.lastScannedAt.trim().slice(0, 64) }
+      : {}),
   };
 }
 
@@ -610,16 +764,64 @@ function normalizeRadar(value: unknown): Radar | null {
     return null;
   }
 
+  const filters = normalizeFilters(value.filters);
+  const notify =
+    typeof value.notifyNewMatches === "boolean"
+      ? value.notifyNewMatches
+      : filters.notifyNewMatches;
+  const lastScanned =
+    typeof value.lastScannedAt === "string" && value.lastScannedAt.trim()
+      ? value.lastScannedAt.trim().slice(0, 64)
+      : filters.lastScannedAt;
   return {
     id,
     name,
-    filters: normalizeFilters(value.filters),
+    filters,
     builtin: false,
     createdAt:
       typeof value.createdAt === "string"
         ? value.createdAt.slice(0, 32)
         : STARTER_CREATED_AT,
+    ...(notify !== undefined ? { notifyNewMatches: notify } : {}),
+    ...(lastScanned ? { lastScannedAt: lastScanned } : {}),
   };
+}
+
+function normalizeStringList(
+  value: unknown,
+  maxLength: number,
+  maxItems: number,
+): string[] {
+  const rawValues = Array.isArray(value)
+    ? value
+    : typeof value === "string"
+      ? value.split(",")
+      : [];
+  const result: string[] = [];
+  for (const entry of rawValues) {
+    if (typeof entry !== "string") {
+      continue;
+    }
+    const trimmed = stripControlCharacters(entry).trim().slice(0, maxLength);
+    if (trimmed && !result.some((existing) => existing.toLowerCase() === trimmed.toLowerCase())) {
+      result.push(trimmed);
+    }
+    if (result.length >= maxItems) {
+      break;
+    }
+  }
+  return result;
+}
+
+function parseOptionalScore(value: string | null): number | undefined {
+  if (!value) {
+    return undefined;
+  }
+  const parsed = Number.parseInt(value, 10);
+  if (!Number.isFinite(parsed) || parsed < 0 || parsed > 100) {
+    return undefined;
+  }
+  return parsed;
 }
 
 function normalizeEnum<T extends string>(

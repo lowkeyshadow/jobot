@@ -136,12 +136,17 @@ function parseFiltersJson(value: string): RadarFilters {
 }
 
 function toRadar(row: UserRadarRow): Radar {
+  const filters = parseFiltersJson(row.filtersJson);
   return {
     id: row.id,
     name: row.name,
-    filters: parseFiltersJson(row.filtersJson),
+    filters,
     builtin: false,
     createdAt: row.createdAt,
+    ...(filters.notifyNewMatches !== undefined
+      ? { notifyNewMatches: filters.notifyNewMatches }
+      : {}),
+    ...(filters.lastScannedAt ? { lastScannedAt: filters.lastScannedAt } : {}),
   };
 }
 

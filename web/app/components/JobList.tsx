@@ -1,9 +1,12 @@
 import type { JobRow } from "../db/schema";
+import { parseJobIntelligence } from "../db/queries";
 import {
   formatExperienceLabel,
   formatRelativeTime,
   formatSalary,
 } from "../lib/format";
+import type { JobMatchScore } from "../lib/matching";
+import type { PipelineStage } from "../lib/pipeline";
 
 interface JobListProps {
   jobs: JobRow[];
@@ -15,6 +18,43 @@ interface JobListProps {
   onInspect: (id: string) => void;
   onToggleSave: (id: string) => void;
   onToggleHide: (id: string) => void;
+  matchScores?: Record<string, JobMatchScore>;
+  pipelineStages?: Record<string, PipelineStage>;
+}
+
+function getJobWarningFlags(job: JobRow): string[] {
+  const intelligence = parseJobIntelligence(job);
+  const raw = intelligence.raw;
+  const flags = new Set<string>(intelligence.qualitySignals);
+  const rawSalaryStatus = raw.salaryStatus ?? raw.salary_status;
+  if (
+    rawSalaryStatus === "unpaid" ||
+    raw.unpaid === true ||
+    raw.is_unpaid === true ||
+    flags.has("unpaid")
+  ) {
+    flags.add("unpaid");
+  }
+  if (
+    raw.suspicious === true ||
+    raw.suspicious_fee === true ||
+    (typeof job.qualityScore === "number" && job.qualityScore < 30)
+  ) {
+    flags.add("suspicious");
+  }
+  const warnings: string[] = [];
+  if (flags.has("unpaid")) {
+    warnings.push("unpaid");
+  }
+  if (
+    flags.has("suspicious") ||
+    Array.from(flags).some(
+      (flag) => flag.includes("suspicious") || flag.includes("fee"),
+    )
+  ) {
+    warnings.push("suspicious");
+  }
+  return warnings;
 }
 
 const kbdClass =
@@ -30,6 +70,8 @@ export function JobList({
   onInspect,
   onToggleSave,
   onToggleHide,
+  matchScores,
+  pipelineStages,
 }: JobListProps) {
   return (
     <div className="overflow-hidden rounded-lg border border-hairline bg-surface-1">
@@ -40,6 +82,9 @@ export function JobList({
           const hidden = hiddenIds.has(job.id);
           const salary = formatSalary(job);
           const tags = parseTags(job.tagsJson);
+          const matchScore = matchScores?.[job.id];
+          const pipelineStage = pipelineStages?.[job.id];
+          const warnings = getJobWarningFlags(job);
 
           return (
             <li key={job.id}>
@@ -73,6 +118,31 @@ export function JobList({
                         hidden
                       </span>
                     ) : null}
+                    {matchScore ? (
+                      <span
+                        title={matchScore.reasons.join(" · ")}
+                        className="shrink-0 rounded border border-accent bg-accent-soft px-1 font-mono text-[10px] tabular-nums text-accent"
+                      >
+                        {matchScore.overallMatch}%
+                      </span>
+                    ) : null}
+                    {pipelineStage ? (
+                      <span className="shrink-0 rounded border border-hairline bg-surface-2 px-1 font-mono text-[10px] uppercase tracking-wide text-body">
+                        {pipelineStage}
+                      </span>
+                    ) : null}
+                    {warnings.map((warning) => (
+                      <span
+                        key={warning}
+                        className={`shrink-0 rounded border px-1 font-mono text-[10px] uppercase tracking-wide ${
+                          warning === "unpaid"
+                            ? "border-warn text-warn"
+                            : "border-danger text-danger"
+                        }`}
+                      >
+                        {warning}
+                      </span>
+                    ))}
                   </div>
                   <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-muted">
                     <span className="text-body">{job.company}</span>

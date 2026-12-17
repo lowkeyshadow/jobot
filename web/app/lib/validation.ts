@@ -17,6 +17,7 @@ export const ROLE_CATEGORIES = [
 ] as const;
 export const EXPERIENCE_LEVELS = [
   "internship",
+  "fresher",
   "entry",
   "junior_mid",
   "mid",
@@ -65,7 +66,12 @@ export type SourceTier = keyof typeof SOURCE_TIERS;
 export const EXP_FILTERS = ["beginner", ...EXPERIENCE_LEVELS] as const;
 export type ExperienceFilter = (typeof EXP_FILTERS)[number];
 
-export const SORT_ORDERS = ["remote_first", "newest", "salary_desc"] as const;
+export const SORT_ORDERS = [
+  "remote_first",
+  "best_match",
+  "newest",
+  "salary_desc",
+] as const;
 export type SortOrder = (typeof SORT_ORDERS)[number];
 
 const isoDateTime = z
@@ -111,6 +117,16 @@ export const ingestJobSchema = z
     is_active: z
       .union([z.boolean(), z.number().transform((value) => value !== 0)])
       .default(true),
+    canonical_key: z.string().max(512).default(""),
+    years_min: z.number().int().min(0).max(80).nullable().optional(),
+    years_max: z.number().int().min(0).max(80).nullable().optional(),
+    quality_score: z.number().int().min(0).max(100).default(70),
+    intelligence_json: z
+      .union([z.string().max(20_000), z.record(z.string(), z.unknown())])
+      .default("{}")
+      .transform((value) =>
+        typeof value === "string" ? value : JSON.stringify(value),
+      ),
   })
   .refine(
     (job) =>
@@ -118,6 +134,13 @@ export const ingestJobSchema = z
       job.salary_max == null ||
       job.salary_min <= job.salary_max,
     { message: "salary_min must be <= salary_max", path: ["salary_max"] },
+  )
+  .refine(
+    (job) =>
+      job.years_min == null ||
+      job.years_max == null ||
+      job.years_min <= job.years_max,
+    { message: "years_min must be <= years_max", path: ["years_max"] },
   );
 
 export const sourceStatSchema = z.object({
@@ -165,7 +188,7 @@ export const jobsQuerySchema = z.object({
   exp: z.enum(EXP_FILTERS).optional(),
   source: z.enum(SOURCES).optional(),
   tags: z.string().max(500).default(""),
-  sort: z.enum(["remote_first", "newest"]).default("remote_first"),
+  sort: z.enum(SORT_ORDERS).default("remote_first"),
   days: z.coerce
     .number()
     .int()
@@ -207,6 +230,10 @@ export interface JobsQueryInput {
   sort: SortOrder;
   page: number;
   pageSize: number;
+  queries?: string[];
+  locations?: string[];
+  nl?: boolean;
+  scored?: boolean;
 }
 
 function clampInt(
@@ -251,6 +278,26 @@ function parseMultiEnum<T extends string>(
     single: multi.length === 1 ? multi[0] : undefined,
     multi,
   };
+}
+
+function parseFreeTextList(value: string | null): string[] {
+  if (!value) {
+    return [];
+  }
+  const result: string[] = [];
+  for (const entry of value.split(",")) {
+    const trimmed = entry.trim().slice(0, 120);
+    if (
+      trimmed &&
+      !result.some((existing) => existing.toLowerCase() === trimmed.toLowerCase())
+    ) {
+      result.push(trimmed);
+    }
+    if (result.length >= 10) {
+      break;
+    }
+  }
+  return result;
 }
 
 function parseTags(value: string | null): string[] {
@@ -388,9 +435,26 @@ export function parseJobsQuery(params: URLSearchParams): JobsQueryInput {
     minSalary: parseMinSalary(
       params.get("min_salary") ?? params.get("minSalary"),
     ),
+    ...(() => {
+      const queries = parseFreeTextList(params.getAll("queries").join(","));
+      return queries.length > 0 ? { queries } : {};
+    })(),
+    ...(() => {
+      const locations = parseFreeTextList(
+        params.getAll("locations").join(",") ||
+          params.getAll("location").join(","),
+      );
+      return locations.length > 0 ? { locations } : {};
+    })(),
+    nl: parseBooleanFlag(params.get("nl")),
+    scored: parseBooleanFlag(params.get("scored")),
     sort: (() => {
       const raw = params.get("sort");
-      if (raw === "newest" || raw === "salary_desc") {
+      if (
+        raw === "newest" ||
+        raw === "salary_desc" ||
+        raw === "best_match"
+      ) {
         return raw;
       }
       return "remote_first";

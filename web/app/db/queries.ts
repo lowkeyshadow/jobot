@@ -17,7 +17,7 @@ import type {
   SourceStat,
 } from "../lib/validation";
 
-const JOB_COLUMNS_PER_ROW = 25;
+const JOB_COLUMNS_PER_ROW = 31;
 const SAFE_BOUND_PARAMS = 90;
 const JOB_INSERT_CHUNK_SIZE = Math.floor(SAFE_BOUND_PARAMS / JOB_COLUMNS_PER_ROW);
 const EXPIRE_CHUNK_SIZE = 80;
@@ -49,6 +49,104 @@ export async function getActiveJobHashes(
     })
     .from(jobs)
     .where(eq(jobs.isActive, true));
+}
+
+export interface JobIntelligence {
+  requiredSkills: string[];
+  optionalSkills: string[];
+  seniority: string | null;
+  summary: string;
+  qualitySignals: string[];
+  raw: Record<string, unknown>;
+}
+
+function toStringList(value: unknown): string[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const entry of value) {
+    if (typeof entry !== "string") {
+      continue;
+    }
+    const normalized = entry.trim().toLowerCase();
+    if (normalized && !seen.has(normalized)) {
+      seen.add(normalized);
+      result.push(normalized);
+    }
+  }
+  return result;
+}
+
+function firstList(...values: unknown[]): string[] {
+  for (const value of values) {
+    const list = toStringList(value);
+    if (list.length > 0) {
+      return list;
+    }
+  }
+  return [];
+}
+
+export function parseJobIntelligence(
+  job: Pick<JobRow, "intelligenceJson" | "tagsJson" | "yearsMin" | "yearsMax" | "qualityScore" | "canonicalKey">,
+): JobIntelligence {
+  let raw: Record<string, unknown> = {};
+  try {
+    const parsed: unknown = JSON.parse(job.intelligenceJson || "{}");
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      raw = parsed as Record<string, unknown>;
+    }
+  } catch {
+    raw = {};
+  }
+
+  const requiredSkills = firstList(
+    raw.requiredSkills,
+    raw.reqSkills,
+    raw.required_skills,
+    raw.mustHaveSkills,
+  );
+  const optionalSkills = firstList(
+    raw.optionalSkills,
+    raw.optSkills,
+    raw.optional_skills,
+    raw.niceToHaveSkills,
+    raw.preferredSkills,
+  );
+
+  const seniorityValue = raw.seniority ?? raw.level ?? raw.seniorityLevel;
+  const seniority =
+    typeof seniorityValue === "string" && seniorityValue.trim()
+      ? seniorityValue.trim().toLowerCase()
+      : null;
+  const summaryValue = raw.summary ?? raw.roleSummary;
+  const summary =
+    typeof summaryValue === "string" ? summaryValue.trim() : "";
+  const qualitySignals = firstList(
+    raw.qualitySignals,
+    raw.flags,
+    raw.qualityFlags,
+    raw.signals,
+  );
+
+  return {
+    requiredSkills: requiredSkills.length > 0 ? requiredSkills : toStringList(job.tagsJson ? safeParseJson(job.tagsJson) : []),
+    optionalSkills,
+    seniority,
+    summary,
+    qualitySignals,
+    raw,
+  };
+}
+
+function safeParseJson(value: string): unknown {
+  try {
+    return JSON.parse(value);
+  } catch {
+    return [];
+  }
 }
 
 export interface JobPage {
@@ -83,6 +181,86 @@ const SALARY_USD_MULTIPLIER = sql.raw(
     "ELSE 1.0 END",
 );
 
+const IC_ENGINEERING_QUERY_ROLES = new Set([
+  "backend",
+  "frontend",
+  "fullstack",
+  "mobile",
+  "devops",
+  "ai_ml",
+  "security",
+  "data",
+]);
+
+function buildUserSearchFtsQuery(
+  q: string | undefined,
+  queries: readonly string[] | undefined,
+): string {
+  const rawParts = [q ?? "", ...(queries ?? [])]
+    .map((part) => sanitizeFtsQuery(part))
+    .filter(Boolean);
+  const uniqueParts = Array.from(new Set(rawParts));
+  if (uniqueParts.length === 0) {
+    return "";
+  }
+  if (uniqueParts.length === 1) {
+    return uniqueParts[0];
+  }
+  return uniqueParts.map((part) => `(${part})`).join(" OR ");
+}
+
+function buildLocationFtsQuery(
+  locations: readonly string[] | undefined,
+): string {
+  if (!locations || locations.length === 0) {
+    return "";
+  }
+  const clauses: string[] = [];
+  for (const location of locations) {
+    const sanitized = sanitizeFtsQuery(location);
+    if (!sanitized) {
+      continue;
+    }
+    const columnClause = sanitized
+      .split(" AND ")
+      .map((token) => `location : ${token}`)
+      .join(" AND ");
+    const wrapped =
+      columnClause.includes(" AND ") ? `(${columnClause})` : columnClause;
+    if (!clauses.includes(wrapped)) {
+      clauses.push(wrapped);
+    }
+  }
+  return clauses.slice(0, 10).join(" OR ");
+}
+
+function requestsManagementTitle(
+  q: string | undefined,
+  queries: readonly string[] | undefined,
+): boolean {
+  const text = [q ?? "", ...(queries ?? [])].join(" ");
+  return /\b(manager|management|director|vp|vice\s+president|head|lead|recruiter|talent|sales|chief|cto|ceo|founder|product)\b/i.test(
+    text,
+  );
+}
+
+function buildIcTitleExclusionFts(): string {
+  const tokens = [
+    "manager",
+    "director",
+    "vp",
+    "head",
+    "recruiter",
+    "talent",
+    "sales",
+    "chief",
+    "cto",
+    "ceo",
+    "founder",
+  ];
+  return tokens.map((token) => `title : "${token}"`).join(" OR ");
+}
+
 export function buildJobsWhereConditions(
   input: JobsQueryInput,
   options: JobsQueryOptions = {},
@@ -97,7 +275,7 @@ export function buildJobsWhereConditions(
 
   if (useInterests && interests) {
     const effective = mergeInputIntoInterests(input, interests);
-    const userFtsQuery = sanitizeFtsQuery(input.q ?? "");
+    const userFtsQuery = buildUserSearchFtsQuery(input.q, input.queries);
     const tagFtsQuery = sanitizeTagFtsQuery(input.tags, input.tagMode ?? "all");
     const skillsFtsQuery = buildOrFtsQuery(effective.skills);
     const conditionInterests = { ...effective, skills: [] };
@@ -137,7 +315,7 @@ export function buildJobsWhereConditions(
       const expValues = Array.from(
         new Set(
           input.exps.flatMap((exp) =>
-            exp === "beginner" ? ["internship", "entry"] : [exp],
+            exp === "beginner" ? ["internship", "fresher"] : [exp],
           ),
         ),
       );
@@ -145,7 +323,7 @@ export function buildJobsWhereConditions(
     } else if (input.exp) {
       if (input.exp === "beginner") {
         conditions.push(
-          inArray(jobs.experienceLevel, ["internship", "entry"]),
+          inArray(jobs.experienceLevel, ["internship", "fresher"]),
         );
       } else {
         conditions.push(eq(jobs.experienceLevel, input.exp));
@@ -161,12 +339,36 @@ export function buildJobsWhereConditions(
         sql`(COALESCE(jobs.salary_min, jobs.salary_max) * (${SALARY_USD_MULTIPLIER})) >= ${input.minSalary}`,
       );
     }
-    const query = sanitizeFtsQuery(input.q ?? "");
+    const query = buildUserSearchFtsQuery(input.q, input.queries);
     const tagQuery = sanitizeTagFtsQuery(input.tags, input.tagMode ?? "all");
     const combined = combineFtsQueries(query, tagQuery);
     if (combined) {
       ftsQuery = combined;
     }
+  }
+
+  const locationQuery = buildLocationFtsQuery(input.locations);
+  if (locationQuery) {
+    conditions.push(
+      sql`jobs.rowid IN (SELECT rowid FROM jobs_fts WHERE jobs_fts MATCH ${locationQuery})`,
+    );
+  }
+
+  const requestedRoles: string[] =
+    input.roles && input.roles.length > 0
+      ? input.roles
+      : input.role
+        ? [input.role]
+        : [];
+  if (
+    requestedRoles.length > 0 &&
+    requestedRoles.every((role) => IC_ENGINEERING_QUERY_ROLES.has(role)) &&
+    !requestsManagementTitle(input.q, input.queries)
+  ) {
+    const exclusion = buildIcTitleExclusionFts();
+    conditions.push(
+      sql`jobs.rowid NOT IN (SELECT rowid FROM jobs_fts WHERE jobs_fts MATCH ${exclusion})`,
+    );
   }
 
   if (input.sources && input.sources.length > 0) {
@@ -204,6 +406,8 @@ export function buildJobsWhereConditions(
 
   const isCompletelyUnfiltered =
     !input.q &&
+    !input.queries?.length &&
+    !input.locations?.length &&
     !input.mode &&
     !input.modes?.length &&
     !input.role &&
@@ -236,7 +440,16 @@ export async function queryJobs(
   const offset = (input.page - 1) * input.pageSize;
 
   let orderByClause: SQL[];
-  if (input.sort === "newest") {
+  if (input.sort === "best_match") {
+    orderByClause = [
+      desc(jobs.qualityScore),
+      asc(
+        sql`CASE jobs.work_mode WHEN 'remote' THEN 0 WHEN 'hybrid' THEN 1 WHEN 'unknown' THEN 2 ELSE 3 END`,
+      ),
+      desc(jobs.postedAt),
+      desc(jobs.id),
+    ];
+  } else if (input.sort === "newest") {
     orderByClause = [desc(jobs.postedAt), desc(jobs.id)];
   } else if (input.sort === "salary_desc") {
     orderByClause = [
@@ -454,11 +667,11 @@ function mergeInputIntoInterests(
   }
   if (input.exp) {
     merged.experienceLevels =
-      input.exp === "beginner" ? ["internship", "entry"] : [input.exp];
+      input.exp === "beginner" ? ["internship", "fresher"] : [input.exp];
   }
   if (input.exps && input.exps.length > 0) {
     merged.experienceLevels = input.exps.flatMap((exp) =>
-      exp === "beginner" ? ["internship", "entry"] : [exp],
+      exp === "beginner" ? ["internship", "fresher"] : [exp],
     );
   }
   merged.salaryOnly = input.salaryOnly || interests.salaryOnly;
@@ -645,6 +858,11 @@ export async function applyIngestBatch(
             postedAt: sql`excluded.posted_at`,
             lastSeenAt: sql`excluded.last_seen_at`,
             isActive: sql`excluded.is_active`,
+            canonicalKey: sql`excluded.canonical_key`,
+            yearsMin: sql`excluded.years_min`,
+            yearsMax: sql`excluded.years_max`,
+            qualityScore: sql`excluded.quality_score`,
+            intelligenceJson: sql`excluded.intelligence_json`,
           },
         }),
     );
@@ -794,6 +1012,11 @@ function toJobRow(job: IngestJob): NewJobRow {
     firstSeenAt: job.first_seen_at,
     lastSeenAt: job.last_seen_at,
     isActive: job.is_active,
+    canonicalKey: job.canonical_key,
+    yearsMin: job.years_min ?? null,
+    yearsMax: job.years_max ?? null,
+    qualityScore: job.quality_score,
+    intelligenceJson: job.intelligence_json,
   };
 }
 

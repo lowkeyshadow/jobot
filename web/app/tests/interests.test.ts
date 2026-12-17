@@ -55,6 +55,11 @@ function makeJob(overrides: Partial<JobRow> = {}): JobRow {
     firstSeenAt: isoAt(FIXED_NOW, 30 * DAY_MS),
     lastSeenAt: isoAt(FIXED_NOW, 30 * DAY_MS),
     isActive: true,
+    canonicalKey: "",
+    yearsMin: null,
+    yearsMax: null,
+    qualityScore: 70,
+    intelligenceJson: "{}",
     ...overrides,
   };
 }

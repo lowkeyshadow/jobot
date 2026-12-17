@@ -29,7 +29,12 @@ CREATE TABLE IF NOT EXISTS jobs (
   last_seen_at TEXT NOT NULL,                       -- ISO-8601 UTC timestamp
   is_active INTEGER NOT NULL DEFAULT 1,             -- 1 = active, 0 = expired (>14d unseen)
   experience_level TEXT NOT NULL DEFAULT 'unspecified', -- internship | entry | junior_mid | mid | senior | unspecified
-  description_key TEXT NOT NULL DEFAULT ''          -- Optional R2 object key (e.g. jobs/<content_hash>.html)
+  description_key TEXT NOT NULL DEFAULT '',         -- Optional R2 object key (e.g. jobs/<content_hash>.html)
+  canonical_key TEXT NOT NULL DEFAULT '',           -- Cross-source deduplication fingerprint
+  years_min INTEGER,                                -- Extracted minimum years of experience
+  years_max INTEGER,                                -- Extracted maximum years of experience
+  quality_score INTEGER NOT NULL DEFAULT 70,        -- 0..100 listing quality & reliability score
+  intelligence_json TEXT NOT NULL DEFAULT '{}'      -- Required/optional skills, education, salary status, flags
 );
 
 CREATE INDEX IF NOT EXISTS idx_jobs_active_posted ON jobs (is_active, posted_at DESC);
@@ -48,6 +53,8 @@ CREATE INDEX IF NOT EXISTS idx_jobs_active_remote_first ON jobs (
 );
 CREATE INDEX IF NOT EXISTS idx_jobs_company_lower_first_seen ON jobs (lower(company), first_seen_at);
 CREATE INDEX IF NOT EXISTS idx_jobs_active_company_slug_lower ON jobs (is_active, lower(company_slug));
+CREATE INDEX IF NOT EXISTS idx_jobs_active_canonical ON jobs (is_active, canonical_key);
+CREATE INDEX IF NOT EXISTS idx_jobs_active_quality_posted ON jobs (is_active, quality_score DESC, posted_at DESC);
 
 -- External-content FTS5 index synced via triggers (avoids full-table LIKE scans)
 CREATE VIRTUAL TABLE IF NOT EXISTS jobs_fts USING fts5(
@@ -253,3 +260,67 @@ CREATE TABLE IF NOT EXISTS oauth_access_tokens (
 
 CREATE INDEX IF NOT EXISTS idx_oauth_tokens_user ON oauth_access_tokens (user_id, revoked_at);
 CREATE INDEX IF NOT EXISTS idx_oauth_tokens_prev_refresh ON oauth_access_tokens (previous_refresh_token_hash);
+
+CREATE TABLE IF NOT EXISTS candidate_profiles (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  is_default INTEGER NOT NULL DEFAULT 0,
+  target_titles_json TEXT NOT NULL DEFAULT '[]',
+  roles_json TEXT NOT NULL DEFAULT '[]',
+  work_modes_json TEXT NOT NULL DEFAULT '[]',
+  regions_json TEXT NOT NULL DEFAULT '[]',
+  preferred_locations_json TEXT NOT NULL DEFAULT '[]',
+  experience_levels_json TEXT NOT NULL DEFAULT '[]',
+  years_experience REAL NOT NULL DEFAULT 0,
+  education_level TEXT NOT NULL DEFAULT 'bachelors',
+  degree TEXT NOT NULL DEFAULT '',
+  graduation_year INTEGER,
+  skills_json TEXT NOT NULL DEFAULT '[]',
+  excluded_skills_json TEXT NOT NULL DEFAULT '[]',
+  projects_json TEXT NOT NULL DEFAULT '[]',
+  experience_json TEXT NOT NULL DEFAULT '[]',
+  links_json TEXT NOT NULL DEFAULT '{}',
+  resume_text TEXT NOT NULL DEFAULT '',
+  salary_min INTEGER,
+  salary_currency TEXT NOT NULL DEFAULT 'USD',
+  salary_only INTEGER NOT NULL DEFAULT 0,
+  work_auth_json TEXT NOT NULL DEFAULT '{}',
+  companies_json TEXT NOT NULL DEFAULT '[]',
+  completeness INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_candidate_profiles_user ON candidate_profiles (user_id, is_default DESC, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS job_applications (
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  job_id TEXT NOT NULL,
+  profile_id TEXT,
+  stage TEXT NOT NULL DEFAULT 'shortlisted',
+  applied_at TEXT,
+  follow_up_at TEXT,
+  recruiter_name TEXT NOT NULL DEFAULT '',
+  recruiter_contact TEXT NOT NULL DEFAULT '',
+  notes TEXT NOT NULL DEFAULT '',
+  rejection_reason TEXT NOT NULL DEFAULT '',
+  job_snapshot_json TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (user_id, job_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_job_applications_user_stage ON job_applications (user_id, stage, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS job_feedback (
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  job_id TEXT NOT NULL,
+  signal TEXT NOT NULL,
+  metadata_json TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (user_id, job_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_job_feedback_user ON job_feedback (user_id, updated_at DESC);

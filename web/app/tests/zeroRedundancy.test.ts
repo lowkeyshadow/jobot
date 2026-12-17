@@ -169,15 +169,16 @@ describe("zero redundancy and semantic tokens", () => {
       expect(rendered.params).toContain("entry");
     });
 
-    it("groups beginner exp into an IN clause over entry-level tiers", async () => {
+    it("groups beginner exp into an IN clause over internship and fresher tiers", async () => {
       await run("newest", { exp: "beginner" });
       expect(whereCalls.length).toBeGreaterThan(0);
       const rendered = dialect.sqlToQuery(whereCalls[0] as SQL);
       expect(rendered.sql).toContain("experience_level");
       expect(rendered.sql).toContain("in (");
       expect(rendered.params).toEqual(
-        expect.arrayContaining(["internship", "entry"]),
+        expect.arrayContaining(["internship", "fresher"]),
       );
+      expect(rendered.params).not.toContain("entry");
       expect(rendered.params).not.toContain("junior_mid");
     });
 

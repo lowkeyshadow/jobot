@@ -53,16 +53,16 @@ const sampleFilters: RadarFilters = {
 };
 
 describe("starter radars", () => {
-  it("ships exactly three built-in presets with unique ids", () => {
-    expect(STARTER_RADARS).toHaveLength(3);
-    expect(new Set(STARTER_RADARS.map((radar) => radar.id)).size).toBe(3);
+  it("ships four built-in presets with unique ids", () => {
+    expect(STARTER_RADARS).toHaveLength(4);
+    expect(new Set(STARTER_RADARS.map((radar) => radar.id)).size).toBe(4);
     expect(STARTER_RADARS.every((radar) => radar.builtin)).toBe(true);
   });
 
   it("is SSR-safe when no storage is available", () => {
     expect(getBrowserStorage()).toBeNull();
     expect(() => getRadars(null)).not.toThrow();
-    expect(getRadars(null)).toHaveLength(3);
+    expect(getRadars(null)).toHaveLength(4);
     expect(loadCustomRadars(null)).toEqual([]);
     expect(loadSavedIds(null).size).toBe(0);
     expect(loadHiddenIds(null).size).toBe(0);
@@ -75,10 +75,10 @@ describe("radar persistence", () => {
     const radar = addRadar(sampleFilters, "My radar", storage);
 
     const radars = getRadars(storage);
-    expect(radars).toHaveLength(4);
-    expect(radars[3]?.id).toBe(radar.id);
-    expect(radars[3]?.builtin).toBe(false);
-    expect(radars[3]?.filters).toEqual(sampleFilters);
+    expect(radars).toHaveLength(5);
+    expect(radars[4]?.id).toBe(radar.id);
+    expect(radars[4]?.builtin).toBe(false);
+    expect(radars[4]?.filters).toEqual(sampleFilters);
   });
 
   it("removes only custom radars", () => {
@@ -89,10 +89,10 @@ describe("radar persistence", () => {
       STARTER_RADARS[0]?.id ?? "",
       storage,
     );
-    expect(afterBuiltinDelete).toHaveLength(4);
+    expect(afterBuiltinDelete).toHaveLength(5);
 
     const afterCustomDelete = removeRadar(radar.id, storage);
-    expect(afterCustomDelete).toHaveLength(3);
+    expect(afterCustomDelete).toHaveLength(4);
   });
 
   it("ignores malformed persisted data", () => {

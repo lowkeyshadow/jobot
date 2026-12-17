@@ -7,6 +7,23 @@ import {
   useRevalidator,
 } from "react-router";
 import { FilterBar, ResetFiltersButton } from "../components/FilterBar";
+import { applyNaturalLanguageQuery, type ParsedNaturalLanguageQuery } from "../lib/nlQuery";
+import {
+  listUserFeedback,
+  loadFeedbackAdjustments,
+  type JobFeedbackSignal,
+} from "../lib/feedback";
+import { getDefaultCandidateProfile } from "../lib/profiles";
+import {
+  listApplications,
+  type JobApplicationRecord,
+  type PipelineStage,
+} from "../lib/pipeline";
+import {
+  scoreJobForCandidate,
+  type CandidateProfile,
+  type JobMatchScore,
+} from "../lib/matching";
 import { HeaderBar, type HeaderUser } from "../components/HeaderBar";
 import { JobDetailInspector } from "../components/JobDetailInspector";
 import { JobList } from "../components/JobList";
@@ -152,11 +169,15 @@ interface Filters {
   excludeTags?: string[];
   tagMode?: "all" | "any";
   minSalary?: number;
+  queries?: string[];
+  locations?: string[];
+  nl: boolean;
+  minMatchScore?: number;
 }
 
 export async function loader({ request, context }: Route.LoaderArgs) {
   const url = new URL(request.url);
-  const input = parseJobsQuery(url.searchParams);
+  let input = parseJobsQuery(url.searchParams);
   const env = context.cloudflare.env;
   const db = getDb(env.DB);
   const session = await getSessionFromRequest(
@@ -164,6 +185,27 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     env,
     context.cloudflare.ctx,
   );
+
+  let parsedQuery: ParsedNaturalLanguageQuery | null = null;
+  if (input.nl === true) {
+    const applied = applyNaturalLanguageQuery(input, input.q ?? "");
+    input = applied.input;
+    parsedQuery = applied.parsedQuery;
+  }
+  const minMatchScoreRaw =
+    url.searchParams.get("min_match_score") ??
+    url.searchParams.get("minMatchScore");
+  let minMatchScore: number | undefined;
+  if (minMatchScoreRaw) {
+    const parsedMinMatchScore = Number.parseInt(minMatchScoreRaw, 10);
+    if (
+      Number.isFinite(parsedMinMatchScore) &&
+      parsedMinMatchScore >= 0 &&
+      parsedMinMatchScore <= 100
+    ) {
+      minMatchScore = parsedMinMatchScore;
+    }
+  }
 
   let result: Awaited<ReturnType<typeof queryJobs>>;
   let telemetry: Awaited<ReturnType<typeof getRadarTelemetry>>;
@@ -187,6 +229,56 @@ export async function loader({ request, context }: Route.LoaderArgs) {
       session ? loadUserSyncState(env, session.user.id) : Promise.resolve(null),
       session ? loadUserInterests(env, session.user.id) : Promise.resolve(null),
     ]);
+  }
+
+  let matchScores: Record<string, JobMatchScore> | null = null;
+  let pipelineStages: Record<string, PipelineStage> | null = null;
+  let applications: JobApplicationRecord[] | null = null;
+  let activeProfile: CandidateProfile | null = null;
+  const feedbackByJob: Record<string, JobFeedbackSignal> = {};
+
+  if (session) {
+    const [profile, adjustments, apps, feedbackRecords] = await Promise.all([
+      getDefaultCandidateProfile(env, session.user.id),
+      loadFeedbackAdjustments(env, session.user.id),
+      listApplications(env, session.user.id),
+      listUserFeedback(env, session.user.id),
+    ]);
+    activeProfile = profile;
+    applications = apps;
+    matchScores = {};
+    for (const job of result.jobs) {
+      matchScores[job.id] = scoreJobForCandidate(job, profile, {
+        feedbackAdjustments: adjustments,
+      });
+    }
+    pipelineStages = {};
+    for (const application of apps) {
+      pipelineStages[application.jobId] = application.stage;
+    }
+    for (const record of feedbackRecords) {
+      feedbackByJob[record.jobId] = record.signal;
+    }
+  }
+
+  if (minMatchScore != null && matchScores) {
+    result.jobs = result.jobs.filter(
+      (job) => (matchScores![job.id]?.overallMatch ?? 0) >= minMatchScore,
+    );
+  }
+
+  if (input.sort === "best_match" && matchScores) {
+    const ordered = result.jobs
+      .map((job, index) => ({ job, index }))
+      .sort((a, b) => {
+        const left = matchScores![a.job.id]?.rankingScore ?? 0;
+        const right = matchScores![b.job.id]?.rankingScore ?? 0;
+        if (right !== left) {
+          return right - left;
+        }
+        return a.index - b.index;
+      });
+    result.jobs = ordered.map((entry) => entry.job);
   }
 
   const hasInterests = Boolean(
@@ -215,6 +307,10 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     excludeTags: input.excludeTags,
     tagMode: input.tagMode,
     minSalary: input.minSalary,
+    queries: input.queries ?? [],
+    locations: input.locations ?? [],
+    nl: parsedQuery !== null,
+    minMatchScore,
   };
 
   return {
@@ -227,6 +323,12 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     accountDeleted: url.searchParams.get("account_deleted") === "1",
     hasInterests,
     interestSummary,
+    parsedQuery,
+    matchScores,
+    pipelineStages,
+    applications,
+    activeProfile,
+    feedbackByJob,
   };
 }
 
@@ -269,6 +371,11 @@ export default function Home({ loaderData }: Route.ComponentProps) {
     accountDeleted,
     hasInterests,
     interestSummary,
+    parsedQuery,
+    matchScores,
+    applications,
+    activeProfile,
+    feedbackByJob: initialFeedbackByJob,
   } = loaderData;
 
   const navigate = useNavigate();
@@ -303,7 +410,61 @@ export default function Home({ loaderData }: Route.ComponentProps) {
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [noticeDismissed, setNoticeDismissed] = useState(false);
   const [facets, setFacets] = useState<JobFacets | null>(null);
+  const [applicationsByJobId, setApplicationsByJobId] = useState<
+    Record<string, JobApplicationRecord | null>
+  >(() => {
+    const map: Record<string, JobApplicationRecord | null> = {};
+    for (const application of applications ?? []) {
+      map[application.jobId] = application;
+    }
+    return map;
+  });
+  const [feedbackByJob, setFeedbackByJob] = useState<
+    Record<string, JobFeedbackSignal | null>
+  >(() => ({ ...(initialFeedbackByJob ?? {}) }));
   const facetsReadyRef = useRef(false);
+
+  useEffect(() => {
+    const map: Record<string, JobApplicationRecord | null> = {};
+    for (const application of applications ?? []) {
+      map[application.jobId] = application;
+    }
+    setApplicationsByJobId(map);
+  }, [applications]);
+
+  useEffect(() => {
+    setFeedbackByJob({ ...(initialFeedbackByJob ?? {}) });
+  }, [initialFeedbackByJob]);
+
+  const pipelineStages = useMemo(() => {
+    const map: Record<string, PipelineStage> = {};
+    for (const [jobId, application] of Object.entries(applicationsByJobId)) {
+      if (application) {
+        map[jobId] = application.stage;
+      }
+    }
+    return map;
+  }, [applicationsByJobId]);
+
+  const handleApplicationChange = useCallback(
+    (jobId: string, application: JobApplicationRecord | null) => {
+      setApplicationsByJobId((previous) => ({
+        ...previous,
+        [jobId]: application,
+      }));
+    },
+    [],
+  );
+
+  const handleFeedbackChange = useCallback(
+    (jobId: string, signal: JobFeedbackSignal | null) => {
+      setFeedbackByJob((previous) => ({
+        ...previous,
+        [jobId]: signal,
+      }));
+    },
+    [],
+  );
 
   const loadFacets = useCallback(async () => {
     if (facetsReadyRef.current) {
@@ -457,6 +618,9 @@ export default function Home({ loaderData }: Route.ComponentProps) {
       excludeTags: filters.excludeTags,
       tagMode: filters.tagMode,
       minSalary: filters.minSalary,
+      queries: filters.queries ?? [],
+      locations: filters.locations ?? [],
+      minMatchScore: filters.minMatchScore,
       days: filters.days,
       salaryOnly: filters.salaryOnly,
     }),
@@ -475,6 +639,7 @@ export default function Home({ loaderData }: Route.ComponentProps) {
       filters.excludeTags,
       filters.tagMode,
       filters.minSalary,
+      filters.minMatchScore,
       filters.days,
       filters.salaryOnly,
     ],
@@ -818,6 +983,8 @@ export default function Home({ loaderData }: Route.ComponentProps) {
         facets={facets}
         loadFacets={loadFacets}
         initialTotal={total}
+        parsedQuery={parsedQuery}
+        nl={filters.nl}
       />
 
       <main className="mx-auto grid w-full max-w-[1600px] grid-cols-1 gap-3 px-3 pb-10 pt-3 sm:px-5 lg:grid-cols-[minmax(0,1fr)_minmax(22rem,28rem)] lg:items-start">
@@ -847,6 +1014,8 @@ export default function Home({ loaderData }: Route.ComponentProps) {
               onInspect={inspectJob}
               onToggleSave={toggleSave}
               onToggleHide={hideJob}
+              matchScores={matchScores ?? undefined}
+              pipelineStages={pipelineStages}
             />
           ) : (
             <EmptyState
@@ -876,6 +1045,23 @@ export default function Home({ loaderData }: Route.ComponentProps) {
           onClose={() => setInspectorOpen(false)}
           onToggleSave={toggleSave}
           onToggleHide={hideJob}
+          matchScore={
+            selectedJob && matchScores
+              ? (matchScores[selectedJob.id] ?? null)
+              : null
+          }
+          application={
+            selectedJob
+              ? (applicationsByJobId[selectedJob.id] ?? null)
+              : null
+          }
+          feedbackSignal={
+            selectedJob ? (feedbackByJob[selectedJob.id] ?? null) : null
+          }
+          activeProfile={activeProfile ?? null}
+          signedIn={signedIn}
+          onApplicationChange={handleApplicationChange}
+          onFeedbackChange={handleFeedbackChange}
         />
       </main>
     </div>
@@ -1018,11 +1204,22 @@ function pageHref(targetPage: number, filters: Filters): string {
   if (filters.minSalary != null && filters.minSalary > 0) {
     params.set("min_salary", String(filters.minSalary));
   }
+  if (filters.queries && filters.queries.length > 0) {
+    params.set("queries", filters.queries.join(","));
+  }
+  if (filters.locations && filters.locations.length > 0) {
+    params.set("locations", filters.locations.join(","));
+  }
+  if (filters.minMatchScore != null && filters.minMatchScore > 0) {
+    params.set("min_match_score", String(filters.minMatchScore));
+  }
+  if (filters.nl) params.set("nl", "1");
   if (filters.days) params.set("days", String(filters.days));
   if (filters.salaryOnly) params.set("salary", "1");
   if (filters.interests) params.set("interests", "1");
   if (filters.sort === "newest") params.set("sort", "newest");
   else if (filters.sort === "salary_desc") params.set("sort", "salary_desc");
+  else if (filters.sort === "best_match") params.set("sort", "best_match");
   if (targetPage > 1) params.set("page", String(targetPage));
   const query = params.toString();
   return query ? `/?${query}` : "/";

@@ -1,0 +1,939 @@
+import type { JobRow } from "../db/schema";
+import { parseJobIntelligence } from "../db/queries";
+import type { FeedbackProfileAdjustments } from "./feedback";
+import type { UserInterests } from "./interests";
+import {
+  evaluateSkillCoverage,
+  normalizeSkill,
+  type AdjacentSkill,
+} from "./skillGraph";
+import type {
+  ExperienceLevel,
+  Region,
+  RoleCategory,
+  WorkMode,
+} from "./validation";
+
+export type SkillLevel = "beginner" | "intermediate" | "advanced";
+
+export interface CandidateSkill {
+  name: string;
+  level: SkillLevel;
+  years?: number;
+}
+
+export interface CandidateProject {
+  name: string;
+  summary: string;
+  tech: string[];
+  url?: string;
+}
+
+export interface CandidateExperience {
+  role: string;
+  company: string;
+  duration: string;
+  summary: string;
+  type: "internship" | "fulltime" | "freelance";
+}
+
+export interface CandidateProfile {
+  id: string;
+  name: string;
+  isDefault: boolean;
+  targetTitles: string[];
+  roles: RoleCategory[];
+  workModes: WorkMode[];
+  regions: Region[];
+  preferredLocations: string[];
+  experienceLevels: ExperienceLevel[];
+  yearsExperience: number;
+  educationLevel: string;
+  degree: string;
+  graduationYear: number | null;
+  skills: CandidateSkill[];
+  excludedSkills: string[];
+  projects: CandidateProject[];
+  experience: CandidateExperience[];
+  links: Record<string, string>;
+  resumeText: string;
+  salaryMin: number | null;
+  salaryCurrency: string;
+  salaryOnly: boolean;
+  workAuth: Record<string, unknown>;
+  companies: string[];
+  completeness: number;
+}
+
+export type EligibilityStatus = "eligible" | "stretch" | "ineligible";
+
+export interface FeedbackAdjustment {
+  jobId?: string;
+  signal:
+    | "like"
+    | "dislike"
+    | "applied"
+    | "hidden"
+    | "saved"
+    | "not_interested"
+    | string;
+  weight?: number;
+}
+
+export interface ScoreJobOptions {
+  now?: number;
+  feedback?: FeedbackAdjustment | null;
+  feedbackAdjustments?: FeedbackProfileAdjustments | null;
+  requiredSkills?: readonly string[];
+  optionalSkills?: readonly string[];
+  sourceReliability?: number;
+}
+
+export interface JobMatchScore {
+  overallMatch: number;
+  skillsMatch: number;
+  experienceMatch: number;
+  locationMatch: number;
+  eligibilityStatus: EligibilityStatus;
+  matchedSkills: string[];
+  adjacentSkills: AdjacentSkill[];
+  missingRequiredSkills: string[];
+  missingOptionalSkills: string[];
+  learnableMissingSkills: string[];
+  missingRequirements: string[];
+  reasons: string[];
+  rankingScore: number;
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const SENIOR_TITLE_PATTERN =
+  /\b(senior|sr\.?|staff|principal|lead|architect|manager|head)\b/i;
+const ENTRY_TITLE_PATTERN =
+  /\b(intern|internship|junior|jr\.?|entry|graduate|fresher|associate)\b/i;
+const MANAGEMENT_OR_NON_IC_TITLE_PATTERN =
+  /\b(engineering\s+manager|product\s+manager|program\s+manager|project\s+manager|manager|director|vp|vice\s+president|head\s+of|recruiter|talent\s+acquisition|sales|account\s+executive|chief|cto|ceo|founder)\b/i;
+const IC_ENGINEERING_ROLES = new Set<RoleCategory>([
+  "backend",
+  "frontend",
+  "fullstack",
+  "mobile",
+  "devops",
+  "ai_ml",
+  "security",
+  "data",
+]);
+
+export function isManagementOrNonIcTitle(title: string): boolean {
+  return MANAGEMENT_OR_NON_IC_TITLE_PATTERN.test(title);
+}
+
+export function isIcEngineeringProfile(profile: CandidateProfile): boolean {
+  const titles = profile.targetTitles
+    .map((title) => title.trim())
+    .filter(Boolean);
+  if (titles.length > 0) {
+    const allIc = titles.every(
+      (title) => !MANAGEMENT_OR_NON_IC_TITLE_PATTERN.test(title),
+    );
+    if (!allIc) {
+      return false;
+    }
+    if (profile.roles.length > 0) {
+      return profile.roles.every((role) => IC_ENGINEERING_ROLES.has(role));
+    }
+    return titles.some((title) =>
+      /\b(engineer|developer|programmer|scientist|analyst|architect|sde|swe)\b/i.test(
+        title,
+      ),
+    );
+  }
+  return (
+    profile.roles.length > 0 &&
+    profile.roles.every((role) => IC_ENGINEERING_ROLES.has(role))
+  );
+}
+
+const ROLE_LABELS: Record<RoleCategory, string> = {
+  backend: "Backend Developer",
+  frontend: "Frontend Developer",
+  fullstack: "Full Stack Developer",
+  mobile: "Mobile Developer",
+  devops: "DevOps Engineer",
+  ai_ml: "AI/ML Engineer",
+  security: "Security Engineer",
+  data: "Data Engineer",
+  product: "Product Manager",
+  other: "Software Engineer",
+};
+
+const SOURCE_RELIABILITY: Record<string, number> = {
+  greenhouse: 0.9,
+  lever: 0.9,
+  ashby: 0.9,
+  smartrecruiters: 0.88,
+  workable: 0.85,
+  rippling: 0.85,
+  recruitee: 0.82,
+  simplify_newgrad: 0.85,
+  simplify_internships: 0.85,
+  speedyapply: 0.8,
+  yc: 0.75,
+  hn: 0.7,
+  arbeitnow: 0.65,
+  jobicy: 0.65,
+  remoteok: 0.65,
+  wwr: 0.65,
+  remotive: 0.65,
+  himalayas: 0.68,
+  workingnomads: 0.62,
+  vanshb: 0.72,
+  cryptocurrencyjobs: 0.6,
+  cryptojobslist: 0.6,
+};
+
+const COMPLETENESS_WEIGHTS = {
+  targetTitles: 8,
+  roles: 6,
+  workModes: 4,
+  regions: 4,
+  preferredLocations: 4,
+  experienceLevels: 6,
+  yearsExperience: 6,
+  educationLevel: 4,
+  degree: 4,
+  graduationYear: 2,
+  skills: 16,
+  projects: 10,
+  experience: 8,
+  links: 4,
+  resumeText: 6,
+  salaryMin: 4,
+  workAuth: 2,
+  companies: 2,
+};
+
+function hasText(value: string | null | undefined): boolean {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+function hasLinks(links: Record<string, string>): boolean {
+  return Object.values(links).some((value) => hasText(value));
+}
+
+export function computeProfileCompleteness(profile: CandidateProfile): number {
+  const weights = COMPLETENESS_WEIGHTS;
+  let points = 0;
+
+  if (profile.targetTitles.length > 0) points += weights.targetTitles;
+  if (profile.roles.length > 0) points += weights.roles;
+  if (profile.workModes.length > 0) points += weights.workModes;
+  if (profile.regions.length > 0) points += weights.regions;
+  if (profile.preferredLocations.length > 0) points += weights.preferredLocations;
+  if (profile.experienceLevels.length > 0) points += weights.experienceLevels;
+  if (profile.yearsExperience > 0 || profile.experience.length > 0) {
+    points += weights.yearsExperience;
+  }
+  if (hasText(profile.educationLevel)) points += weights.educationLevel;
+  if (hasText(profile.degree)) points += weights.degree;
+  if (profile.graduationYear != null) points += weights.graduationYear;
+  if (profile.skills.length > 0) points += weights.skills;
+  if (profile.projects.length > 0) points += weights.projects;
+  if (profile.experience.length > 0) points += weights.experience;
+  if (hasLinks(profile.links)) points += weights.links;
+  if (profile.resumeText.trim().length > 20) points += weights.resumeText;
+  if (profile.salaryMin != null) points += weights.salaryMin;
+  if (Object.keys(profile.workAuth).length > 0) points += weights.workAuth;
+  if (profile.companies.length > 0) points += weights.companies;
+
+  return Math.max(0, Math.min(100, Math.round(points)));
+}
+
+export function profileFromInterests(interests: UserInterests): CandidateProfile {
+  const profile: CandidateProfile = {
+    id: "default",
+    name: "Default Profile",
+    isDefault: true,
+    targetTitles: interests.roles.map((role) => ROLE_LABELS[role]),
+    roles: [...interests.roles],
+    workModes: [...interests.workModes],
+    regions: [...interests.regions],
+    preferredLocations: [],
+    experienceLevels: [...interests.experienceLevels],
+    yearsExperience: 0,
+    educationLevel: "bachelors",
+    degree: "",
+    graduationYear: null,
+    skills: interests.skills.map((name) => ({
+      name,
+      level: "intermediate",
+    })),
+    excludedSkills: [...interests.excludedSkills],
+    projects: [],
+    experience: [],
+    links: {},
+    resumeText: "",
+    salaryMin: null,
+    salaryCurrency: "USD",
+    salaryOnly: interests.salaryOnly,
+    workAuth: {},
+    companies: [...interests.companies],
+    completeness: 0,
+  };
+  profile.completeness = computeProfileCompleteness(profile);
+  return profile;
+}
+
+function clamp(value: number, min = 0, max = 100): number {
+  return Math.max(min, Math.min(max, value));
+}
+
+function parseJobTags(tagsJson: string): string[] {
+  try {
+    const parsed: unknown = JSON.parse(tagsJson || "[]");
+    if (!Array.isArray(parsed)) {
+      return [];
+    }
+    return parsed
+      .filter((entry): entry is string => typeof entry === "string")
+      .map((entry) => entry.trim().toLowerCase())
+      .filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+function jobHasSalary(job: JobRow): boolean {
+  return job.salaryMin != null || job.salaryMax != null;
+}
+
+function candidateIsEarlyCareer(profile: CandidateProfile): boolean {
+  if (
+    profile.experienceLevels.some(
+      (level) =>
+        level === "internship" || level === "fresher" || level === "entry",
+    )
+  ) {
+    return true;
+  }
+  const hasFulltime = profile.experience.some(
+    (entry) => entry.type === "fulltime" || entry.type === "freelance",
+  );
+  const hasInternship = profile.experience.some(
+    (entry) => entry.type === "internship",
+  );
+  if (hasInternship && !hasFulltime) {
+    return true;
+  }
+  return profile.yearsExperience < 1 && !hasFulltime;
+}
+
+function levelStrength(level: SkillLevel): number {
+  if (level === "advanced") return 1;
+  if (level === "intermediate") return 0.95;
+  return 0.85;
+}
+
+function formatSkillList(skills: readonly string[]): string {
+  return skills
+    .slice(0, 4)
+    .map((skill) => skill.charAt(0).toUpperCase() + skill.slice(1))
+    .join("/");
+}
+
+function scoreSkills(
+  jobTags: readonly string[],
+  requiredSkills: readonly string[],
+  optionalSkills: readonly string[],
+  profile: CandidateProfile,
+): {
+  score: number;
+  coverage: ReturnType<typeof evaluateSkillCoverage>;
+} {
+  const coverage = evaluateSkillCoverage(
+    profile.skills.map((skill) => skill.name),
+    requiredSkills,
+    optionalSkills,
+    jobTags,
+  );
+
+  const levelBySkill = new Map<string, SkillLevel>();
+  for (const skill of profile.skills) {
+    const normalized = normalizeSkill(skill.name);
+    if (normalized) {
+      levelBySkill.set(normalized, skill.level);
+    }
+  }
+
+  const requiredSet = new Set(requiredSkills.map(normalizeSkill).filter(Boolean));
+  const optionalSet = new Set(optionalSkills.map(normalizeSkill).filter(Boolean));
+  const matchedSet = new Set(coverage.matchedSkills);
+  const adjacentByTarget = new Map(
+    coverage.adjacentSkills.map((entry) => [entry.skill, entry]),
+  );
+
+  const targetWeights = new Map<string, number>();
+  for (const skill of jobTags.map(normalizeSkill).filter(Boolean)) {
+    targetWeights.set(skill, Math.max(targetWeights.get(skill) ?? 0, 0.25));
+  }
+  for (const skill of optionalSet) {
+    targetWeights.set(skill, Math.max(targetWeights.get(skill) ?? 0, 0.6));
+  }
+  for (const skill of requiredSet) {
+    targetWeights.set(skill, 1);
+  }
+
+  let totalWeight = 0;
+  let gained = 0;
+  for (const [target, weight] of targetWeights) {
+    totalWeight += weight;
+    if (matchedSet.has(target)) {
+      const level = levelBySkill.get(target) ?? "intermediate";
+      gained += weight * levelStrength(level);
+    } else {
+      const adjacent = adjacentByTarget.get(target);
+      if (adjacent) {
+        gained += weight * adjacent.strength * 0.6;
+      }
+    }
+  }
+
+  const score =
+    totalWeight > 0 ? clamp((gained / totalWeight) * 100) : 60;
+
+  return { score: Math.round(score), coverage };
+}
+
+const EXPERIENCE_LEVEL_YEARS: Record<ExperienceLevel, number | null> = {
+  internship: 0,
+  fresher: 0,
+  entry: 1,
+  junior_mid: 2,
+  mid: 3.5,
+  senior: 5.5,
+  unspecified: null,
+};
+
+function experienceLevelAlignment(
+  jobLevel: ExperienceLevel,
+  candidateYears: number,
+): number | null {
+  const targetYears = EXPERIENCE_LEVEL_YEARS[jobLevel];
+  if (targetYears == null) {
+    return null;
+  }
+  const gap = targetYears - candidateYears;
+  if (gap <= 0) {
+    return Math.round(clamp(100 - Math.abs(gap) * 6, 40, 100));
+  }
+  return Math.round(clamp(100 - gap * 20, 15, 100));
+}
+
+function scoreExperience(
+  job: JobRow,
+  profile: CandidateProfile,
+  earlyCareer: boolean,
+  yearsMin: number | null,
+  yearsMax: number | null,
+): number {
+  let score = 70;
+
+  if (yearsMin != null) {
+    if (profile.yearsExperience >= yearsMin) {
+      score += 20;
+    } else {
+      const ratio = profile.yearsExperience / Math.max(yearsMin, 1);
+      score += 20 * ratio;
+      score -= Math.min(20, (yearsMin - profile.yearsExperience) * 4);
+    }
+  }
+  if (yearsMax != null && profile.yearsExperience > yearsMax + 2) {
+    score -= 10;
+  }
+
+  const jobLevel = job.experienceLevel as ExperienceLevel;
+  const alignment = experienceLevelAlignment(
+    jobLevel,
+    profile.yearsExperience,
+  );
+  const isEarlyLevel =
+    jobLevel === "internship" || jobLevel === "fresher" || jobLevel === "entry";
+
+  if (alignment != null && isEarlyLevel) {
+    return Math.round(clamp(alignment));
+  }
+
+  if (alignment != null) {
+    score = Math.round(score * 0.4 + alignment * 0.6);
+  } else if (profile.experienceLevels.includes(jobLevel)) {
+    score += 15;
+  }
+
+  if (SENIOR_TITLE_PATTERN.test(job.title) && earlyCareer) {
+    score -= 15;
+  }
+  if (ENTRY_TITLE_PATTERN.test(job.title) && earlyCareer) {
+    score += 8;
+  }
+
+  const internshipCount = profile.experience.filter(
+    (entry) => entry.type === "internship",
+  ).length;
+  score += Math.min(8, internshipCount * 4);
+
+  return Math.round(clamp(score));
+}
+
+function scoreLocation(job: JobRow, profile: CandidateProfile): number {
+  let score = 50;
+  const modes = profile.workModes;
+  const regions = profile.regions;
+  const jobLocation = job.location.toLowerCase();
+
+  if (modes.length > 0) {
+    if (modes.includes(job.workMode as WorkMode)) {
+      score += 20;
+    } else if (job.workMode === "remote") {
+      score += 8;
+    } else {
+      score -= 15;
+    }
+  } else if (job.workMode === "remote" || job.workMode === "hybrid") {
+    score += 10;
+  }
+
+  if (regions.length > 0) {
+    if (regions.includes(job.region as Region)) {
+      score += 20;
+    } else if (job.region === "global") {
+      score += 10;
+    } else {
+      score -= 20;
+    }
+  } else if (job.region === "global") {
+    score += 8;
+  }
+
+  if (profile.preferredLocations.length > 0) {
+    const matched = profile.preferredLocations.some((location) => {
+      const needle = location.trim().toLowerCase();
+      return needle.length > 0 && jobLocation.includes(needle);
+    });
+    if (matched) {
+      score += 20;
+    } else if (job.workMode === "remote") {
+      score += 6;
+    } else if (job.workMode === "onsite") {
+      score -= 20;
+    }
+  }
+
+  return Math.round(clamp(score));
+}
+
+function computeRecency(postedAt: string, now: number): number {
+  const postedMs = Date.parse(postedAt);
+  if (!Number.isFinite(postedMs)) {
+    return 4;
+  }
+  const days = Math.max(0, (now - postedMs) / DAY_MS);
+  return 8 * Math.exp(-days / 14);
+}
+
+function feedbackDelta(feedback: FeedbackAdjustment | null | undefined, jobId: string): number {
+  if (!feedback) {
+    return 0;
+  }
+  if (feedback.jobId && feedback.jobId !== jobId) {
+    return 0;
+  }
+  const baseWeight = feedback.weight ?? 1;
+  const signal = feedback.signal.toLowerCase();
+  let delta = 0;
+  if (signal === "applied") delta = 6;
+  else if (signal === "like" || signal === "saved") delta = 4;
+  else if (signal === "dislike" || signal === "hidden" || signal === "not_interested") {
+    delta = -8;
+  }
+  return delta * baseWeight;
+}
+
+function resolveSourceReliability(job: JobRow, override?: number): number {
+  if (typeof override === "number" && Number.isFinite(override)) {
+    return Math.max(0, Math.min(1, override));
+  }
+  return SOURCE_RELIABILITY[job.source] ?? 0.5;
+}
+
+function numberOrNull(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return value;
+  }
+  return null;
+}
+
+function feedbackMatchDelta(
+  adjustments: FeedbackProfileAdjustments | null | undefined,
+  job: JobRow,
+  jobTags: readonly string[],
+): { delta: number; notes: string[] } {
+  if (!adjustments) {
+    return { delta: 0, notes: [] };
+  }
+  let delta = 0;
+  const notes: string[] = [];
+
+  const specific = adjustments.perJobFeedback[job.id];
+  if (specific) {
+    if (specific === "relevant") {
+      delta += 6;
+      notes.push("Feedback: marked relevant");
+    } else {
+      const penalty: Record<string, number> = {
+        not_relevant: -12,
+        not_interested: -15,
+        wrong_tech: -12,
+        wrong_location: -8,
+        too_experienced: -6,
+        too_junior: -6,
+        already_applied: -8,
+      };
+      const value = penalty[specific] ?? -6;
+      delta += value;
+      notes.push(`Feedback: previously marked ${specific.replace(/_/g, " ")}`);
+    }
+  }
+
+  const normalizedTags = jobTags.map(normalizeSkill).filter(Boolean);
+  const tagSet = new Set(normalizedTags);
+  const penalizedHits = adjustments.penalizedTags
+    .map(normalizeSkill)
+    .filter((tag) => tag && tagSet.has(tag));
+  if (penalizedHits.length > 0) {
+    const penalty = Math.min(12, penalizedHits.length * 6);
+    delta -= penalty;
+    notes.push(`Feedback: penalized tags (${penalizedHits.join(", ")})`);
+  }
+  const boostedHits = adjustments.boostedTags
+    .map(normalizeSkill)
+    .filter((tag) => tag && tagSet.has(tag));
+  if (boostedHits.length > 0) {
+    const bonus = Math.min(6, boostedHits.length * 3);
+    delta += bonus;
+    notes.push(`Feedback: boosted tags (${boostedHits.join(", ")})`);
+  }
+
+  const company = (job.company || "").trim().toLowerCase();
+  const companySlug = (job.companySlug || "").trim().toLowerCase();
+  if (
+    company &&
+    adjustments.penalizedCompanies.some(
+      (entry) =>
+        entry === company || (companySlug && entry === companySlug),
+    )
+  ) {
+    delta -= 8;
+    notes.push(`Feedback: company muted (${job.company})`);
+  }
+
+  return { delta, notes };
+}
+
+export function scoreJobForCandidate(
+  job: JobRow,
+  profile: CandidateProfile,
+  options: ScoreJobOptions = {},
+): JobMatchScore {
+  const now = options.now ?? Date.now();
+  const earlyCareer = candidateIsEarlyCareer(profile);
+  const intelligence = parseJobIntelligence(job);
+  const jobTags = parseJobTags(job.tagsJson);
+
+  const requiredSkills = (
+    options.requiredSkills ??
+    (intelligence.requiredSkills.length > 0
+      ? intelligence.requiredSkills
+      : jobTags)
+  ).map(normalizeSkill).filter(Boolean);
+  const optionalSkills = (
+    options.optionalSkills ?? intelligence.optionalSkills
+  ).map(normalizeSkill).filter(Boolean);
+
+  const yearsMin =
+    numberOrNull(job.yearsMin) ??
+    numberOrNull(intelligence.raw.yearsMin) ??
+    numberOrNull(intelligence.raw.years_min);
+  const yearsMax =
+    numberOrNull(job.yearsMax) ??
+    numberOrNull(intelligence.raw.yearsMax) ??
+    numberOrNull(intelligence.raw.years_max);
+
+  const { score: skillsMatch, coverage } = scoreSkills(
+    jobTags,
+    requiredSkills,
+    optionalSkills,
+    profile,
+  );
+  let experienceMatch = scoreExperience(
+    job,
+    profile,
+    earlyCareer,
+    yearsMin,
+    yearsMax,
+  );
+  const feedbackAdjustments = options.feedbackAdjustments ?? null;
+  const experienceBias = feedbackAdjustments?.experienceBias ?? 0;
+  if (experienceBias !== 0) {
+    const isEntryLevel =
+      job.experienceLevel === "internship" ||
+      job.experienceLevel === "fresher" ||
+      job.experienceLevel === "entry";
+    const isSeniorLevel =
+      job.experienceLevel === "senior" || SENIOR_TITLE_PATTERN.test(job.title);
+    if (experienceBias > 0 && isSeniorLevel) {
+      experienceMatch = Math.round(clamp(experienceMatch + Math.min(8, experienceBias * 3)));
+    } else if (experienceBias > 0 && isEntryLevel) {
+      experienceMatch = Math.round(clamp(experienceMatch - Math.min(8, experienceBias * 3)));
+    } else if (experienceBias < 0 && isEntryLevel) {
+      experienceMatch = Math.round(clamp(experienceMatch + Math.min(8, -experienceBias * 3)));
+    } else if (experienceBias < 0 && isSeniorLevel) {
+      experienceMatch = Math.round(clamp(experienceMatch - Math.min(8, -experienceBias * 3)));
+    }
+  }
+  const locationMatch = scoreLocation(job, profile);
+
+  const missingRequirements: string[] = [];
+  const reasons: string[] = [];
+  let ineligible = false;
+  let stretch = false;
+
+  const excludedNormalized = new Set(
+    profile.excludedSkills.map(normalizeSkill).filter(Boolean),
+  );
+  const jobSkillSet = new Set(
+    [...jobTags, ...requiredSkills, ...optionalSkills]
+      .map(normalizeSkill)
+      .filter(Boolean),
+  );
+  const excludedHits = Array.from(excludedNormalized).filter((skill) =>
+    jobSkillSet.has(skill),
+  );
+  if (excludedHits.length > 0) {
+    ineligible = true;
+    missingRequirements.push(`Excluded skill present: ${excludedHits.join(", ")}`);
+    reasons.push(`Excluded skill: ${excludedHits.join(", ")}`);
+  }
+
+  if (yearsMin != null && profile.yearsExperience < yearsMin) {
+    const shortfall = yearsMin - profile.yearsExperience;
+    missingRequirements.push(
+      `${yearsMin}+ years required (candidate has ${profile.yearsExperience})`,
+    );
+    if (yearsMin >= 5) {
+      ineligible = true;
+      reasons.push(`Hard requirement unmet: ${yearsMin}+ years experience`);
+    } else if (shortfall > 0) {
+      stretch = true;
+      reasons.push(`Stretch: ${yearsMin}+ years preferred, candidate has ${profile.yearsExperience}`);
+    }
+  } else if (yearsMin != null && profile.yearsExperience >= yearsMin) {
+    reasons.push(`Experience meets ${yearsMin}+ year requirement`);
+  }
+
+  if (
+    (job.experienceLevel === "senior" || SENIOR_TITLE_PATTERN.test(job.title)) &&
+    earlyCareer
+  ) {
+    if (yearsMin != null && yearsMin >= 5) {
+      ineligible = true;
+    }
+    stretch = true;
+    missingRequirements.push("Senior-level role vs early-career profile");
+    reasons.push("Stretch: senior-level role for early-career profile");
+  }
+  if (
+    (job.experienceLevel === "internship" ||
+      job.experienceLevel === "fresher" ||
+      job.experienceLevel === "entry") &&
+    earlyCareer
+  ) {
+    reasons.push(`Early-career friendly role (${job.experienceLevel})`);
+  }
+
+  if (yearsMax != null && profile.yearsExperience > yearsMax + 2) {
+    stretch = true;
+    reasons.push(`Stretch: over qualified (max ${yearsMax} years)`);
+  }
+
+  if (profile.salaryOnly && !jobHasSalary(job)) {
+    stretch = true;
+    missingRequirements.push("Salary not disclosed");
+    reasons.push("Stretch: salary not disclosed but profile requires salary");
+  }
+
+  if (
+    profile.roles.length > 0 &&
+    !profile.roles.includes(job.roleCategory as RoleCategory)
+  ) {
+    const related =
+      (profile.roles.includes("fullstack") &&
+        (job.roleCategory === "frontend" || job.roleCategory === "backend")) ||
+      (job.roleCategory === "fullstack" &&
+        (profile.roles.includes("frontend") ||
+          profile.roles.includes("backend")));
+    if (!related) {
+      stretch = true;
+      reasons.push(`Role differs from target roles (${job.roleCategory})`);
+    }
+  }
+
+  const jobTitle = `${job.title} ${job.roleCategory === "product" ? "Product Manager" : ""}`;
+  if (isIcEngineeringProfile(profile) && isManagementOrNonIcTitle(jobTitle)) {
+    ineligible = true;
+    missingRequirements.push("Management or non-IC role for IC engineering profile");
+    reasons.push(
+      `Not a fit: ${job.title} is a management/non-IC role for an IC engineering profile`,
+    );
+  }
+
+  const eligibilityStatus: EligibilityStatus = ineligible
+    ? "ineligible"
+    : stretch
+      ? "stretch"
+      : "eligible";
+
+  if (coverage.matchedSkills.length >= 2) {
+    const visible = coverage.matchedSkills.filter(
+      (skill) => !optionalSkills.includes(skill) && !requiredSkills.includes(skill),
+    );
+    const highlight = visible.length >= 2 ? visible : coverage.matchedSkills;
+    reasons.unshift(`Strong ${formatSkillList(highlight)} alignment`);
+  } else if (coverage.matchedSkills.length === 1) {
+    reasons.unshift(`Matched skill: ${coverage.matchedSkills[0]}`);
+  }
+
+  for (const adjacent of coverage.adjacentSkills) {
+    if (
+      requiredSkills.includes(adjacent.skill) ||
+      optionalSkills.includes(adjacent.skill)
+    ) {
+      reasons.push(
+        `Transferable: ${adjacent.matchedVia} → ${adjacent.skill}`,
+      );
+    }
+  }
+
+  if (coverage.learnableMissingSkills.length > 0) {
+    reasons.push(
+      `Easily learnable: ${coverage.learnableMissingSkills.join(", ")}`,
+    );
+  }
+  if (coverage.missingRequiredSkills.length > 0) {
+    reasons.push(`Missing required: ${coverage.missingRequiredSkills.join(", ")}`);
+  }
+  if (coverage.missingOptionalSkills.length > 0) {
+    reasons.push(`Missing optional: ${coverage.missingOptionalSkills.join(", ")}`);
+  }
+
+  if (locationMatch >= 80) {
+    if (job.workMode === "remote" && job.region === "india") {
+      reasons.push("Remote India compatible");
+    } else {
+      reasons.push(`Location compatible (${job.location})`);
+    }
+  } else if (locationMatch < 45) {
+    reasons.push(`Location mismatch (${job.location})`);
+  }
+
+  const feedback = feedbackMatchDelta(feedbackAdjustments, job, jobTags);
+  if (feedback.notes.length > 0) {
+    reasons.push(...feedback.notes);
+  }
+  let overallMatch = clamp(
+    Math.round(
+      skillsMatch * 0.55 + experienceMatch * 0.25 + locationMatch * 0.2,
+    ) + feedback.delta,
+  );
+  if (eligibilityStatus === "stretch") {
+    overallMatch = Math.min(overallMatch, 75);
+  } else if (eligibilityStatus === "ineligible") {
+    overallMatch = Math.min(overallMatch, 45);
+  }
+  overallMatch = Math.max(0, overallMatch);
+
+  const qualityScore =
+    typeof job.qualityScore === "number" ? clamp(job.qualityScore) : 70;
+  const reliability = resolveSourceReliability(job, options.sourceReliability);
+  const eligibilityComponent =
+    eligibilityStatus === "eligible"
+      ? 12
+      : eligibilityStatus === "stretch"
+        ? 5
+        : 0;
+  const feedbackComponent = feedbackDelta(options.feedback, job.id) + feedback.delta;
+  const rankingScore = Math.round(
+    clamp(
+      overallMatch * 0.45 +
+        eligibilityComponent +
+        computeRecency(job.postedAt, now) +
+        (locationMatch / 100) * 8 +
+        (experienceMatch / 100) * 8 +
+        (qualityScore / 100) * 8 +
+        reliability * 5 +
+        feedbackComponent,
+    ),
+  );
+
+  return {
+    overallMatch,
+    skillsMatch,
+    experienceMatch,
+    locationMatch,
+    eligibilityStatus,
+    matchedSkills: coverage.matchedSkills,
+    adjacentSkills: coverage.adjacentSkills,
+    missingRequiredSkills: coverage.missingRequiredSkills,
+    missingOptionalSkills: coverage.missingOptionalSkills,
+    learnableMissingSkills: coverage.learnableMissingSkills,
+    missingRequirements,
+    reasons: Array.from(new Set(reasons)),
+    rankingScore,
+  };
+}
+
+export function buildDefaultCandidateProfile(
+  overrides: Partial<CandidateProfile> = {},
+): CandidateProfile {
+  const base: CandidateProfile = {
+    id: "default",
+    name: "Default Profile",
+    isDefault: true,
+    targetTitles: [],
+    roles: [],
+    workModes: [],
+    regions: [],
+    preferredLocations: [],
+    experienceLevels: [],
+    yearsExperience: 0,
+    educationLevel: "bachelors",
+    degree: "",
+    graduationYear: null,
+    skills: [],
+    excludedSkills: [],
+    projects: [],
+    experience: [],
+    links: {},
+    resumeText: "",
+    salaryMin: null,
+    salaryCurrency: "USD",
+    salaryOnly: false,
+    workAuth: {},
+    companies: [],
+    completeness: 0,
+    ...overrides,
+  };
+  return {
+    ...base,
+    completeness:
+      overrides.completeness ?? computeProfileCompleteness(base),
+  };
+}

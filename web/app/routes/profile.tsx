@@ -37,6 +37,28 @@ import {
   type RadarFilters,
 } from "../lib/radars";
 import { SuperDetailedTagsModal } from "../components/SuperDetailedTagsModal";
+import { ProfileCareerTab } from "../components/ProfileCareerTab";
+import { ProfilePipelineTab } from "../components/ProfilePipelineTab";
+import {
+  loadFeedbackAdjustments,
+  type FeedbackProfileAdjustments,
+  type JobFeedbackSignal,
+} from "../lib/feedback";
+import {
+  scoreJobForCandidate,
+  type CandidateProfile,
+  type JobMatchScore,
+} from "../lib/matching";
+import {
+  getPipelineCounts,
+  listApplications,
+  type JobApplicationRecord,
+  type PipelineCounts,
+} from "../lib/pipeline";
+import {
+  getDefaultCandidateProfile,
+  listCandidateProfiles,
+} from "../lib/profiles";
 import {
   createUserApiKey,
   listUserApiKeys,
@@ -108,7 +130,15 @@ interface SignedInData {
   apiKeys: PublicApiKey[];
   oauthConnections: OAuthConnection[];
   mcpUrl: string;
+  profiles: CandidateProfile[];
+  defaultProfile: CandidateProfile;
+  applications: JobApplicationRecord[];
+  pipelineCounts: PipelineCounts;
+  feedbackAdjustments: FeedbackProfileAdjustments;
+  matchScores: Record<string, JobMatchScore>;
 }
+
+type ProfileTab = "settings" | "recommended" | "saved" | "profiles" | "pipeline";
 
 const ROLE_LABELS: Record<RoleCategory, string> = {
   backend: "Backend",
@@ -141,8 +171,9 @@ const REGION_LABELS: Record<string, string> = {
 };
 
 const EXPERIENCE_LABELS: Record<string, string> = {
-  beginner: "Fresher / 0-1 yrs & Intern",
+  beginner: "0 yrs (Fresher & Intern)",
   internship: "Internship",
+  fresher: "0 yrs / Fresher",
   entry: "0-1 yrs / Entry",
   junior_mid: "1-3 yrs",
   mid: "3-5 yrs",
@@ -202,15 +233,31 @@ export async function loader({ request, context }: Route.LoaderArgs) {
 
   const userId = session.user.id;
   const mcpUrl = `${url.origin}/mcp`;
-  const [savedJobs, interests, syncState, sessions, apiKeys, oauthConnections] =
-    await Promise.all([
-      loadUserSavedJobs(env, userId, { includeDescriptionHtml: false }),
-      loadUserInterests(env, userId),
-      loadUserSyncState(env, userId),
-      listUserSessions(env, userId),
-      listUserApiKeys(env, userId),
-      listUserOAuthConnections(env, userId),
-    ]);
+  const [
+    savedJobs,
+    interests,
+    syncState,
+    sessions,
+    apiKeys,
+    oauthConnections,
+    profiles,
+    defaultProfile,
+    applications,
+    pipelineCounts,
+    feedbackAdjustments,
+  ] = await Promise.all([
+    loadUserSavedJobs(env, userId, { includeDescriptionHtml: false }),
+    loadUserInterests(env, userId),
+    loadUserSyncState(env, userId),
+    listUserSessions(env, userId),
+    listUserApiKeys(env, userId),
+    listUserOAuthConnections(env, userId),
+    listCandidateProfiles(env, userId),
+    getDefaultCandidateProfile(env, userId),
+    listApplications(env, userId),
+    getPipelineCounts(env, userId),
+    loadFeedbackAdjustments(env, userId),
+  ]);
 
   const recommendationResult = hasConfiguredInterests(interests)
     ? await findInterestRecommendationsForUser(env, userId, {
@@ -219,6 +266,13 @@ export async function loader({ request, context }: Route.LoaderArgs) {
         radars: syncState.radars,
       })
     : { jobs: [], companies: [] };
+
+  const matchScores: Record<string, JobMatchScore> = {};
+  for (const entry of recommendationResult.jobs) {
+    matchScores[entry.job.id] = scoreJobForCandidate(entry.job, defaultProfile, {
+      feedbackAdjustments,
+    });
+  }
 
   context.cloudflare.ctx.waitUntil(markInterestsChecked(env, userId));
 
@@ -236,6 +290,12 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     apiKeys,
     oauthConnections,
     mcpUrl,
+    profiles,
+    defaultProfile,
+    applications,
+    pipelineCounts,
+    feedbackAdjustments,
+    matchScores,
   } satisfies SignedInData;
 }
 
@@ -288,7 +348,13 @@ export async function action({ request, context }: Route.ActionArgs) {
   const formData = await request.formData();
   const intent = String(formData.get("intent") ?? "");
   const tab = String(formData.get("tab") ?? "");
-  const validTabs = new Set(["settings", "recommended", "saved"]);
+  const validTabs = new Set([
+    "settings",
+    "recommended",
+    "saved",
+    "profiles",
+    "pipeline",
+  ]);
   const activeTab = validTabs.has(tab) ? tab : null;
 
   const redirectWithTab = (path: string) => {
@@ -408,9 +474,15 @@ export default function Profile({ loaderData }: Route.ComponentProps) {
   const revalidatedKeyRef = useRef<string | null>(null);
   const activeTheme = loaderData.user ? loaderData.syncState.theme : null;
 
-  const activeTab = (() => {
+  const activeTab: ProfileTab = (() => {
     const tab = searchParams.get("tab");
-    if (tab === "recommended" || tab === "saved" || tab === "settings") {
+    if (
+      tab === "recommended" ||
+      tab === "saved" ||
+      tab === "settings" ||
+      tab === "profiles" ||
+      tab === "pipeline"
+    ) {
       return tab;
     }
     if (location.hash === "#interests") {
@@ -419,7 +491,7 @@ export default function Profile({ loaderData }: Route.ComponentProps) {
     return "settings";
   })();
 
-  const setActiveTab = (tab: "settings" | "recommended" | "saved") => {
+  const setActiveTab = (tab: ProfileTab) => {
     setSearchParams({ tab }, { replace: true });
   };
 
@@ -481,7 +553,7 @@ export default function Profile({ loaderData }: Route.ComponentProps) {
       rawExps.add(exp);
     }
     const expandedExps = Array.from(rawExps).flatMap((e) =>
-      e === "beginner" ? ["internship", "entry"] : [e],
+      e === "beginner" ? ["internship", "fresher"] : [e],
     );
     setDraftExps(
       Array.from(
@@ -563,7 +635,18 @@ export default function Profile({ loaderData }: Route.ComponentProps) {
     apiKeys,
     oauthConnections,
     mcpUrl,
+    profiles,
+    defaultProfile,
+    applications,
+    pipelineCounts,
+    feedbackAdjustments,
+    matchScores,
   } = loaderData;
+
+  const pipelineTotal = Object.values(pipelineCounts).reduce(
+    (sum, value) => sum + value,
+    0,
+  );
 
   const [draftRoles, setDraftRoles] = useState<RoleCategory[]>(interests.roles);
   const [draftWorkModes, setDraftWorkModes] = useState<WorkMode[]>(
@@ -753,6 +836,38 @@ export default function Profile({ loaderData }: Route.ComponentProps) {
               {savedJobs.length}
             </span>
           </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "profiles"}
+            onClick={() => setActiveTab("profiles")}
+            className={`flex h-8 items-center gap-1.5 rounded-md px-3 font-mono text-[11px] font-medium ${
+              activeTab === "profiles"
+                ? "bg-surface-2 text-heading"
+                : "text-muted hover:text-heading"
+            }`}
+          >
+            Career Profiles
+            <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-accent-soft px-1.5 font-mono text-[10px] font-medium text-accent">
+              {profiles.length}
+            </span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "pipeline"}
+            onClick={() => setActiveTab("pipeline")}
+            className={`flex h-8 items-center gap-1.5 rounded-md px-3 font-mono text-[11px] font-medium ${
+              activeTab === "pipeline"
+                ? "bg-surface-2 text-heading"
+                : "text-muted hover:text-heading"
+            }`}
+          >
+            Pipeline
+            <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-accent-soft px-1.5 font-mono text-[10px] font-medium text-accent">
+              {pipelineTotal}
+            </span>
+          </button>
         </nav>
 
         {activeTab === "recommended" && (
@@ -814,7 +929,15 @@ export default function Profile({ loaderData }: Route.ComponentProps) {
             ) : (
               <ul className="m-0 list-none p-0">
                 {filteredRecommendations.map((entry) => (
-                  <RecommendationRow key={entry.job.id} entry={entry} activeTab={activeTab} />
+                  <RecommendationRow
+                    key={entry.job.id}
+                    entry={entry}
+                    activeTab={activeTab}
+                    matchScore={matchScores[entry.job.id]}
+                    feedbackSignal={
+                      feedbackAdjustments.perJobFeedback[entry.job.id]
+                    }
+                  />
                 ))}
               </ul>
             )}
@@ -842,6 +965,17 @@ export default function Profile({ loaderData }: Route.ComponentProps) {
               </ul>
             )}
           </section>
+        )}
+
+        {activeTab === "profiles" && (
+          <ProfileCareerTab profiles={profiles} defaultProfile={defaultProfile} />
+        )}
+
+        {activeTab === "pipeline" && (
+          <ProfilePipelineTab
+            applications={applications}
+            pipelineCounts={pipelineCounts}
+          />
         )}
 
         {activeTab === "settings" && (
@@ -1427,17 +1561,80 @@ function SignedOut({
   );
 }
 
+const FEEDBACK_CHIPS: Array<{
+  signal: JobFeedbackSignal;
+  label: string;
+}> = [
+  { signal: "relevant", label: "Relevant" },
+  { signal: "too_experienced", label: "Too Experienced" },
+  { signal: "too_junior", label: "Too Junior" },
+  { signal: "wrong_tech", label: "Wrong Tech" },
+  { signal: "wrong_location", label: "Wrong Location" },
+  { signal: "not_relevant", label: "Not Relevant" },
+];
+
 function RecommendationRow({
   entry,
   activeTab,
+  matchScore,
+  feedbackSignal,
 }: {
   entry: RecommendedJob;
-  activeTab: "settings" | "recommended" | "saved";
+  activeTab: ProfileTab;
+  matchScore?: JobMatchScore;
+  feedbackSignal?: JobFeedbackSignal;
 }) {
   const { job } = entry;
   const salary = formatSalary(job);
   const reasons = Array.from(new Set(entry.reasons));
   const isNew = entry.isNewSinceCheck || entry.isNewDiscovery;
+  const revalidator = useRevalidator();
+  const [shortlisted, setShortlisted] = useState(false);
+  const [shortlisting, setShortlisting] = useState(false);
+  const [feedbackBusy, setFeedbackBusy] = useState<JobFeedbackSignal | null>(
+    null,
+  );
+
+  const shortlist = async () => {
+    setShortlisting(true);
+    try {
+      const response = await fetch("/api/pipeline", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ jobId: job.id, stage: "shortlisted" }),
+      });
+      if (response.ok) {
+        setShortlisted(true);
+        void revalidator.revalidate();
+      }
+    } catch {
+      // Keep the row usable; the user can retry Shortlist.
+    } finally {
+      setShortlisting(false);
+    }
+  };
+
+  const sendFeedback = async (signal: JobFeedbackSignal) => {
+    setFeedbackBusy(signal);
+    try {
+      const response = await fetch("/api/feedback", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          jobId: job.id,
+          signal,
+          metadata: { source: "profile-recommended" },
+        }),
+      });
+      if (response.ok) {
+        void revalidator.revalidate();
+      }
+    } catch {
+      // Keep the row usable; the user can retry the chip.
+    } finally {
+      setFeedbackBusy(null);
+    }
+  };
 
   return (
     <li className="border-b border-hairline px-3 py-2.5 last:border-b-0">
@@ -1484,6 +1681,65 @@ function RecommendationRow({
         </div>
       ) : null}
 
+      {matchScore ? (
+        <div className="mt-2 rounded-md border border-hairline bg-surface px-2 py-2">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] tabular-nums">
+            <span className="text-accent">
+              Overall {matchScore.overallMatch}%
+            </span>
+            <span className="text-body">Skills {matchScore.skillsMatch}%</span>
+            <span className="text-body">
+              Experience {matchScore.experienceMatch}%
+            </span>
+            <span className="text-body">
+              Location {matchScore.locationMatch}%
+            </span>
+            <span className="text-body">
+              Eligibility: {matchScore.eligibilityStatus}
+            </span>
+          </div>
+          <p className="mt-1 text-xs text-body">
+            Missing required:{" "}
+            {matchScore.missingRequiredSkills.length > 0
+              ? matchScore.missingRequiredSkills.join(", ")
+              : "none"}
+          </p>
+          <p className="text-xs text-body">
+            Missing optional:{" "}
+            {matchScore.missingOptionalSkills.length > 0
+              ? matchScore.missingOptionalSkills.join(", ")
+              : "none"}
+          </p>
+          {matchScore.missingRequirements.length > 0 ? (
+            <p className="text-xs text-warn">
+              {matchScore.missingRequirements.join(" · ")}
+            </p>
+          ) : null}
+          {matchScore.reasons.length > 0 ? (
+            <div className="mt-1.5">
+              <p className="font-mono text-[10px] uppercase tracking-wide text-muted">
+                Match reasons
+              </p>
+              <div className="mt-1 flex flex-wrap gap-1">
+                {matchScore.reasons.map((reason) => (
+                  <span
+                    key={reason}
+                    className="rounded-sm bg-accent-soft px-1.5 py-0.5 font-mono text-[10px] text-accent"
+                  >
+                    {reason}
+                  </span>
+                ))}
+              </div>
+            </div>
+          ) : null}
+          {matchScore.matchedSkills.length > 0 ? (
+            <p className="mt-1 font-mono text-[10px] text-muted">
+              Matched skills: {matchScore.matchedSkills.join(", ")}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+
       <div className="mt-2 flex flex-wrap items-center gap-1.5">
         <a
           href={job.applyUrl}
@@ -1517,6 +1773,44 @@ function RecommendationRow({
             Dismiss
           </button>
         </Form>
+        <button
+          type="button"
+          disabled={shortlisting}
+          onClick={() => void shortlist()}
+          className="inline-flex h-7 items-center rounded-md border border-accent bg-accent-soft px-2.5 font-mono text-[11px] text-accent hover:bg-accent hover:text-accent-fg"
+        >
+          {shortlisting ? "Shortlisting…" : "Shortlist"}
+        </button>
+        {shortlisted ? (
+          <span className="font-mono text-[10px] text-accent" role="status">
+            Shortlisted
+          </span>
+        ) : null}
+      </div>
+
+      <div
+        className="mt-2 flex flex-wrap items-center gap-1"
+        aria-label="Recommendation feedback"
+      >
+        {FEEDBACK_CHIPS.map((chip) => {
+          const active = feedbackSignal === chip.signal;
+          return (
+            <button
+              key={chip.signal}
+              type="button"
+              aria-pressed={active}
+              disabled={feedbackBusy === chip.signal}
+              onClick={() => void sendFeedback(chip.signal)}
+              className={`inline-flex h-6 items-center rounded border px-2 font-mono text-[11px] ${
+                active
+                  ? "border-accent bg-accent-soft text-accent"
+                  : "border-hairline bg-surface-2 text-heading hover:bg-surface-hover"
+              }`}
+            >
+              {chip.label}
+            </button>
+          );
+        })}
       </div>
     </li>
   );
@@ -1612,7 +1906,7 @@ function SavedJobRow({
   activeTab,
 }: {
   entry: SavedJobEntry;
-  activeTab: "settings" | "recommended" | "saved";
+  activeTab: ProfileTab;
 }) {
   const { job } = entry;
   return (
@@ -1710,11 +2004,17 @@ function mergeRadarInterests(
     for (const region of filters.regions ?? []) {
       regions.add(region);
     }
-    if (filters.exp && filters.exp !== "beginner") {
+    if (filters.exp === "beginner") {
+      experienceLevels.add("internship");
+      experienceLevels.add("fresher");
+    } else if (filters.exp) {
       experienceLevels.add(filters.exp);
     }
     for (const exp of filters.exps ?? []) {
-      if (exp !== "beginner") {
+      if (exp === "beginner") {
+        experienceLevels.add("internship");
+        experienceLevels.add("fresher");
+      } else {
         experienceLevels.add(exp);
       }
     }
