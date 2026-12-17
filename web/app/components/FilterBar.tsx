@@ -124,12 +124,6 @@ export function FilterBar({
   );
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
-  const [modalMode, setModalMode] = useState<"include" | "exclude">("include");
-  const [modalDraftOverride, setModalDraftOverride] = useState<{
-    tags: string[];
-    excludeTags: string[];
-    tagMode: "all" | "any";
-  } | null>(null);
 
   const tagsKey = filters.tags.join(",");
   const excludeKey = (filters.excludeTags ?? []).join(",");
@@ -217,18 +211,10 @@ export function FilterBar({
     setDrawerOpen(true);
   }, [loadFacets]);
 
-  const openModal = useCallback(
-    (
-      mode: "include" | "exclude",
-      draft?: { tags: string[]; excludeTags: string[]; tagMode: "all" | "any" },
-    ) => {
-      loadFacets();
-      setModalMode(mode);
-      setModalDraftOverride(draft ?? null);
-      setModalOpen(true);
-    },
-    [loadFacets],
-  );
+  const openModal = useCallback(() => {
+    loadFacets();
+    setModalOpen(true);
+  }, [loadFacets]);
 
   const navigateWithFilters = useCallback(
     (next: RadarFilters) => {
@@ -254,16 +240,32 @@ export function FilterBar({
   );
 
   const applyModal = useCallback(
-    (next: Pick<RadarFilters, "tags" | "excludeTags" | "tagMode">) => {
+    (next: Pick<
+      RadarFilters,
+      | "tags"
+      | "excludeTags"
+      | "tagMode"
+      | "role"
+      | "roles"
+      | "region"
+      | "regions"
+      | "exp"
+      | "exps"
+    >) => {
       const merged: RadarFilters = {
         ...filters,
         tags: next.tags,
         excludeTags: next.excludeTags,
         tagMode: next.tagMode,
+        role: next.role,
+        roles: next.roles,
+        region: next.region,
+        regions: next.regions,
+        exp: next.exp,
+        exps: next.exps,
       };
       navigateWithFilters(merged);
       setModalOpen(false);
-      setModalDraftOverride(null);
     },
     [filters, navigateWithFilters],
   );
@@ -554,21 +556,7 @@ export function FilterBar({
           </span>
           <button
             type="button"
-            onClick={() => openModal("include")}
-            className="h-7 rounded-md border border-accent bg-accent-soft px-2 font-mono text-[11px] text-accent"
-          >
-            + With
-          </button>
-          <button
-            type="button"
-            onClick={() => openModal("exclude")}
-            className="h-7 rounded-md border border-danger bg-surface-2 px-2 font-mono text-[11px] text-danger"
-          >
-            - Without
-          </button>
-          <button
-            type="button"
-            onClick={() => openModal("include")}
+            onClick={openModal}
             className="h-7 rounded-md border border-hairline bg-surface-2 px-2 font-mono text-[11px] text-heading hover:bg-surface-hover"
           >
             # Super Detailed Tags
@@ -707,17 +695,15 @@ export function FilterBar({
           open={modalOpen}
           onClose={() => {
             setModalOpen(false);
-            setModalDraftOverride(null);
           }}
           onApply={applyModal}
           facets={facets}
           currentFilters={filters}
           sort={sort}
           useInterests={useInterests}
-          initialTags={modalDraftOverride?.tags ?? filters.tags}
-          initialExcludeTags={modalDraftOverride?.excludeTags ?? filters.excludeTags ?? []}
-          initialTagMode={modalDraftOverride?.tagMode ?? filters.tagMode ?? "all"}
-          initialMode={modalMode}
+          initialTags={filters.tags}
+          initialExcludeTags={filters.excludeTags ?? []}
+          initialTagMode={filters.tagMode ?? "all"}
           initialTotal={initialTotal}
         />
       ) : null}

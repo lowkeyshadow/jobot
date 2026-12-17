@@ -7,12 +7,31 @@ import {
   formatTagLabel,
 } from "../lib/tagTaxonomy";
 import { radarFiltersToSearchParams, type RadarFilters } from "../lib/radars";
-import type { SortOrder } from "../lib/validation";
+import {
+  EXP_FILTERS,
+  REGIONS,
+  ROLE_CATEGORIES,
+  type ExperienceFilter,
+  type Region,
+  type RoleCategory,
+  type SortOrder,
+} from "../lib/validation";
 
 interface SuperDetailedTagsModalProps {
   open: boolean;
   onClose: () => void;
-  onApply: (filters: Pick<RadarFilters, "tags" | "excludeTags" | "tagMode">) => void;
+  onApply: (filters: Pick<
+    RadarFilters,
+    | "tags"
+    | "excludeTags"
+    | "tagMode"
+    | "role"
+    | "roles"
+    | "region"
+    | "regions"
+    | "exp"
+    | "exps"
+  >) => void;
   facets: JobFacets | null;
   currentFilters: RadarFilters;
   sort: SortOrder;
@@ -20,8 +39,9 @@ interface SuperDetailedTagsModalProps {
   initialTags: string[];
   initialExcludeTags: string[];
   initialTagMode: "all" | "any";
-  initialMode: "include" | "exclude";
   initialTotal: number;
+  applyLabel?: string;
+  hideMatchMode?: boolean;
 }
 
 const TAG_ICONS: Record<string, JSX.Element> = {
@@ -37,12 +57,12 @@ const TAG_ICONS: Record<string, JSX.Element> = {
   ),
   server: (
     <svg className="h-3 w-3" fill="none" stroke="currentColor" strokeWidth="1.5" viewBox="0 0 24 24" aria-hidden="true">
-      <path strokeLinecap="round" strokeLinejoin="round" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2-2v12a2 2 0 002 2z" />
+      <path strokeLinecap="round" strokeLinejoin="round" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 002-2v12a2 2 0 002 2z" />
     </svg>
   ),
   brain: (
     <svg className="h-3 w-3" fill="none" stroke="currentColor" strokeWidth="1.5" viewBox="0 0 24 24" aria-hidden="true">
-      <path strokeLinecap="round" strokeLinejoin="round" d="M11.049 2.927c.3-.921 1.603-.921 1.902 0l1.519 4.674a1 1 0 001.519.892l4.674.302a1 1 0 01.892 1.519l.302 4.674a1 1 0 01-1.519.892l-4.674-.302a1 1 0 00-.892-1.519l-.302-4.674a1 1 0 01-.158-1.028c.3-.921 1.603-.921 1.902 0l1.519 4.674a1 1 0 001.519.892l4.674.302c.318.021.618.244.892.552l.302 4.674a1 1 0 01-1.519.892l-4.674-.302a1 1 0 00-1.519.892l-.302 4.674a1 1 0 01-.158 1.028c-.3.921-1.603.921-1.902 0l-1.519-4.674a1 1 0 00-1.519-.892l-4.674-.302a1 1 0 01-.892-1.519l-.302-4.674a1 1 0 00.158 1.028z" />
+      <path strokeLinecap="round" strokeLinejoin="round" d="M11.049 2.927c.3-.921 1.603-.921 1.902 0l1.519 4.674a1 1 0 001.519 .892l4.674.302a1 1 0 01.892 1.519l.302 4.674a1 1 0 01-1.519 .892l-4.674-.302a1 1 0 00-.892-1.519l-.302-4.674a1 1 0 01-.158-1.028c.3-.921 1.603-.921 1.902 0l1.519 4.674a1 1 0 001.519 .892l4.674 .302c.318 .021 .618 .244 .892 .552l.302 4.674a1 1 0 01-1.519 .892l-4.674-.302a1 1 0 00-1.519 .892l-.302 4.674a1 1 0 01-.158 1.028c-.3 .921-1.603 .921-1.902 0l-1.519-4.674a1 1 0 00-1.519-.892l-4.674-.302a1 1 0 01-.892-1.519l-.302-4.674a1 1 0 00.158 1.028z" />
     </svg>
   ),
   cloud: (
@@ -91,12 +111,60 @@ const CATEGORY_BY_ID: Record<string, TagCategory> = Object.fromEntries(
   TAG_CATEGORIES.map((cat) => [cat.id, cat]),
 );
 
+const ROLE_LABELS: Record<RoleCategory, string> = {
+  backend: "Backend",
+  frontend: "Frontend",
+  fullstack: "Fullstack",
+  mobile: "Mobile",
+  devops: "DevOps",
+  ai_ml: "AI / ML",
+  security: "Security",
+  data: "Data",
+  product: "Product",
+  other: "Other",
+};
+
+const REGION_LABELS: Record<Region, string> = {
+  global: "Anywhere (Global)",
+  us: "US / N. America (PST-EST)",
+  eu: "EU / UK / EMEA (CET/GMT)",
+  india: "India (IST)",
+  apac: "APAC",
+  latam: "LATAM",
+  other: "Other",
+};
+
+const REGION_TZ: Record<Region, string> = {
+  global: "UTC",
+  us: "PST–EST",
+  eu: "CET/GMT",
+  india: "IST",
+  apac: "SGT/AEST",
+  latam: "BRT/ART",
+  other: "Other",
+};
+
+const EXPERIENCE_LABELS: Record<ExperienceFilter, string> = {
+  beginner: "Fresher / 0-1 yrs & Intern",
+  internship: "Internship",
+  entry: "0-1 yrs / Entry",
+  junior_mid: "1-3 yrs",
+  mid: "3-5 yrs",
+  senior: "5+ yrs / Senior",
+  unspecified: "Unspecified",
+};
+
 const pillIdle =
   "inline-flex h-6 items-center justify-between rounded border border-hairline bg-surface-2 px-2 py-0.5 text-[11px] font-mono text-body transition-colors hover:bg-surface-hover";
 const pillActive =
   "inline-flex h-6 items-center justify-between rounded border border-accent bg-accent-soft px-2 py-0.5 text-[11px] font-mono text-accent";
 const pillExclude =
   "inline-flex h-6 items-center justify-between rounded border border-danger bg-surface-2 px-2 py-0.5 text-[11px] font-mono text-danger";
+
+const attrPillIdle =
+  "inline-flex h-6 items-center justify-between rounded border border-hairline bg-surface-2 px-2 py-0.5 text-[11px] font-mono text-body transition-colors hover:bg-surface-hover";
+const attrPillActive =
+  "inline-flex h-6 items-center justify-between rounded border border-accent bg-accent-soft px-2 py-0.5 text-[11px] font-mono text-accent";
 
 export function SuperDetailedTagsModal({
   open,
@@ -109,19 +177,53 @@ export function SuperDetailedTagsModal({
   initialTags,
   initialExcludeTags,
   initialTagMode,
-  initialMode,
   initialTotal,
+  applyLabel,
+  hideMatchMode = false,
 }: SuperDetailedTagsModalProps) {
   const searchRef = useRef<HTMLInputElement>(null);
   const [include, setInclude] = useState<string[]>(initialTags);
   const [exclude, setExclude] = useState<string[]>(initialExcludeTags);
-  const [mode, setMode] = useState<"include" | "exclude">(initialMode);
+  const [mode, setMode] = useState<"include" | "exclude">("include");
   const [tagMode, setTagMode] = useState<"all" | "any">(initialTagMode);
   const [search, setSearch] = useState("");
   const [category, setCategory] = useState("all");
   const [hideEmpty, setHideEmpty] = useState(false);
+  const [view, setView] = useState<"tags" | "roles" | "regions" | "experience">("tags");
   const [liveCount, setLiveCount] = useState<number | null>(null);
   const [isCounting, setIsCounting] = useState(false);
+
+  const initialRoles = useMemo<RoleCategory[]>(() => {
+    if (currentFilters.roles?.length) {
+      return [...currentFilters.roles];
+    }
+    if (currentFilters.role) {
+      return [currentFilters.role];
+    }
+    return [];
+  }, [currentFilters.roles, currentFilters.role]);
+  const initialRegions = useMemo<Region[]>(() => {
+    if (currentFilters.regions?.length) {
+      return [...currentFilters.regions];
+    }
+    if (currentFilters.region) {
+      return [currentFilters.region];
+    }
+    return [];
+  }, [currentFilters.regions, currentFilters.region]);
+  const initialExps = useMemo<ExperienceFilter[]>(() => {
+    if (currentFilters.exps?.length) {
+      return [...currentFilters.exps];
+    }
+    if (currentFilters.exp) {
+      return [currentFilters.exp];
+    }
+    return [];
+  }, [currentFilters.exps, currentFilters.exp]);
+
+  const [draftRoles, setDraftRoles] = useState<RoleCategory[]>(initialRoles);
+  const [draftRegions, setDraftRegions] = useState<Region[]>(initialRegions);
+  const [draftExps, setDraftExps] = useState<ExperienceFilter[]>(initialExps);
 
   const extraTags = useMemo(() => {
     const counts = facets?.tagCounts ?? {};
@@ -150,35 +252,92 @@ export function SuperDetailedTagsModal({
     );
   }, [include, exclude]);
 
+  const roleCount = useCallback(
+    (role: RoleCategory) =>
+      facets?.roleCategories?.find((entry) => entry.value === role)?.count ?? 0,
+    [facets],
+  );
+  const regionCount = useCallback(
+    (region: Region) =>
+      facets?.regions?.find((entry) => entry.value === region)?.count ?? 0,
+    [facets],
+  );
+  const expCount = useCallback(
+    (exp: ExperienceFilter) =>
+      facets?.experienceLevels?.find((entry) => entry.value === exp)?.count ?? 0,
+    [facets],
+  );
+
+  const searchLower = useMemo(() => search.trim().toLowerCase(), [search]);
+
+  const matchedRoles = useMemo(() => {
+    if (!searchLower) {
+      return [];
+    }
+    return ROLE_CATEGORIES.filter(
+      (role) =>
+        role.includes(searchLower) ||
+        ROLE_LABELS[role].toLowerCase().includes(searchLower),
+    );
+  }, [searchLower]);
+
+  const matchedRegions = useMemo(() => {
+    if (!searchLower) {
+      return [];
+    }
+    return REGIONS.filter(
+      (region) =>
+        region.includes(searchLower) ||
+        REGION_LABELS[region].toLowerCase().includes(searchLower) ||
+        REGION_TZ[region].toLowerCase().includes(searchLower),
+    );
+  }, [searchLower]);
+
+  const matchedExps = useMemo(() => {
+    if (!searchLower) {
+      return [];
+    }
+    return EXP_FILTERS.filter(
+      (exp) =>
+        exp.includes(searchLower) ||
+        EXPERIENCE_LABELS[exp].toLowerCase().includes(searchLower),
+    );
+  }, [searchLower]);
+
   const filteredTags = useMemo(() => {
-    const lower = search.trim().toLowerCase();
-    const base = lower
+    const base = searchLower
       ? catalog
       : category === "all"
         ? catalog
         : category === "other"
           ? extraTags
           : (CATEGORY_BY_ID[category]?.tags ?? []);
-    const matched = base.filter((tag) => {
-      if (!lower) {
-        return true;
-      }
-      const label = formatTagLabel(tag).toLowerCase();
-      return tag.includes(lower) || label.includes(lower);
-    });
-    const counts = facets?.tagCounts;
-    if (!counts) {
-      return matched;
+    if (!searchLower) {
+      return base;
     }
-    return [...matched].sort(
-      (a, b) => (counts[b] ?? 0) - (counts[a] ?? 0),
-    );
-  }, [search, category, catalog, extraTags, facets]);
+    return base.filter((tag) => {
+      const label = formatTagLabel(tag).toLowerCase();
+      return tag.includes(searchLower) || label.includes(searchLower);
+    });
+  }, [search, category, catalog, extraTags]);
 
   const visibleTags = useMemo(
     () => filteredTags.filter((tag) => !hideEmpty || ((facets?.tagCounts[tag] ?? 0) > 0)),
     [filteredTags, hideEmpty, facets],
   );
+
+  const buildNextFilters = useMemo((): RadarFilters => ({
+    ...currentFilters,
+    tags: include,
+    excludeTags: exclude.length > 0 ? exclude : undefined,
+    tagMode,
+    role: draftRoles.length === 1 ? draftRoles[0] : "",
+    roles: draftRoles.length > 1 ? draftRoles : undefined,
+    region: draftRegions.length === 1 ? draftRegions[0] : "",
+    regions: draftRegions.length > 1 ? draftRegions : undefined,
+    exp: draftExps.length === 1 ? draftExps[0] : "",
+    exps: draftExps.length > 1 ? draftExps : undefined,
+  }), [currentFilters, include, exclude, tagMode, draftRoles, draftRegions, draftExps]);
 
   useEffect(() => {
     if (!open) {
@@ -201,13 +360,7 @@ export function SuperDetailedTagsModal({
     }
     const controller = new AbortController();
     const timer = setTimeout(() => {
-      const nextFilters: RadarFilters = {
-        ...currentFilters,
-        tags: include,
-        excludeTags: exclude.length > 0 ? exclude : undefined,
-        tagMode,
-      };
-      const params = radarFiltersToSearchParams(nextFilters);
+      const params = radarFiltersToSearchParams(buildNextFilters);
       if (sort !== "remote_first") {
         params.set("sort", sort);
       }
@@ -235,7 +388,7 @@ export function SuperDetailedTagsModal({
       clearTimeout(timer);
       controller.abort();
     };
-  }, [open, currentFilters, sort, useInterests, include, exclude, tagMode]);
+  }, [open, buildNextFilters, sort, useInterests]);
 
   const toggleInclude = useCallback((tag: string) => {
     setExclude((prev) => prev.filter((item) => item !== tag));
@@ -248,6 +401,24 @@ export function SuperDetailedTagsModal({
     setInclude((prev) => prev.filter((item) => item !== tag));
     setExclude((prev) =>
       prev.includes(tag) ? prev.filter((item) => item !== tag) : [...prev, tag],
+    );
+  }, []);
+
+  const toggleRole = useCallback((role: RoleCategory) => {
+    setDraftRoles((prev) =>
+      prev.includes(role) ? prev.filter((item) => item !== role) : [...prev, role],
+    );
+  }, []);
+
+  const toggleRegion = useCallback((region: Region) => {
+    setDraftRegions((prev) =>
+      prev.includes(region) ? prev.filter((item) => item !== region) : [...prev, region],
+    );
+  }, []);
+
+  const toggleExp = useCallback((exp: ExperienceFilter) => {
+    setDraftExps((prev) =>
+      prev.includes(exp) ? prev.filter((item) => item !== exp) : [...prev, exp],
     );
   }, []);
 
@@ -273,16 +444,26 @@ export function SuperDetailedTagsModal({
   const count = liveCount ?? initialTotal;
 
   const applyFilters = useCallback(() => {
+    const next = buildNextFilters;
     onApply({
-      tags: include,
-      excludeTags: exclude.length > 0 ? exclude : undefined,
-      tagMode,
+      tags: next.tags,
+      excludeTags: next.excludeTags,
+      tagMode: next.tagMode,
+      role: next.role,
+      roles: next.roles,
+      region: next.region,
+      regions: next.regions,
+      exp: next.exp,
+      exps: next.exps,
     });
-  }, [include, exclude, tagMode, onApply]);
+  }, [buildNextFilters, onApply]);
 
-  const clearTags = useCallback(() => {
+  const clearAll = useCallback(() => {
     setInclude([]);
     setExclude([]);
+    setDraftRoles([]);
+    setDraftRegions([]);
+    setDraftExps([]);
   }, []);
 
   if (!open) {
@@ -314,30 +495,38 @@ export function SuperDetailedTagsModal({
             </span>
           </div>
           <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              aria-pressed={mode === "include"}
-              onClick={() => setMode("include")}
-              className={`h-7 rounded-md border px-2.5 font-mono text-[11px] transition-colors ${
-                mode === "include"
-                  ? "border-accent bg-accent-soft text-accent"
-                  : "border-hairline bg-surface-2 text-heading hover:bg-surface-hover"
-              }`}
-            >
-              + With
-            </button>
-            <button
-              type="button"
-              aria-pressed={mode === "exclude"}
-              onClick={() => setMode("exclude")}
-              className={`h-7 rounded-md border px-2.5 font-mono text-[11px] transition-colors ${
-                mode === "exclude"
-                  ? "border-danger bg-surface-2 text-danger"
-                  : "border-hairline bg-surface-2 text-heading hover:bg-surface-hover"
-              }`}
-            >
-              - Without
-            </button>
+            {view === "tags" ? (
+              <>
+                <button
+                  type="button"
+                  aria-pressed={mode === "include"}
+                  onClick={() => setMode("include")}
+                  className={`h-7 rounded-md border px-2.5 font-mono text-[11px] transition-colors ${
+                    mode === "include"
+                      ? "border-accent bg-accent-soft text-accent"
+                      : "border-hairline bg-surface-2 text-heading hover:bg-surface-hover"
+                  }`}
+                >
+                  + With
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={mode === "exclude"}
+                  onClick={() => setMode("exclude")}
+                  className={`h-7 rounded-md border px-2.5 font-mono text-[11px] transition-colors ${
+                    mode === "exclude"
+                      ? "border-danger bg-surface-2 text-danger"
+                      : "border-hairline bg-surface-2 text-heading hover:bg-surface-hover"
+                  }`}
+                >
+                  - Without
+                </button>
+              </>
+            ) : (
+              <span className="font-mono text-[10px] text-muted">
+                Multi-select attribute
+              </span>
+            )}
             <button
               type="button"
               aria-label="Close tags modal"
@@ -354,7 +543,7 @@ export function SuperDetailedTagsModal({
             <input
               ref={searchRef}
               type="search"
-              placeholder="Find a tag across all categories (e.g. rust, rag, fintech, visa-sponsorship)…"
+              placeholder="Find a tag, role, region, or experience…"
               value={search}
               onChange={(event) => setSearch(event.target.value)}
               className="h-8 w-full rounded-md border border-hairline bg-surface-1 px-3 text-xs text-heading outline-none placeholder:text-muted focus:border-accent"
@@ -364,11 +553,80 @@ export function SuperDetailedTagsModal({
 
         <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
           <aside className="flex max-h-40 shrink-0 flex-row overflow-x-auto border-b border-hairline bg-surface-2 sm:max-h-none sm:w-56 sm:flex-col sm:overflow-y-auto sm:border-b-0 sm:border-r">
+            <div className="font-mono text-[10px] uppercase tracking-wide text-muted px-3 py-2 flex items-center gap-1 border-b border-hairline sm:border-b-0 sm:border-r">
+              Job Attributes
+            </div>
+            <button
+              key="roles"
+              type="button"
+              onClick={() => {
+                setView("roles");
+                setCategory("all");
+                setSearch("");
+              }}
+              className={`flex shrink-0 items-center justify-between gap-2 border-r border-hairline px-3 py-2 text-left font-mono text-[11px] transition-colors sm:w-full sm:border-b sm:border-r-0 ${
+                view === "roles" && !search.trim()
+                  ? "bg-accent-soft text-accent"
+                  : "text-heading hover:bg-surface-hover"
+              }`}
+            >
+              <span>Roles</span>
+              {draftRoles.length > 0 ? (
+                <span className="text-accent">{draftRoles.length}</span>
+              ) : null}
+            </button>
+            <button
+              key="regions"
+              type="button"
+              onClick={() => {
+                setView("regions");
+                setCategory("all");
+                setSearch("");
+              }}
+              className={`flex shrink-0 items-center justify-between gap-2 border-r border-hairline px-3 py-2 text-left font-mono text-[11px] transition-colors sm:w-full sm:border-b sm:border-r-0 ${
+                view === "regions" && !search.trim()
+                  ? "bg-accent-soft text-accent"
+                  : "text-heading hover:bg-surface-hover"
+              }`}
+            >
+              <span>Regions</span>
+              {draftRegions.length > 0 ? (
+                <span className="text-accent">{draftRegions.length}</span>
+              ) : null}
+            </button>
+            <button
+              key="experience"
+              type="button"
+              onClick={() => {
+                setView("experience");
+                setCategory("all");
+                setSearch("");
+              }}
+              className={`flex shrink-0 items-center justify-between gap-2 border-r border-hairline px-3 py-2 text-left font-mono text-[11px] transition-colors sm:w-full sm:border-b sm:border-r-0 ${
+                view === "experience" && !search.trim()
+                  ? "bg-accent-soft text-accent"
+                  : "text-heading hover:bg-surface-hover"
+              }`}
+            >
+              <span>Experience</span>
+              {draftExps.length > 0 ? (
+                <span className="text-accent">{draftExps.length}</span>
+              ) : null}
+            </button>
+            <div className="mt-2 flex items-center gap-2 border-t border-hairline pt-2">
+              <span className="font-mono text-[10px] uppercase tracking-wide text-muted">
+                Tech &amp; Job Tags
+              </span>
+            </div>
             <button
               type="button"
-              onClick={() => setCategory("all")}
+              onClick={() => {
+                setView("tags");
+                setCategory("all");
+                setSearch("");
+              }}
               className={`flex shrink-0 items-center justify-between gap-2 border-r border-hairline px-3 py-2 text-left font-mono text-[11px] transition-colors sm:w-full sm:border-b sm:border-r-0 ${
-                category === "all" && !search.trim()
+                category === "all" && !search.trim() && view === "tags"
                   ? "bg-accent-soft text-accent"
                   : "text-heading hover:bg-surface-hover"
               }`}
@@ -391,11 +649,12 @@ export function SuperDetailedTagsModal({
                   key={cat.id}
                   type="button"
                   onClick={() => {
+                    setView("tags");
                     setCategory(cat.id);
                     setSearch("");
                   }}
                   className={`flex shrink-0 items-center justify-between gap-2 border-r border-hairline px-3 py-2 text-left font-mono text-[11px] transition-colors sm:w-full sm:border-b sm:border-r-0 ${
-                    category === cat.id && !search.trim()
+                    category === cat.id && !search.trim() && view === "tags"
                       ? "bg-accent-soft text-accent"
                       : "text-heading hover:bg-surface-hover"
                   }`}
@@ -419,11 +678,12 @@ export function SuperDetailedTagsModal({
               <button
                 type="button"
                 onClick={() => {
+                  setView("tags");
                   setCategory("other");
                   setSearch("");
                 }}
                 className={`flex shrink-0 items-center justify-between gap-2 border-r border-hairline px-3 py-2 text-left font-mono text-[11px] transition-colors sm:w-full sm:border-b sm:border-r-0 ${
-                  category === "other" && !search.trim()
+                  category === "other" && !search.trim() && view === "tags"
                     ? "bg-accent-soft text-accent"
                     : "text-heading hover:bg-surface-hover"
                 }`}
@@ -437,47 +697,255 @@ export function SuperDetailedTagsModal({
           </aside>
 
           <section className="flex-1 overflow-y-auto p-3 sm:p-4">
-            <div className="flex flex-wrap gap-1.5">
-              {visibleTags.map((tag) => {
-                const tagJobCount = facets?.tagCounts[tag] ?? 0;
-                const included = include.includes(tag);
-                const excluded = exclude.includes(tag);
-                return (
-                  <button
-                    key={tag}
-                    type="button"
-                    aria-pressed={included || excluded}
-                    onClick={() => onTagClick(tag)}
-                    onContextMenu={(event) => onTagRightClick(event, tag)}
-                    className={`gap-2 ${
-                      included
-                        ? pillActive
-                        : excluded
-                          ? pillExclude
-                          : tagJobCount === 0
-                            ? `${pillIdle} opacity-60 hover:opacity-100`
-                            : pillIdle
-                    }`}
-                  >
-                    <span className="truncate">
-                      {included ? "+ " : excluded ? "- " : ""}
-                      {formatTagLabel(tag)}
+            {searchLower ? (
+              <>
+                {(matchedRoles.length + matchedRegions.length + matchedExps.length) > 0 && (
+                  <div className="mb-2">
+                    <span className="block mb-1.5 font-mono text-[10px] uppercase tracking-wide text-muted">
+                      Matching Roles / Regions / Experience
                     </span>
-                    <span className="tabular-nums text-[10px] text-muted">
-                      {tagJobCount.toLocaleString("en-US")}
-                    </span>
-                  </button>
-                );
-              })}
-              {visibleTags.length === 0 ? (
-                <p className="text-xs text-muted">No tags match your search.</p>
-              ) : null}
-            </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {matchedRoles.map((role) => {
+                        const checked = draftRoles.includes(role);
+                        const jobCount = roleCount(role);
+                        return (
+                          <button
+                            key={role}
+                            type="button"
+                            aria-pressed={checked}
+                            onClick={() => toggleRole(role)}
+                            className={checked
+                              ? attrPillActive
+                              : jobCount === 0
+                                ? `${attrPillIdle} opacity-60`
+                                : attrPillIdle}
+                          >
+                            <span className="truncate">
+                              Role: {ROLE_LABELS[role]}
+                            </span>
+                            <span className="tabular-nums text-[10px] text-muted">
+                              {jobCount.toLocaleString("en-US")}
+                            </span>
+                          </button>
+                        );
+                      })}
+                      {matchedRegions.map((region) => {
+                        const checked = draftRegions.includes(region);
+                        const jobCount = regionCount(region);
+                        return (
+                          <button
+                            key={region}
+                            type="button"
+                            aria-pressed={checked}
+                            onClick={() => toggleRegion(region)}
+                            className={checked
+                              ? attrPillActive
+                              : jobCount === 0
+                                ? `${attrPillIdle} opacity-60`
+                                : attrPillIdle}
+                          >
+                            <span className="truncate">
+                              Region: {REGION_LABELS[region]}
+                            </span>
+                            <span className="tabular-nums text-[10px] text-muted">
+                              {jobCount.toLocaleString("en-US")}
+                            </span>
+                          </button>
+                        );
+                      })}
+                      {matchedExps.map((exp) => {
+                        const checked = draftExps.includes(exp);
+                        const jobCount = expCount(exp);
+                        return (
+                          <button
+                            key={exp}
+                            type="button"
+                            aria-pressed={checked}
+                            onClick={() => toggleExp(exp)}
+                            className={checked
+                              ? attrPillActive
+                              : jobCount === 0
+                                ? `${attrPillIdle} opacity-60`
+                                : attrPillIdle}
+                          >
+                            <span className="truncate">
+                              Exp: {EXPERIENCE_LABELS[exp]}
+                            </span>
+                            <span className="tabular-nums text-[10px] text-muted">
+                              {jobCount.toLocaleString("en-US")}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+                <div className="flex flex-wrap gap-1.5">
+                  {visibleTags.map((tag) => {
+                    const tagJobCount = facets?.tagCounts[tag] ?? 0;
+                    const included = include.includes(tag);
+                    const excluded = exclude.includes(tag);
+                    return (
+                      <button
+                        key={tag}
+                        type="button"
+                        aria-pressed={included || excluded}
+                        onClick={() => onTagClick(tag)}
+                        onContextMenu={(event) => onTagRightClick(event, tag)}
+                        className={`gap-2 ${
+                          included
+                            ? pillActive
+                            : excluded
+                              ? pillExclude
+                              : tagJobCount === 0
+                                ? `${pillIdle} opacity-60 hover:opacity-100`
+                                : pillIdle
+                        }`}
+                      >
+                        <span className="truncate">
+                          {included ? "+ " : excluded ? "- " : ""}
+                          {formatTagLabel(tag)}
+                        </span>
+                        <span className="tabular-nums text-[10px] text-muted">
+                          {tagJobCount.toLocaleString("en-US")}
+                        </span>
+                      </button>
+                    );
+                  })}
+                  {visibleTags.length === 0 ? (
+                    <p className="text-xs text-muted">No tags match your search.</p>
+                  ) : null}
+                </div>
+              </>
+            ) : view === "roles" ? (
+              <div className="flex flex-wrap gap-1.5">
+                {ROLE_CATEGORIES.map((role) => {
+                  const checked = draftRoles.includes(role);
+                  const jobCount = roleCount(role);
+                  return (
+                    <button
+                      key={role}
+                      type="button"
+                      aria-pressed={checked}
+                      onClick={() => toggleRole(role)}
+                      className={checked
+                        ? attrPillActive
+                        : jobCount === 0
+                          ? `${attrPillIdle} opacity-60`
+                          : attrPillIdle}
+                    >
+                      <span className="truncate">{ROLE_LABELS[role]}</span>
+                      <span className="tabular-nums text-[10px] text-muted">
+                        {jobCount.toLocaleString("en-US")}
+                      </span>
+                    </button>
+                  );
+                })}
+                {!ROLE_CATEGORIES.length && (
+                  <p className="text-xs text-muted">No roles available.</p>
+                )}
+              </div>
+            ) : view === "regions" ? (
+              <div className="flex flex-wrap gap-1.5">
+                {REGIONS.map((region) => {
+                  const checked = draftRegions.includes(region);
+                  const jobCount = regionCount(region);
+                  return (
+                    <button
+                      key={region}
+                      type="button"
+                      aria-pressed={checked}
+                      onClick={() => toggleRegion(region)}
+                      className={checked
+                        ? attrPillActive
+                        : jobCount === 0
+                          ? `${attrPillIdle} opacity-60`
+                          : attrPillIdle}
+                    >
+                      <span className="truncate">{REGION_LABELS[region]}</span>
+                      <span className="tabular-nums text-[10px] text-muted">
+                        {jobCount.toLocaleString("en-US")}
+                      </span>
+                    </button>
+                  );
+                })}
+                {!REGIONS.length && (
+                  <p className="text-xs text-muted">No regions available.</p>
+                )}
+              </div>
+            ) : view === "experience" ? (
+              <div className="flex flex-wrap gap-1.5">
+                {EXP_FILTERS.map((exp) => {
+                  const checked = draftExps.includes(exp);
+                  const jobCount = expCount(exp);
+                  return (
+                    <button
+                      key={exp}
+                      type="button"
+                      aria-pressed={checked}
+                      onClick={() => toggleExp(exp)}
+                      className={checked
+                        ? attrPillActive
+                        : jobCount === 0
+                          ? `${attrPillIdle} opacity-60`
+                          : attrPillIdle}
+                    >
+                      <span className="truncate">{EXPERIENCE_LABELS[exp]}</span>
+                      {exp !== "beginner" ? (
+                        <span className="tabular-nums text-[10px] text-muted">
+                          {jobCount.toLocaleString("en-US")}
+                        </span>
+                      ) : null}
+                    </button>
+                  );
+                })}
+                {!EXP_FILTERS.length && (
+                  <p className="text-xs text-muted">No experience levels available.</p>
+                )}
+              </div>
+            ) : (
+              <div className="flex flex-wrap gap-1.5">
+                {visibleTags.map((tag) => {
+                  const tagJobCount = facets?.tagCounts[tag] ?? 0;
+                  const included = include.includes(tag);
+                  const excluded = exclude.includes(tag);
+                  return (
+                    <button
+                      key={tag}
+                      type="button"
+                      aria-pressed={included || excluded}
+                      onClick={() => onTagClick(tag)}
+                      onContextMenu={(event) => onTagRightClick(event, tag)}
+                      className={`gap-2 ${
+                        included
+                          ? pillActive
+                          : excluded
+                            ? pillExclude
+                            : tagJobCount === 0
+                              ? `${pillIdle} opacity-60 hover:opacity-100`
+                              : pillIdle
+                      }`}
+                    >
+                      <span className="truncate">
+                        {included ? "+ " : excluded ? "- " : ""}
+                        {formatTagLabel(tag)}
+                      </span>
+                      <span className="tabular-nums text-[10px] text-muted">
+                        {tagJobCount.toLocaleString("en-US")}
+                      </span>
+                    </button>
+                  );
+                })}
+                {visibleTags.length === 0 ? (
+                  <p className="text-xs text-muted">No tags match your search.</p>
+                ) : null}
+              </div>
+            )}
           </section>
         </div>
 
         <div className="border-t border-hairline bg-surface px-4 py-2.5">
-          {include.length > 0 || exclude.length > 0 ? (
+          {include.length > 0 || exclude.length > 0 || draftRoles.length > 0 || draftRegions.length > 0 || draftExps.length > 0 ? (
             <div className="mb-2 flex flex-wrap gap-1.5">
               {include.map((tag) => (
                 <span
@@ -511,20 +979,70 @@ export function SuperDetailedTagsModal({
                   </button>
                 </span>
               ))}
+              {draftRoles.map((role) => (
+                <span
+                  key={role}
+                  className="inline-flex items-center gap-1 rounded border border-accent bg-accent-soft px-2 py-0.5 font-mono text-[11px] text-accent"
+                >
+                  Role: {ROLE_LABELS[role]}
+                  <button
+                    type="button"
+                    onClick={() => setDraftRoles((prev) => prev.filter((item) => item !== role))}
+                    className="ml-0.5 flex h-4 w-4 items-center justify-center rounded text-[11px] text-accent hover:bg-surface-hover"
+                    aria-label={`Remove role ${ROLE_LABELS[role]}`}
+                  >
+                    ×
+                  </button>
+                </span>
+              ))}
+              {draftRegions.map((region) => (
+                <span
+                  key={region}
+                  className="inline-flex items-center gap-1 rounded border border-accent bg-accent-soft px-2 py-0.5 font-mono text-[11px] text-accent"
+                >
+                  Region: {REGION_LABELS[region]}
+                  <button
+                    type="button"
+                    onClick={() => setDraftRegions((prev) => prev.filter((item) => item !== region))}
+                    className="ml-0.5 flex h-4 w-4 items-center justify-center rounded text-[11px] text-accent hover:bg-surface-hover"
+                    aria-label={`Remove region ${REGION_LABELS[region]}`}
+                  >
+                    ×
+                  </button>
+                </span>
+              ))}
+              {draftExps.map((exp) => (
+                <span
+                  key={exp}
+                  className="inline-flex items-center gap-1 rounded border border-accent bg-accent-soft px-2 py-0.5 font-mono text-[11px] text-accent"
+                >
+                  Exp: {EXPERIENCE_LABELS[exp]}
+                  <button
+                    type="button"
+                    onClick={() => setDraftExps((prev) => prev.filter((item) => item !== exp))}
+                    className="ml-0.5 flex h-4 w-4 items-center justify-center rounded text-[11px] text-accent hover:bg-surface-hover"
+                    aria-label={`Remove experience ${EXPERIENCE_LABELS[exp]}`}
+                  >
+                    ×
+                  </button>
+                </span>
+              ))}
             </div>
           ) : null}
 
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2.5">
-              <select
-                aria-label="Tag match mode"
-                value={tagMode}
-                onChange={(event) => setTagMode(event.target.value as "all" | "any")}
-                className="h-7 rounded-md border border-hairline bg-surface-1 px-2 font-mono text-[11px] text-heading outline-none focus:border-accent"
-              >
-                <option value="all">Match ALL (AND)</option>
-                <option value="any">Match ANY (OR)</option>
-              </select>
+              {!hideMatchMode && (
+                <select
+                  aria-label="Tag match mode"
+                  value={tagMode}
+                  onChange={(event) => setTagMode(event.target.value as "all" | "any")}
+                  className="h-7 rounded-md border border-hairline bg-surface-1 px-2 font-mono text-[11px] text-heading outline-none focus:border-accent"
+                >
+                  <option value="all">Match ALL (AND)</option>
+                  <option value="any">Match ANY (OR)</option>
+                </select>
+              )}
               <label className="flex cursor-pointer items-center gap-1.5 font-mono text-[11px] text-body">
                 <input
                   type="checkbox"
@@ -536,13 +1054,13 @@ export function SuperDetailedTagsModal({
                   Hide empty tags
                 </span>
               </label>
-              {include.length > 0 || exclude.length > 0 ? (
+              {include.length > 0 || exclude.length > 0 || draftRoles.length > 0 || draftRegions.length > 0 || draftExps.length > 0 ? (
                 <button
                   type="button"
-                  onClick={clearTags}
+                  onClick={clearAll}
                   className="h-7 rounded-md border border-hairline bg-surface-1 px-2.5 font-mono text-[11px] text-heading hover:bg-surface-hover"
                 >
-                  Clear tags
+                  Clear all
                 </button>
               ) : null}
             </div>
@@ -551,7 +1069,7 @@ export function SuperDetailedTagsModal({
               onClick={applyFilters}
               className="h-7 rounded-md border border-accent bg-accent px-3 font-mono text-[11px] font-medium text-accent-fg transition-opacity hover:opacity-90"
             >
-              {isCounting ? "Counting…" : `✓ Show ${count.toLocaleString("en-US")} jobs`}
+              {isCounting ? "Counting…" : applyLabel ?? `✓ Show ${count.toLocaleString("en-US")} jobs`}
             </button>
           </div>
         </div>

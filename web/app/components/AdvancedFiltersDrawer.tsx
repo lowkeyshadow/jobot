@@ -20,10 +20,7 @@ interface AdvancedFiltersDrawerProps {
   open: boolean;
   onClose: () => void;
   onApply: (filters: RadarFilters) => void;
-  onOpenTagsModal: (
-    mode: "include" | "exclude",
-    draftTags?: { tags: string[]; excludeTags: string[]; tagMode: "all" | "any" },
-  ) => void;
+  onOpenTagsModal: () => void;
   filters: RadarFilters;
   sort: SortOrder;
   useInterests: boolean;
@@ -308,25 +305,9 @@ export function AdvancedFiltersDrawer({
             <div className="font-mono text-[11px] font-medium uppercase tracking-wide text-muted">
               Tags
             </div>
-            <div className="grid grid-cols-2 gap-1.5">
-              <button
-                type="button"
-                onClick={() => onOpenTagsModal("include", { tags: includeTags, excludeTags, tagMode })}
-                className="flex h-8 items-center justify-center gap-1 rounded-md border border-accent bg-accent-soft px-3 font-mono text-xs text-accent hover:opacity-90"
-              >
-                + With
-              </button>
-              <button
-                type="button"
-                onClick={() => onOpenTagsModal("exclude", { tags: includeTags, excludeTags, tagMode })}
-                className="flex h-8 items-center justify-center gap-1 rounded-md border border-danger bg-surface-2 px-3 font-mono text-xs text-danger hover:bg-surface-hover"
-              >
-                - Without
-              </button>
-            </div>
             <button
               type="button"
-              onClick={() => onOpenTagsModal("include", { tags: includeTags, excludeTags, tagMode })}
+              onClick={() => onOpenTagsModal()}
               className="flex h-8 w-full items-center justify-center gap-1.5 rounded-md border border-hairline bg-surface-2 px-3 font-mono text-xs text-heading hover:bg-surface-hover"
             >
               <span className="text-accent font-bold">#</span>
