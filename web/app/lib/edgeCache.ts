@@ -2,7 +2,12 @@ import { readCookie, SESSION_COOKIE } from "./google-oauth";
 
 export const EDGE_CACHE_CONTROL =
   "public, max-age=60, s-maxage=600, stale-while-revalidate=1800";
-export const EDGE_CACHEABLE_PATHS = ["/", "/api/jobs", "/api/job-description"];
+export const EDGE_CACHEABLE_PATHS = [
+  "/",
+  "/api/jobs",
+  "/api/job-description",
+  "/api/facets",
+];
 
 interface CacheLike {
   match(request: RequestInfo | string): Promise<Response | undefined>;
@@ -37,7 +42,7 @@ export function isEdgeCacheableRequest(request: Request): boolean {
   if (!EDGE_CACHEABLE_PATHS.includes(url.pathname)) {
     return false;
   }
-  if (readCookie(request, SESSION_COOKIE) !== null) {
+  if (url.pathname !== "/api/facets" && readCookie(request, SESSION_COOKIE) !== null) {
     return false;
   }
   const params = url.searchParams;

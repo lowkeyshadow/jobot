@@ -9,9 +9,9 @@ from dataclasses import dataclass, field
 TAG_ALIASES: dict[str, str] = {
     # Languages / runtimes
     "python": "python",
-    "django": "python",
-    "flask": "python",
-    "fastapi": "python",
+    "django": "django",
+    "flask": "flask",
+    "fastapi": "fastapi",
     "pandas": "python",
     "numpy": "python",
     "javascript": "javascript",
@@ -20,17 +20,18 @@ TAG_ALIASES: dict[str, str] = {
     "nodejs": "nodejs",
     "typescript": "typescript",
     "java": "java",
-    "spring": "java",
-    "spring boot": "java",
+    "spring": "spring",
+    "spring boot": "spring-boot",
     "kotlin": "kotlin",
     "swift": "swift",
+    "swiftui": "swiftui",
     "go": "go",
     "golang": "go",
     "rust": "rust",
     "ruby": "ruby",
-    "rails": "ruby",
+    "rails": "rails",
     "php": "php",
-    "laravel": "php",
+    "laravel": "laravel",
     "c#": "csharp",
     ".net": "dotnet",
     "c++": "cpp",
@@ -72,6 +73,12 @@ TAG_ALIASES: dict[str, str] = {
     "redux": "redux",
     "tailwind": "tailwind",
     "tailwindcss": "tailwind",
+    "webgl": "webgl",
+    "design system": "design-systems",
+    "design systems": "design-systems",
+    "a11y": "accessibility",
+    "accessibility": "accessibility",
+    "vite": "vite",
     # Mobile
     "android": "android",
     "ios": "ios",
@@ -86,9 +93,20 @@ TAG_ALIASES: dict[str, str] = {
     "mongodb": "mongodb",
     "redis": "redis",
     "elasticsearch": "elasticsearch",
+    "clickhouse": "clickhouse",
+    "vector database": "vector-db",
+    "vector db": "vector-db",
+    "vectordb": "vector-db",
     "dynamodb": "dynamodb",
     "graphql": "graphql",
     "grpc": "grpc",
+    "rest api": "rest-api",
+    "restful api": "rest-api",
+    "restful": "rest-api",
+    "microservice": "microservices",
+    "microservices": "microservices",
+    "websocket": "websockets",
+    "websockets": "websockets",
     "docker": "docker",
     "kubernetes": "kubernetes",
     "k8s": "kubernetes",
@@ -97,6 +115,11 @@ TAG_ALIASES: dict[str, str] = {
     "aws": "aws",
     "gcp": "gcp",
     "azure": "azure",
+    "cloudflare": "cloudflare",
+    "vercel": "vercel",
+    "serverless": "serverless",
+    "observability": "observability",
+    "networking": "networking",
     "linux": "linux",
     "kafka": "kafka",
     "rabbitmq": "rabbitmq",
@@ -111,9 +134,13 @@ TAG_ALIASES: dict[str, str] = {
     "computer vision": "cv",
     "llm": "llm",
     "llms": "llm",
-    "rag": "llm",
     "langchain": "llm",
     "openai": "llm",
+    "ai agent": "ai-agents",
+    "ai agents": "ai-agents",
+    "mlops": "mlops",
+    "data engineering": "data-engineering",
+    "data engineer": "data-engineering",
     "spark": "spark",
     "airflow": "airflow",
     "dbt": "dbt",
@@ -121,9 +148,95 @@ TAG_ALIASES: dict[str, str] = {
     "bigquery": "bigquery",
     "tableau": "bi",
     "looker": "bi",
+    # Security
+    "appsec": "appsec",
+    "infosec": "infosec",
+    "penetration testing": "pentesting",
+    "penetration test": "pentesting",
+    "pen test": "pentesting",
+    "pentest": "pentesting",
+    "devsecops": "devsecops",
+    "cryptography": "cryptography",
+    "compliance": "compliance",
+    # Domain / verticals
+    "fintech": "fintech",
+    "fin tech": "fintech",
+    "devtools": "devtools",
+    "dev tools": "devtools",
+    "saas": "saas",
+    "healthtech": "healthtech",
+    "health tech": "healthtech",
+    "edtech": "edtech",
+    "ed tech": "edtech",
+    "ecommerce": "ecommerce",
+    "e-commerce": "ecommerce",
+    "gaming": "gaming",
+    "game development": "gaming",
+    "robotics": "robotics",
+    "climate": "climate",
+    "climate tech": "climate",
+    "open source": "open-source",
+    "opensource": "open-source",
+    # Engineering focus
+    "distributed system": "distributed-systems",
+    "distributed systems": "distributed-systems",
+    "platform": "platform",
+    "embedded": "embedded",
+    "systems": "systems",
+    "performance": "performance",
+    "qa automation": "qa-automation",
+    "quality assurance": "qa-automation",
+    # Work style & perks
+    "async": "async",
+    "equity": "equity",
+    "visa sponsorship": "visa-sponsorship",
+    "visa sponsor": "visa-sponsorship",
+    "early stage": "early-stage",
+    "early-stage": "early-stage",
+    "founding engineer": "founding-engineer",
+    "relocation": "relocation",
+    "relocate": "relocation",
+    "relocation assistance": "relocation",
+    "4 day week": "4-day-week",
+    "four day week": "4-day-week",
+    "4-day week": "4-day-week",
+    "4-day work week": "4-day-week",
 }
 
-_TAG_PATTERNS = [
+# Specific framework/tool tags imply their parent language/ecosystem tag(s).
+IMPLIED_TAGS: dict[str, list[str]] = {
+    "django": ["python"],
+    "flask": ["python"],
+    "fastapi": ["python"],
+    "spring": ["java"],
+    "spring-boot": ["java"],
+    "rails": ["ruby"],
+    "laravel": ["php"],
+    "nextjs": ["react"],
+    "react-native": ["react"],
+    "swiftui": ["swift", "ios"],
+    "rag": ["llm"],
+}
+
+# Short acronyms are matched case-sensitively (uppercase only) so common
+# English words (e.g. "rag", "sdk") do not false-positive.
+_ACRONYM_TAG_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = tuple(
+    (
+        re.compile(rf"\b{re.escape(acronym)}\b"),
+        tag,
+    )
+    for acronym, tag in (
+        ("RAG", "rag"),
+        ("SRE", "sre"),
+        ("IAM", "iam"),
+        ("SDK", "sdk"),
+        ("SOC2", "soc2"),
+        ("B2B", "b2b"),
+        ("CI/CD", "ci-cd"),
+    )
+)
+
+_TAG_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (
         re.compile(
             r"(?<![A-Za-z0-9_+#.])" + re.escape(alias) + r"(?![A-Za-z0-9_+#])",
@@ -460,7 +573,14 @@ def extract_tags(text: str) -> list[str]:
     for pattern, tag in _TAG_PATTERNS:
         if pattern.search(text):
             found.add(tag)
-    return sorted(found)
+    for pattern, tag in _ACRONYM_TAG_PATTERNS:
+        if pattern.search(text):
+            found.add(tag)
+    implied: set[str] = set(found)
+    for tag in found:
+        for parent in IMPLIED_TAGS.get(tag, ()):
+            implied.add(parent)
+    return sorted(implied)
 
 
 def _has_work_mode_hybrid(text: str) -> bool:

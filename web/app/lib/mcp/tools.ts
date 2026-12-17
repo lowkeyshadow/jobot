@@ -26,6 +26,8 @@ import {
   EXPERIENCE_LEVELS,
   REGIONS,
   ROLE_CATEGORIES,
+  SORT_ORDERS,
+  SOURCES,
   WORK_MODES,
   type JobsQueryInput,
 } from "../validation";
@@ -91,17 +93,49 @@ const RADAR_FILTERS_SCHEMA: Record<string, unknown> = {
   properties: {
     q: { type: "string", maxLength: 200 },
     mode: { type: "string", enum: [...WORK_MODES] },
+    modes: {
+      type: "array",
+      maxItems: 10,
+      items: { type: "string", enum: [...WORK_MODES] },
+    },
     role: { type: "string", enum: [...ROLE_CATEGORIES] },
+    roles: {
+      type: "array",
+      maxItems: 10,
+      items: { type: "string", enum: [...ROLE_CATEGORIES] },
+    },
     region: { type: "string", enum: [...REGIONS] },
+    regions: {
+      type: "array",
+      maxItems: 10,
+      items: { type: "string", enum: [...REGIONS] },
+    },
     exp: {
       type: "string",
       enum: ["beginner", ...EXPERIENCE_LEVELS],
+    },
+    exps: {
+      type: "array",
+      maxItems: 10,
+      items: { type: "string", enum: ["beginner", ...EXPERIENCE_LEVELS] },
+    },
+    sources: {
+      type: "array",
+      maxItems: 10,
+      items: { type: "string", enum: [...SOURCES] },
     },
     tags: {
       type: "array",
       maxItems: 10,
       items: { type: "string", maxLength: 64 },
     },
+    exclude_tags: {
+      type: "array",
+      maxItems: 10,
+      items: { type: "string", maxLength: 64 },
+    },
+    tag_mode: { type: "string", enum: ["all", "any"] },
+    min_salary: { type: "integer", minimum: 0, maximum: 10000000 },
     days: { type: "integer", enum: [1, 3, 7, 14] },
     salaryOnly: { type: "boolean" },
   },
@@ -119,16 +153,49 @@ export const MCP_TOOLS: readonly McpTool[] = [
       properties: {
         q: { type: "string", maxLength: 200 },
         mode: { type: "string", enum: [...WORK_MODES] },
-        role: { type: "string", enum: [...ROLE_CATEGORIES] },
-        region: { type: "string", enum: [...REGIONS] },
-        exp: { type: "string", enum: ["beginner", ...EXPERIENCE_LEVELS] },
-        tags: {
+        modes: {
           type: "array",
           maxItems: 10,
+          items: { type: "string", enum: [...WORK_MODES] },
+        },
+        role: { type: "string", enum: [...ROLE_CATEGORIES] },
+        roles: {
+          type: "array",
+          maxItems: 10,
+          items: { type: "string", enum: [...ROLE_CATEGORIES] },
+        },
+        region: { type: "string", enum: [...REGIONS] },
+        regions: {
+          type: "array",
+          maxItems: 10,
+          items: { type: "string", enum: [...REGIONS] },
+        },
+        exp: { type: "string", enum: ["beginner", ...EXPERIENCE_LEVELS] },
+        exps: {
+          type: "array",
+          maxItems: 10,
+          items: { type: "string", enum: ["beginner", ...EXPERIENCE_LEVELS] },
+        },
+        sources: {
+          type: "array",
+          maxItems: 10,
+          items: { type: "string", enum: [...SOURCES] },
+        },
+        tags: {
+          type: "array",
+          maxItems: 20,
           items: { type: "string", maxLength: 64 },
         },
+        exclude_tags: {
+          type: "array",
+          maxItems: 20,
+          items: { type: "string", maxLength: 64 },
+        },
+        tag_mode: { type: "string", enum: ["all", "any"] },
+        min_salary: { type: "integer", minimum: 0, maximum: 10000000 },
         days: { type: "integer", enum: [1, 3, 7, 14] },
         salaryOnly: { type: "boolean" },
+        sort: { type: "string", enum: [...SORT_ORDERS] },
         page: { type: "integer", minimum: 1, maximum: 100 },
         page_size: { type: "integer", minimum: 1, maximum: 50 },
       },
@@ -444,10 +511,18 @@ function filtersToQueryInput(
   return {
     q: filters.q || undefined,
     mode: filters.mode || undefined,
+    modes: filters.modes,
     role: filters.role || undefined,
+    roles: filters.roles,
     region: filters.region || undefined,
+    regions: filters.regions,
     exp: filters.exp || undefined,
+    exps: filters.exps,
+    sources: filters.sources,
     tags: filters.tags,
+    excludeTags: filters.excludeTags ?? [],
+    tagMode: filters.tagMode ?? "all",
+    minSalary: filters.minSalary,
     days: filters.days ?? undefined,
     salaryOnly: filters.salaryOnly,
     sort: "remote_first",
@@ -484,10 +559,18 @@ export async function executeToolCall(
       const filters = normalizeFilters({
         q: stringArg(input, "q"),
         mode: input.mode,
+        modes: input.modes,
         role: input.role,
+        roles: input.roles,
         region: input.region,
+        regions: input.regions,
         exp: input.exp,
+        exps: input.exps,
+        sources: input.sources,
         tags: input.tags,
+        excludeTags: input.exclude_tags,
+        tagMode: input.tag_mode,
+        minSalary: input.min_salary,
         days: input.days,
         salaryOnly: input.salaryOnly,
       });
@@ -498,9 +581,12 @@ export async function executeToolCall(
         1,
         50,
       );
+      const sort = typeof input.sort === "string" && SORT_ORDERS.includes(input.sort as (typeof SORT_ORDERS)[number])
+        ? (input.sort as (typeof SORT_ORDERS)[number])
+        : "remote_first";
       const result = await queryJobs(
         db,
-        filtersToQueryInput(filters, page, pageSize),
+        { ...filtersToQueryInput(filters, page, pageSize), sort },
         { excludeHiddenForUserId: auth.userId },
       );
       return {

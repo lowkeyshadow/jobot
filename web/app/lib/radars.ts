@@ -4,12 +4,14 @@ import {
   FRESHNESS_DAYS,
   REGIONS,
   ROLE_CATEGORIES,
+  SOURCES,
   WORK_MODES,
   parseJobsQuery,
   type ExperienceFilter,
   type FreshnessDays,
   type Region,
   type RoleCategory,
+  type Source,
   type WorkMode,
 } from "./validation";
 
@@ -19,10 +21,18 @@ export type ThemeMode = "dark" | "light";
 export interface RadarFilters {
   q: string;
   mode: WorkMode | "";
+  modes?: WorkMode[];
   role: RoleCategory | "";
+  roles?: RoleCategory[];
   region: Region | "";
+  regions?: Region[];
   exp: ExperienceFilter | "";
+  exps?: ExperienceFilter[];
+  sources?: Source[];
   tags: string[];
+  excludeTags?: string[];
+  tagMode?: "all" | "any";
+  minSalary?: number;
   days: FreshnessDays | null;
   salaryOnly: boolean;
 }
@@ -48,7 +58,7 @@ export const STORAGE_KEYS = {
   theme: "jobot.theme.v1",
 } as const;
 
-const MAX_TAGS = 10;
+const MAX_TAGS = 20;
 const MAX_IDS = 2_000;
 const MAX_RADARS = 50;
 const TAG_PATTERN = /^[\p{L}\p{N}_+#.-]{1,64}$/u;
@@ -123,10 +133,18 @@ export function cloneFilters(filters: RadarFilters): RadarFilters {
   return {
     q: filters.q,
     mode: filters.mode,
+    modes: filters.modes ? [...filters.modes] : undefined,
     role: filters.role,
+    roles: filters.roles ? [...filters.roles] : undefined,
     region: filters.region,
+    regions: filters.regions ? [...filters.regions] : undefined,
     exp: filters.exp,
+    exps: filters.exps ? [...filters.exps] : undefined,
+    sources: filters.sources ? [...filters.sources] : undefined,
     tags: [...filters.tags],
+    excludeTags: filters.excludeTags ? [...filters.excludeTags] : undefined,
+    tagMode: filters.tagMode,
+    minSalary: filters.minSalary,
     days: filters.days,
     salaryOnly: filters.salaryOnly,
   };
@@ -322,17 +340,41 @@ export function radarFiltersToSearchParams(
   if (normalized.mode) {
     params.set("mode", normalized.mode);
   }
+  if (normalized.modes && normalized.modes.length > 0) {
+    params.set("modes", normalized.modes.join(","));
+  }
   if (normalized.role) {
     params.set("role", normalized.role);
+  }
+  if (normalized.roles && normalized.roles.length > 0) {
+    params.set("roles", normalized.roles.join(","));
   }
   if (normalized.region) {
     params.set("region", normalized.region);
   }
+  if (normalized.regions && normalized.regions.length > 0) {
+    params.set("regions", normalized.regions.join(","));
+  }
   if (normalized.exp) {
     params.set("exp", normalized.exp);
   }
+  if (normalized.exps && normalized.exps.length > 0) {
+    params.set("exps", normalized.exps.join(","));
+  }
+  if (normalized.sources && normalized.sources.length > 0) {
+    params.set("sources", normalized.sources.join(","));
+  }
   if (normalized.tags.length > 0) {
     params.set("tags", normalized.tags.join(","));
+  }
+  if (normalized.excludeTags && normalized.excludeTags.length > 0) {
+    params.set("exclude_tags", normalized.excludeTags.join(","));
+  }
+  if (normalized.tagMode && normalized.tagMode !== "all") {
+    params.set("tag_mode", normalized.tagMode);
+  }
+  if (normalized.minSalary != null && normalized.minSalary > 0) {
+    params.set("min_salary", String(normalized.minSalary));
   }
   if (normalized.days) {
     params.set("days", String(normalized.days));
@@ -347,13 +389,30 @@ export function searchParamsToRadarFilters(
   params: URLSearchParams,
 ): RadarFilters {
   const parsed = parseJobsQuery(params);
+  const hasModes = params.has("modes");
+  const hasRoles = params.has("roles");
+  const hasRegions = params.has("regions");
+  const hasExps = params.has("exps");
+  const hasSources = params.has("sources");
+  const hasExcludeTags = params.has("exclude_tags") || params.has("not_tags");
+  const hasTagMode = params.has("tag_mode") || params.has("tagMode");
+  const hasMinSalary = params.has("min_salary") || params.has("minSalary");
+  
   return {
     q: parsed.q ?? "",
     mode: parsed.mode ?? "",
+    modes: hasModes ? parsed.modes : undefined,
     role: parsed.role ?? "",
+    roles: hasRoles ? parsed.roles : undefined,
     region: parsed.region ?? "",
+    regions: hasRegions ? parsed.regions : undefined,
     exp: parsed.exp ?? "",
+    exps: hasExps ? parsed.exps : undefined,
+    sources: hasSources ? parsed.sources : undefined,
     tags: parsed.tags,
+    excludeTags: hasExcludeTags ? parsed.excludeTags : undefined,
+    tagMode: hasTagMode ? parsed.tagMode : undefined,
+    minSalary: hasMinSalary ? parsed.minSalary : undefined,
     days: parsed.days ?? null,
     salaryOnly: parsed.salaryOnly,
   };
@@ -379,14 +438,35 @@ export function sameFilters(a: RadarFilters, b: RadarFilters): boolean {
   return (
     left.q === right.q &&
     left.mode === right.mode &&
+    arraysEqual(left.modes, right.modes) &&
     left.role === right.role &&
+    arraysEqual(left.roles, right.roles) &&
     left.region === right.region &&
+    arraysEqual(left.regions, right.regions) &&
     left.exp === right.exp &&
+    arraysEqual(left.exps, right.exps) &&
+    arraysEqual(left.sources, right.sources) &&
     left.days === right.days &&
     left.salaryOnly === right.salaryOnly &&
     left.tags.length === right.tags.length &&
-    left.tags.every((tag, index) => tag === right.tags[index])
+    left.tags.every((tag, index) => tag === right.tags[index]) &&
+    arraysEqual(left.excludeTags, right.excludeTags) &&
+    left.tagMode === right.tagMode &&
+    left.minSalary === right.minSalary
   );
+}
+
+function arraysEqual<T>(a: T[] | undefined, b: T[] | undefined): boolean {
+  if (!a && !b) {
+    return true;
+  }
+  if (!a || !b) {
+    return false;
+  }
+  if (a.length !== b.length) {
+    return false;
+  }
+  return a.every((val, index) => val === b[index]);
 }
 
 export function countActiveFilters(filters: RadarFilters): number {
@@ -394,10 +474,18 @@ export function countActiveFilters(filters: RadarFilters): number {
   return [
     normalized.q,
     normalized.mode,
+    normalized.modes && normalized.modes.length > 0 ? "modes" : "",
     normalized.role,
+    normalized.roles && normalized.roles.length > 0 ? "roles" : "",
     normalized.region,
+    normalized.regions && normalized.regions.length > 0 ? "regions" : "",
     normalized.exp,
+    normalized.exps && normalized.exps.length > 0 ? "exps" : "",
+    normalized.sources && normalized.sources.length > 0 ? "sources" : "",
     normalized.tags.length > 0 ? "tags" : "",
+    normalized.excludeTags && normalized.excludeTags.length > 0 ? "excludeTags" : "",
+    normalized.tagMode && normalized.tagMode !== "all" ? "tagMode" : "",
+    normalized.minSalary != null && normalized.minSalary > 0 ? "minSalary" : "",
     normalized.days ? "days" : "",
     normalized.salaryOnly ? "salary" : "",
   ].filter(Boolean).length;
@@ -408,10 +496,34 @@ export function formatRadarSummary(filters: RadarFilters): string {
   const parts = [
     normalized.q ? `"${normalized.q}"` : "",
     normalized.mode,
+    normalized.modes && normalized.modes.length > 0
+      ? normalized.modes.join(",")
+      : "",
     normalized.role,
+    normalized.roles && normalized.roles.length > 0
+      ? normalized.roles.join(",")
+      : "",
     normalized.region,
+    normalized.regions && normalized.regions.length > 0
+      ? normalized.regions.join(",")
+      : "",
     normalized.exp,
+    normalized.exps && normalized.exps.length > 0
+      ? normalized.exps.join(",")
+      : "",
+    normalized.sources && normalized.sources.length > 0
+      ? normalized.sources.join(",")
+      : "",
     ...normalized.tags,
+    normalized.excludeTags && normalized.excludeTags.length > 0
+      ? normalized.excludeTags.map((t) => `!${t}`).join(",")
+      : "",
+    normalized.tagMode && normalized.tagMode !== "all"
+      ? `tagMode:${normalized.tagMode}`
+      : "",
+    normalized.minSalary != null && normalized.minSalary > 0
+      ? `min$${normalized.minSalary.toLocaleString()}`
+      : "",
     normalized.days ? `${normalized.days}d` : "",
     normalized.salaryOnly ? "salary" : "",
   ].filter(Boolean);
@@ -440,13 +552,48 @@ export function normalizeFilters(input: unknown): RadarFilters {
   return {
     q: typeof record.q === "string" ? record.q.trim().slice(0, 200) : "",
     mode: normalizeEnum<WorkMode>(record.mode, WORK_MODES),
+    modes: normalizeEnumArray<WorkMode>(record.modes, WORK_MODES),
     role: normalizeEnum<RoleCategory>(record.role, ROLE_CATEGORIES),
+    roles: normalizeEnumArray<RoleCategory>(record.roles, ROLE_CATEGORIES),
     region: normalizeEnum<Region>(record.region, REGIONS),
+    regions: normalizeEnumArray<Region>(record.regions, REGIONS),
     exp: normalizeEnum<ExperienceFilter>(record.exp, EXP_FILTERS),
-    tags: normalizeTags(record.tags),
+    exps: normalizeEnumArray<ExperienceFilter>(record.exps, EXP_FILTERS),
+    sources: normalizeEnumArray<Source>(record.sources, SOURCES),
+    tags: normalizeTags(record.tags, false) ?? [],
+    excludeTags: normalizeTags(record.excludeTags, true),
+    tagMode:
+      record.tagMode === "any" ? "any" : record.tagMode === "all" ? "all" : undefined,
+    minSalary:
+      typeof record.minSalary === "number" && record.minSalary > 0
+        ? record.minSalary
+        : undefined,
     days: normalizeDays(record.days),
     salaryOnly: record.salaryOnly === true,
   };
+}
+
+function normalizeEnumArray<T extends string>(
+  value: unknown,
+  allowed: readonly T[],
+): T[] | undefined {
+  if (!Array.isArray(value)) {
+    return undefined;
+  }
+  const result: T[] = [];
+  for (const entry of value) {
+    if (typeof entry !== "string") {
+      continue;
+    }
+    const normalized = entry.trim().toLowerCase();
+    if (
+      (allowed as readonly string[]).includes(normalized) &&
+      !result.includes(normalized as T)
+    ) {
+      result.push(normalized as T);
+    }
+  }
+  return result.length > 0 ? result : undefined;
 }
 
 function normalizeRadar(value: unknown): Radar | null {
@@ -500,9 +647,9 @@ function normalizeDays(value: unknown): FreshnessDays | null {
     : null;
 }
 
-function normalizeTags(value: unknown): string[] {
+function normalizeTags(value: unknown, optional = false): string[] | undefined {
   if (!Array.isArray(value)) {
-    return [];
+    return optional ? undefined : [];
   }
   const tags: string[] = [];
   for (const entry of value) {
@@ -517,7 +664,7 @@ function normalizeTags(value: unknown): string[] {
       break;
     }
   }
-  return tags;
+  return tags.length > 0 || !optional ? tags : undefined;
 }
 
 function normalizeIdList(value: unknown): string[] {

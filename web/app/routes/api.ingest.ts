@@ -50,7 +50,7 @@ export async function action({ request, context }: Route.ActionArgs) {
   try {
     const result = await applyIngestBatch(getDb(env.DB), parsed.data);
     const ctx = context.cloudflare.ctx;
-    ctx.waitUntil(purgeEdgeCache(["/", "/api/jobs"]));
+    ctx.waitUntil(purgeEdgeCache(["/", "/api/jobs", "/api/facets"]));
 
     return Response.json(
       { ok: true, ...result },

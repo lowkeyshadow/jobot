@@ -10,7 +10,7 @@ import { FilterBar, ResetFiltersButton } from "../components/FilterBar";
 import { HeaderBar, type HeaderUser } from "../components/HeaderBar";
 import { JobDetailInspector } from "../components/JobDetailInspector";
 import { JobList } from "../components/JobList";
-import { getDb, getRadarTelemetry, queryJobs } from "../db/queries";
+import { getDb, getRadarTelemetry, queryJobs, type JobFacets } from "../db/queries";
 import type { JobRow } from "../db/schema";
 import {
   buildInterestSummary,
@@ -60,7 +60,16 @@ import {
   markRouteRevalidating,
   setCachedRouteData,
 } from "../lib/routeCache";
-import { parseJobsQuery, type FreshnessDays, type SortOrder } from "../lib/validation";
+import {
+  parseJobsQuery,
+  type ExperienceFilter,
+  type FreshnessDays,
+  type Region,
+  type RoleCategory,
+  type Source,
+  type SortOrder,
+  type WorkMode,
+} from "../lib/validation";
 import type { Route } from "./+types/home";
 
 interface AccountSyncResponse {
@@ -127,14 +136,22 @@ function toPublicUser(user: {
 interface Filters {
   q: string;
   mode: string;
+  modes?: WorkMode[];
   role: string;
+  roles?: RoleCategory[];
   region: string;
+  regions?: Region[];
   exp: string;
+  exps?: ExperienceFilter[];
+  sources?: Source[];
   tags: string;
   days: FreshnessDays | null;
   salaryOnly: boolean;
   interests: boolean;
   sort: SortOrder;
+  excludeTags?: string[];
+  tagMode?: "all" | "any";
+  minSalary?: number;
 }
 
 export async function loader({ request, context }: Route.LoaderArgs) {
@@ -182,14 +199,22 @@ export async function loader({ request, context }: Route.LoaderArgs) {
   const filters: Filters = {
     q: input.q ?? "",
     mode: input.mode ?? "",
+    modes: input.modes,
     role: input.role ?? "",
+    roles: input.roles,
     region: input.region ?? "",
+    regions: input.regions,
     exp: input.exp ?? "",
+    exps: input.exps,
+    sources: input.sources,
     tags: input.tags.join(","),
     days: input.days ?? null,
     salaryOnly: input.salaryOnly,
     interests: Boolean(input.interests && hasInterests),
     sort: input.sort,
+    excludeTags: input.excludeTags,
+    tagMode: input.tagMode,
+    minSalary: input.minSalary,
   };
 
   return {
@@ -277,6 +302,25 @@ export default function Home({ loaderData }: Route.ComponentProps) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [noticeDismissed, setNoticeDismissed] = useState(false);
+  const [facets, setFacets] = useState<JobFacets | null>(null);
+  const facetsReadyRef = useRef(false);
+
+  const loadFacets = useCallback(async () => {
+    if (facetsReadyRef.current) {
+      return;
+    }
+    facetsReadyRef.current = true;
+    try {
+      const response = await fetch("/api/facets");
+      if (response.ok) {
+        setFacets((await response.json()) as JobFacets);
+      } else {
+        facetsReadyRef.current = false;
+      }
+    } catch {
+      facetsReadyRef.current = false;
+    }
+  }, []);
 
   useEffect(() => {
     if (revalidatedKeyRef.current && revalidatedKeyRef.current !== routeKey) {
@@ -401,20 +445,36 @@ export default function Home({ loaderData }: Route.ComponentProps) {
     () => ({
       q: filters.q,
       mode: (filters.mode || "") as RadarFilters["mode"],
+      modes: filters.modes,
       role: (filters.role || "") as RadarFilters["role"],
+      roles: filters.roles,
       region: (filters.region || "") as RadarFilters["region"],
+      regions: filters.regions,
       exp: (filters.exp || "") as RadarFilters["exp"],
+      exps: filters.exps,
+      sources: filters.sources,
       tags: filters.tags ? filters.tags.split(",").filter(Boolean) : [],
+      excludeTags: filters.excludeTags,
+      tagMode: filters.tagMode,
+      minSalary: filters.minSalary,
       days: filters.days,
       salaryOnly: filters.salaryOnly,
     }),
     [
       filters.q,
       filters.mode,
+      filters.modes,
       filters.role,
+      filters.roles,
       filters.region,
+      filters.regions,
       filters.exp,
+      filters.exps,
+      filters.sources,
       filters.tags,
+      filters.excludeTags,
+      filters.tagMode,
+      filters.minSalary,
       filters.days,
       filters.salaryOnly,
     ],
@@ -755,6 +815,9 @@ export default function Home({ loaderData }: Route.ComponentProps) {
         hasInterests={hasInterests}
         useInterests={filters.interests}
         interestSummary={interestSummary}
+        facets={facets}
+        loadFacets={loadFacets}
+        initialTotal={total}
       />
 
       <main className="mx-auto grid w-full max-w-[1600px] grid-cols-1 gap-3 px-3 pb-10 pt-3 sm:px-5 lg:grid-cols-[minmax(0,1fr)_minmax(22rem,28rem)] lg:items-start">
@@ -939,14 +1002,27 @@ function pageHref(targetPage: number, filters: Filters): string {
   const params = new URLSearchParams();
   if (filters.q) params.set("q", filters.q);
   if (filters.mode) params.set("mode", filters.mode);
+  if (filters.modes?.length) params.set("modes", filters.modes.join(","));
   if (filters.role) params.set("role", filters.role);
+  if (filters.roles?.length) params.set("roles", filters.roles.join(","));
   if (filters.region) params.set("region", filters.region);
+  if (filters.regions?.length) params.set("regions", filters.regions.join(","));
   if (filters.exp) params.set("exp", filters.exp);
+  if (filters.exps?.length) params.set("exps", filters.exps.join(","));
+  if (filters.sources?.length) params.set("sources", filters.sources.join(","));
   if (filters.tags) params.set("tags", filters.tags);
+  if (filters.excludeTags?.length) {
+    params.set("exclude_tags", filters.excludeTags.join(","));
+  }
+  if (filters.tagMode === "any") params.set("tag_mode", "any");
+  if (filters.minSalary != null && filters.minSalary > 0) {
+    params.set("min_salary", String(filters.minSalary));
+  }
   if (filters.days) params.set("days", String(filters.days));
   if (filters.salaryOnly) params.set("salary", "1");
   if (filters.interests) params.set("interests", "1");
   if (filters.sort === "newest") params.set("sort", "newest");
+  else if (filters.sort === "salary_desc") params.set("sort", "salary_desc");
   if (targetPage > 1) params.set("page", String(targetPage));
   const query = params.toString();
   return query ? `/?${query}` : "/";

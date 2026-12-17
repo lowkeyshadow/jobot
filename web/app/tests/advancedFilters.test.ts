@@ -1,0 +1,485 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { getDb, countJobs, getJobFacets, buildJobsWhereConditions, queryJobs } from "../db/queries";
+import { parseJobsQuery } from "../lib/validation";
+import { sanitizeTagFtsQuery, combineFtsQueries } from "../lib/fts";
+import { normalizeTagAlias, validateTags, searchTagCatalog, getTagCategory } from "../lib/tagTaxonomy";
+import { createD1Mock, type D1Mock } from "./d1Mock";
+
+function makeEnv(mock: D1Mock): Env {
+  return { DB: mock.d1 } as unknown as Env;
+}
+
+function insertJob(
+  mock: D1Mock,
+  seed: {
+    id: string;
+    company: string;
+    title?: string;
+    workMode?: string;
+    region?: string;
+    roleCategory?: string;
+    experienceLevel?: string;
+    tags?: string[];
+    salaryMin?: number | null;
+    salaryMax?: number | null;
+    salaryCurrency?: string | null;
+    source?: string;
+    postedAt?: string;
+    firstSeenAt: string;
+    isActive?: boolean;
+    descriptionSnippet?: string;
+  },
+): void {
+  const tags = seed.tags ?? [];
+  const hasSalary = seed.salaryMin != null || seed.salaryMax != null;
+  mock.raw
+    .prepare(
+      `INSERT INTO jobs (
+        id, content_hash, source, external_id, company, company_slug, title,
+        location, work_mode, region, role_category, experience_level,
+        tags_json, tags_text, salary_min, salary_max, salary_currency,
+        apply_url, source_url, description_snippet, description_html,
+        posted_at, first_seen_at, last_seen_at, is_active
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      seed.id,
+      `hash-${seed.id}`,
+      seed.source ?? "greenhouse",
+      "",
+      seed.company,
+      seed.company.toLowerCase().replace(/\s+/g, "-"),
+      seed.title ?? `${seed.company} Role`,
+      "Remote",
+      seed.workMode ?? "remote",
+      seed.region ?? "global",
+      seed.roleCategory ?? "backend",
+      seed.experienceLevel ?? "mid",
+      JSON.stringify(tags),
+      tags.join(" "),
+      seed.salaryMin ?? null,
+      seed.salaryMax ?? null,
+      hasSalary ? (seed.salaryCurrency ?? "USD") : null,
+      `https://example.com/apply/${seed.id}`,
+      "",
+      "",
+      "",
+      seed.postedAt ?? seed.firstSeenAt,
+      seed.firstSeenAt,
+      seed.firstSeenAt,
+      seed.isActive === false ? 0 : 1,
+    );
+}
+
+describe("tagTaxonomy", () => {
+  it("normalizes common aliases", () => {
+    expect(normalizeTagAlias("node.js")).toBe("nodejs");
+    expect(normalizeTagAlias("k8s")).toBe("kubernetes");
+    expect(normalizeTagAlias("postgres")).toBe("postgresql");
+    expect(normalizeTagAlias("c++")).toBe("cpp");
+    expect(normalizeTagAlias("c#")).toBe("csharp");
+    expect(normalizeTagAlias(".net")).toBe("dotnet");
+    expect(normalizeTagAlias("react.js")).toBe("react");
+    expect(normalizeTagAlias("next.js")).toBe("nextjs");
+  });
+
+  it("validates and deduplicates tags", () => {
+    const tags = validateTags(["TypeScript", "typescript", "node.js", "invalid tag!", "go"], 20);
+    expect(tags).toEqual(["typescript", "nodejs", "go"]);
+  });
+
+  it("searches tag catalog", () => {
+    const results = searchTagCatalog("type", 5);
+    expect(results).toContain("typescript");
+    expect(results.length).toBeLessThanOrEqual(5);
+  });
+
+  it("returns tag category for known tags", () => {
+    const cat = getTagCategory("typescript");
+    expect(cat?.id).toBe("languages");
+    const cat2 = getTagCategory("react");
+    expect(cat2?.id).toBe("frontend");
+    const cat3 = getTagCategory("kubernetes");
+    expect(cat3?.id).toBe("infra");
+  });
+});
+
+describe("fts tag queries", () => {
+  it("builds AND query for tagMode=all", () => {
+    const query = sanitizeTagFtsQuery(["typescript", "react"], "all");
+    expect(query).toContain("tags_text");
+    expect(query).toContain("AND");
+  });
+
+  it("builds OR query for tagMode=any", () => {
+    const query = sanitizeTagFtsQuery(["typescript", "react"], "any");
+    expect(query).toContain("tags_text");
+    expect(query).toContain("OR");
+  });
+
+  it("returns empty for empty tags", () => {
+    expect(sanitizeTagFtsQuery([], "all")).toBe("");
+    expect(sanitizeTagFtsQuery([], "any")).toBe("");
+  });
+
+  it("combines FTS queries with AND", () => {
+    const combined = combineFtsQueries('"foo"', '"bar"');
+    expect(combined).toBe('("foo") AND ("bar")');
+  });
+
+  it("handles empty parts in combineFtsQueries", () => {
+    expect(combineFtsQueries("", '"bar"')).toBe('"bar"');
+    expect(combineFtsQueries('"foo"', "")).toBe('"foo"');
+    expect(combineFtsQueries("", "")).toBe("");
+  });
+});
+
+describe("validation multi-value parsing", () => {
+  it("parses single mode as mode and modes", () => {
+    const params = new URLSearchParams("mode=remote");
+    const parsed = parseJobsQuery(params);
+    expect(parsed.mode).toBe("remote");
+    expect(parsed.modes).toEqual(["remote"]);
+  });
+
+  it("parses multiple modes", () => {
+    const params = new URLSearchParams("modes=remote,hybrid");
+    const parsed = parseJobsQuery(params);
+    expect(parsed.mode).toBeUndefined();
+    expect(parsed.modes).toEqual(["remote", "hybrid"]);
+  });
+
+  it("parses multiple roles", () => {
+    const params = new URLSearchParams("roles=backend,frontend");
+    const parsed = parseJobsQuery(params);
+    expect(parsed.role).toBeUndefined();
+    expect(parsed.roles).toEqual(["backend", "frontend"]);
+  });
+
+  it("parses multiple regions", () => {
+    const params = new URLSearchParams("regions=us,eu");
+    const parsed = parseJobsQuery(params);
+    expect(parsed.region).toBeUndefined();
+    expect(parsed.regions).toEqual(["us", "eu"]);
+  });
+
+  it("parses multiple experience levels", () => {
+    const params = new URLSearchParams("exps=junior_mid,mid,senior");
+    const parsed = parseJobsQuery(params);
+    expect(parsed.exp).toBeUndefined();
+    expect(parsed.exps).toEqual(["junior_mid", "mid", "senior"]);
+  });
+
+  it("parses multiple sources", () => {
+    const params = new URLSearchParams("sources=greenhouse,lever");
+    const parsed = parseJobsQuery(params);
+    expect(parsed.source).toBeUndefined();
+    expect(parsed.sources).toEqual(["greenhouse", "lever"]);
+  });
+
+  it("parses exclude_tags and not_tags", () => {
+    const params1 = new URLSearchParams("exclude_tags=go,java");
+    const parsed1 = parseJobsQuery(params1);
+    expect(parsed1.excludeTags).toEqual(["go", "java"]);
+
+    const params2 = new URLSearchParams("not_tags=go,java");
+    const parsed2 = parseJobsQuery(params2);
+    expect(parsed2.excludeTags).toEqual(["go", "java"]);
+  });
+
+  it("parses tag_mode", () => {
+    const params1 = new URLSearchParams("tag_mode=any");
+    const parsed1 = parseJobsQuery(params1);
+    expect(parsed1.tagMode).toBe("any");
+
+    const params2 = new URLSearchParams("tagMode=all");
+    const parsed2 = parseJobsQuery(params2);
+    expect(parsed2.tagMode).toBe("all");
+  });
+
+  it("parses min_salary", () => {
+    const params1 = new URLSearchParams("min_salary=100000");
+    const parsed1 = parseJobsQuery(params1);
+    expect(parsed1.minSalary).toBe(100000);
+
+    const params2 = new URLSearchParams("minSalary=120000");
+    const parsed2 = parseJobsQuery(params2);
+    expect(parsed2.minSalary).toBe(120000);
+  });
+
+  it("parses sort including salary_desc", () => {
+    const params1 = new URLSearchParams("sort=salary_desc");
+    const parsed1 = parseJobsQuery(params1);
+    expect(parsed1.sort).toBe("salary_desc");
+
+    const params2 = new URLSearchParams("sort=newest");
+    const parsed2 = parseJobsQuery(params2);
+    expect(parsed2.sort).toBe("newest");
+
+    const params3 = new URLSearchParams("sort=remote_first");
+    const parsed3 = parseJobsQuery(params3);
+    expect(parsed3.sort).toBe("remote_first");
+  });
+
+  it("caps tags at 20 and excludeTags at 20", () => {
+    const manyTags = Array.from({ length: 25 }, (_, i) => `tag${i}`).join(",");
+    const params = new URLSearchParams(`tags=${manyTags}`);
+    const parsed = parseJobsQuery(params);
+    expect(parsed.tags.length).toBe(20);
+
+    const manyExclude = Array.from({ length: 25 }, (_, i) => `extag${i}`).join(",");
+    const params2 = new URLSearchParams(`exclude_tags=${manyExclude}`);
+    const parsed2 = parseJobsQuery(params2);
+    expect(parsed2.excludeTags?.length).toBe(20);
+  });
+});
+
+describe("advanced filters integration", () => {
+  let mock: D1Mock;
+  let env: Env;
+
+  beforeEach(() => {
+    mock = createD1Mock();
+    env = makeEnv(mock);
+  });
+
+  afterEach(() => {
+    mock.close();
+  });
+
+  it("filters by multiple modes", async () => {
+    const now = new Date().toISOString();
+    insertJob(mock, { id: "job-1", company: "RemoteCo", workMode: "remote", firstSeenAt: now });
+    insertJob(mock, { id: "job-2", company: "HybridCo", workMode: "hybrid", firstSeenAt: now });
+    insertJob(mock, { id: "job-3", company: "OnsiteCo", workMode: "onsite", firstSeenAt: now });
+
+    const db = getDb(env.DB);
+    const input = parseJobsQuery(new URLSearchParams("modes=remote,hybrid"));
+    const result = await queryJobs(db, input);
+
+    expect(result.jobs.map((j: { id: string }) => j.id).sort()).toEqual(["job-1", "job-2"]);
+  });
+
+  it("filters by multiple roles", async () => {
+    const now = new Date().toISOString();
+    insertJob(mock, { id: "job-1", company: "BackendCo", roleCategory: "backend", firstSeenAt: now });
+    insertJob(mock, { id: "job-2", company: "FrontendCo", roleCategory: "frontend", firstSeenAt: now });
+    insertJob(mock, { id: "job-3", company: "MobileCo", roleCategory: "mobile", firstSeenAt: now });
+
+    const db = getDb(env.DB);
+    const input = parseJobsQuery(new URLSearchParams("roles=backend,frontend"));
+    const result = await queryJobs(db, input);
+
+    expect(result.jobs.map((j: { id: string }) => j.id).sort()).toEqual(["job-1", "job-2"]);
+  });
+
+  it("filters by multiple regions", async () => {
+    const now = new Date().toISOString();
+    insertJob(mock, { id: "job-1", company: "USCo", region: "us", firstSeenAt: now });
+    insertJob(mock, { id: "job-2", company: "EUCo", region: "eu", firstSeenAt: now });
+    insertJob(mock, { id: "job-3", company: "IndiaCo", region: "india", firstSeenAt: now });
+
+    const db = getDb(env.DB);
+    const input = parseJobsQuery(new URLSearchParams("regions=us,eu"));
+    const result = await queryJobs(db, input);
+
+    expect(result.jobs.map((j: { id: string }) => j.id).sort()).toEqual(["job-1", "job-2"]);
+  });
+
+  it("filters by multiple experience levels", async () => {
+    const now = new Date().toISOString();
+    insertJob(mock, { id: "job-1", company: "JuniorCo", experienceLevel: "junior_mid", firstSeenAt: now });
+    insertJob(mock, { id: "job-2", company: "MidCo", experienceLevel: "mid", firstSeenAt: now });
+    insertJob(mock, { id: "job-3", company: "SeniorCo", experienceLevel: "senior", firstSeenAt: now });
+
+    const db = getDb(env.DB);
+    const input = parseJobsQuery(new URLSearchParams("exps=junior_mid,mid"));
+    const result = await queryJobs(db, input);
+
+    expect(result.jobs.map((j: { id: string }) => j.id).sort()).toEqual(["job-1", "job-2"]);
+  });
+
+  it("filters by multiple sources", async () => {
+    const now = new Date().toISOString();
+    insertJob(mock, { id: "job-1", company: "GHCo", source: "greenhouse", firstSeenAt: now });
+    insertJob(mock, { id: "job-2", company: "LeverCo", source: "lever", firstSeenAt: now });
+    insertJob(mock, { id: "job-3", company: "AshbyCo", source: "ashby", firstSeenAt: now });
+
+    const db = getDb(env.DB);
+    const input = parseJobsQuery(new URLSearchParams("sources=greenhouse,lever"));
+    const result = await queryJobs(db, input);
+
+    expect(result.jobs.map((j: { id: string }) => j.id).sort()).toEqual(["job-1", "job-2"]);
+  });
+
+  it("tagMode=all requires all tags", async () => {
+    const now = new Date().toISOString();
+    insertJob(mock, { id: "job-1", company: "BothCo", tags: ["typescript", "react"], firstSeenAt: now });
+    insertJob(mock, { id: "job-2", company: "TSOnly", tags: ["typescript"], firstSeenAt: now });
+    insertJob(mock, { id: "job-3", company: "ReactOnly", tags: ["react"], firstSeenAt: now });
+
+    const db = getDb(env.DB);
+    const input = parseJobsQuery(new URLSearchParams("tags=typescript,react&tag_mode=all"));
+    const result = await queryJobs(db, input);
+
+    expect(result.jobs.map((j: { id: string }) => j.id)).toEqual(["job-1"]);
+  });
+
+  it("tagMode=any matches any tag", async () => {
+    const now = new Date().toISOString();
+    insertJob(mock, { id: "job-1", company: "BothCo", tags: ["typescript", "react"], firstSeenAt: now });
+    insertJob(mock, { id: "job-2", company: "TSOnly", tags: ["typescript"], firstSeenAt: now });
+    insertJob(mock, { id: "job-3", company: "ReactOnly", tags: ["react"], firstSeenAt: now });
+
+    const db = getDb(env.DB);
+    const input = parseJobsQuery(new URLSearchParams("tags=typescript,react&tag_mode=any"));
+    const result = await queryJobs(db, input);
+
+    expect(result.jobs.map((j: { id: string }) => j.id).sort()).toEqual(["job-1", "job-2", "job-3"]);
+  });
+
+  it("excludeTags excludes jobs with those tags but not description text", async () => {
+    const now = new Date().toISOString();
+    insertJob(mock, {
+      id: "job-1",
+      company: "GoCo",
+      tags: ["go", "backend"],
+      descriptionSnippet: "We use Go extensively",
+      firstSeenAt: now,
+    });
+    insertJob(mock, {
+      id: "job-2",
+      company: "NodeCo",
+      tags: ["nodejs", "backend"],
+      descriptionSnippet: "We use Node.js",
+      firstSeenAt: now,
+    });
+    insertJob(mock, {
+      id: "job-3",
+      company: "ReactCo",
+      tags: ["react", "frontend"],
+      descriptionSnippet: "Go is not used here",
+      firstSeenAt: now,
+    });
+
+    const db = getDb(env.DB);
+    const input = parseJobsQuery(new URLSearchParams("exclude_tags=go"));
+    const result = await queryJobs(db, input);
+
+    expect(result.jobs.map((j: { id: string }) => j.id).sort()).toEqual(["job-2", "job-3"]);
+  });
+
+  it("minSalary filters by USD-normalized salary", async () => {
+    const now = new Date().toISOString();
+    insertJob(mock, {
+      id: "job-1",
+      company: "HighPay",
+      salaryMin: 150000,
+      salaryMax: 200000,
+      salaryCurrency: "USD",
+      firstSeenAt: now,
+    });
+    insertJob(mock, {
+      id: "job-2",
+      company: "MedPay",
+      salaryMin: 80000,
+      salaryMax: 90000,
+      salaryCurrency: "USD",
+      firstSeenAt: now,
+    });
+    insertJob(mock, {
+      id: "job-3",
+      company: "NoPay",
+      salaryMin: null,
+      salaryMax: null,
+      salaryCurrency: null,
+      firstSeenAt: now,
+    });
+
+    const db = getDb(env.DB);
+    const input = parseJobsQuery(new URLSearchParams("min_salary=100000"));
+    const result = await queryJobs(db, input);
+
+    expect(result.jobs.map((j: { id: string }) => j.id)).toEqual(["job-1"]);
+  });
+
+  it("salary_desc sort orders salaried jobs first by salary desc", async () => {
+    const now = new Date().toISOString();
+    insertJob(mock, {
+      id: "job-1",
+      company: "LowPay",
+      salaryMin: 80000,
+      salaryMax: 100000,
+      salaryCurrency: "USD",
+      postedAt: now,
+      firstSeenAt: now,
+    });
+    insertJob(mock, {
+      id: "job-2",
+      company: "HighPay",
+      salaryMin: 150000,
+      salaryMax: 200000,
+      salaryCurrency: "USD",
+      postedAt: now,
+      firstSeenAt: now,
+    });
+    insertJob(mock, {
+      id: "job-3",
+      company: "NoPay",
+      salaryMin: null,
+      salaryMax: null,
+      salaryCurrency: null,
+      postedAt: now,
+      firstSeenAt: now,
+    });
+
+    const db = getDb(env.DB);
+    const input = parseJobsQuery(new URLSearchParams("sort=salary_desc"));
+    const result = await queryJobs(db, input);
+
+    expect(result.jobs[0]?.id).toBe("job-2");
+    expect(result.jobs[1]?.id).toBe("job-1");
+    expect(result.jobs[2]?.id).toBe("job-3");
+  });
+
+  it("countJobs returns total count", async () => {
+    const now = new Date().toISOString();
+    insertJob(mock, { id: "job-1", company: "Co1", firstSeenAt: now });
+    insertJob(mock, { id: "job-2", company: "Co2", firstSeenAt: now });
+    insertJob(mock, { id: "job-3", company: "Co3", firstSeenAt: now, isActive: false });
+
+    const db = getDb(env.DB);
+    const input = parseJobsQuery(new URLSearchParams(""));
+    const total = await countJobs(db, input);
+    expect(total).toBe(2);
+  });
+
+  it("getJobFacets returns aggregated facets", async () => {
+    const now = new Date().toISOString();
+    insertJob(mock, { id: "job-1", company: "RemoteCo", workMode: "remote", roleCategory: "backend", region: "us", experienceLevel: "senior", tags: ["typescript", "go"], source: "greenhouse", firstSeenAt: now });
+    insertJob(mock, { id: "job-2", company: "HybridCo", workMode: "hybrid", roleCategory: "frontend", region: "eu", experienceLevel: "mid", tags: ["react", "typescript"], source: "lever", firstSeenAt: now });
+    insertJob(mock, { id: "job-3", company: "OnsiteCo", workMode: "onsite", roleCategory: "backend", region: "us", experienceLevel: "junior_mid", tags: ["python"], source: "greenhouse", firstSeenAt: now });
+
+    const db = getDb(env.DB);
+    const facets = await getJobFacets(db);
+
+    expect(facets.workModes.length).toBeGreaterThan(0);
+    expect(facets.roleCategories.length).toBeGreaterThan(0);
+    expect(facets.regions.length).toBeGreaterThan(0);
+    expect(facets.experienceLevels.length).toBeGreaterThan(0);
+    expect(facets.sources.length).toBeGreaterThan(0);
+    expect(facets.topTags).toContain("typescript");
+    expect(facets.topTags).toContain("react");
+  });
+
+  it("buildJobsWhereConditions handles all filter combinations", async () => {
+    const now = new Date().toISOString();
+    insertJob(mock, { id: "job-1", company: "Co1", workMode: "remote", roleCategory: "backend", region: "us", experienceLevel: "senior", tags: ["typescript"], source: "greenhouse", salaryMin: 150000, salaryMax: 200000, salaryCurrency: "USD", firstSeenAt: now });
+
+    const input = parseJobsQuery(new URLSearchParams("modes=remote&roles=backend&regions=us&exps=senior&sources=greenhouse&tags=typescript&exclude_tags=go&tag_mode=all&min_salary=100000&sort=salary_desc&days=7"));
+    const { conditions, isCompletelyUnfiltered } = buildJobsWhereConditions(input, {});
+
+    expect(isCompletelyUnfiltered).toBe(false);
+    expect(conditions.length).toBeGreaterThan(0);
+  });
+});

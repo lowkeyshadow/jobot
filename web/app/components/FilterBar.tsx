@@ -1,10 +1,13 @@
 import {
+  useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type RefObject,
 } from "react";
-import { Form, Link } from "react-router";
+import { Form, Link, useNavigate } from "react-router";
+import type { JobFacets } from "../db/queries";
 import {
   EXP_FILTERS,
   FRESHNESS_DAYS,
@@ -14,6 +17,9 @@ import {
   type SortOrder,
 } from "../lib/validation";
 import type { RadarFilters } from "../lib/radars";
+import { radarFiltersToSearchParams } from "../lib/radars";
+import { AdvancedFiltersDrawer } from "./AdvancedFiltersDrawer";
+import { SuperDetailedTagsModal } from "./SuperDetailedTagsModal";
 
 interface FilterBarProps {
   filters: RadarFilters;
@@ -24,27 +30,19 @@ interface FilterBarProps {
   hasInterests: boolean;
   useInterests: boolean;
   interestSummary: string | null;
+  facets: JobFacets | null;
+  loadFacets: () => void;
+  initialTotal: number;
 }
 
-const QUICK_TAGS = [
-  "typescript",
-  "react",
-  "rust",
-  "python",
-  "go",
-  "kubernetes",
-  "aws",
-  "node.js",
-] as const;
-
-const MODE_LABELS: Record<string, string> = {
+export const MODE_LABELS: Record<string, string> = {
   remote: "Remote",
   hybrid: "Hybrid",
   onsite: "Onsite",
   unknown: "Unknown",
 };
 
-const ROLE_LABELS: Record<string, string> = {
+export const ROLE_LABELS: Record<string, string> = {
   backend: "Backend",
   frontend: "Frontend",
   fullstack: "Fullstack",
@@ -57,7 +55,7 @@ const ROLE_LABELS: Record<string, string> = {
   other: "Other",
 };
 
-const REGION_LABELS: Record<string, string> = {
+export const REGION_LABELS: Record<string, string> = {
   global: "Anywhere (Global)",
   us: "US / N. America (PST-EST)",
   eu: "EU / UK / EMEA (CET/GMT)",
@@ -67,7 +65,7 @@ const REGION_LABELS: Record<string, string> = {
   other: "Other",
 };
 
-const EXPERIENCE_LABELS: Record<string, string> = {
+export const EXPERIENCE_LABELS: Record<string, string> = {
   beginner: "Fresher / 0-1 yrs & Intern",
   internship: "Internship",
   entry: "0-1 yrs / Entry",
@@ -76,6 +74,19 @@ const EXPERIENCE_LABELS: Record<string, string> = {
   senior: "5+ yrs / Senior",
   unspecified: "Unspecified",
 };
+
+const QUICK_TAGS = [
+  "typescript",
+  "react",
+  "rust",
+  "python",
+  "go",
+  "kubernetes",
+  "aws",
+  "nodejs",
+] as const;
+
+const QUICK_TAG_SET = new Set<string>(QUICK_TAGS);
 
 const pillClass =
   "inline-flex h-7 items-center rounded-md border px-2 font-mono text-[11px] transition-colors";
@@ -95,12 +106,33 @@ export function FilterBar({
   hasInterests,
   useInterests,
   interestSummary,
+  facets,
+  loadFacets,
+  initialTotal,
 }: FilterBarProps) {
+  const navigate = useNavigate();
   const formRef = useRef<HTMLFormElement>(null);
   const tagsInputRef = useRef<HTMLInputElement>(null);
+  const excludeTagsInputRef = useRef<HTMLInputElement>(null);
+  const modesInputRef = useRef<HTMLInputElement>(null);
+  const rolesInputRef = useRef<HTMLInputElement>(null);
+  const regionsInputRef = useRef<HTMLInputElement>(null);
+  const expsInputRef = useRef<HTMLInputElement>(null);
   const [selectedTags, setSelectedTags] = useState<string[]>(filters.tags);
+  const [drawerExcludeTags, setDrawerExcludeTags] = useState<string[]>(
+    filters.excludeTags ?? [],
+  );
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [modalOpen, setModalOpen] = useState(false);
+  const [modalMode, setModalMode] = useState<"include" | "exclude">("include");
+  const [modalDraftOverride, setModalDraftOverride] = useState<{
+    tags: string[];
+    excludeTags: string[];
+    tagMode: "all" | "any";
+  } | null>(null);
 
   const tagsKey = filters.tags.join(",");
+  const excludeKey = (filters.excludeTags ?? []).join(",");
   const signature = [
     filters.q,
     filters.mode,
@@ -108,18 +140,53 @@ export function FilterBar({
     filters.region,
     filters.exp,
     tagsKey,
+    excludeKey,
     filters.days ?? "",
     filters.salaryOnly ? "1" : "0",
+    filters.modes?.join(",") ?? "",
+    filters.roles?.join(",") ?? "",
+    filters.regions?.join(",") ?? "",
+    filters.exps?.join(",") ?? "",
+    filters.sources?.join(",") ?? "",
+    filters.tagMode ?? "",
+    String(filters.minSalary ?? 0),
     sort,
     useInterests ? "1" : "0",
   ].join("|");
 
   useEffect(() => {
     setSelectedTags(filters.tags);
+    setDrawerExcludeTags(filters.excludeTags ?? []);
     if (tagsInputRef.current) {
       tagsInputRef.current.value = filters.tags.join(",");
     }
-  }, [filters.tags, tagsKey]);
+    if (excludeTagsInputRef.current) {
+      excludeTagsInputRef.current.value = (filters.excludeTags ?? []).join(",");
+    }
+  }, [filters.tags, tagsKey, filters.excludeTags, excludeKey]);
+
+  const advancedCount = useMemo(
+    () => [
+      filters.modes?.length ?? 0,
+      filters.roles?.length ?? 0,
+      filters.regions?.length ?? 0,
+      filters.exps?.length ?? 0,
+      filters.sources?.length ?? 0,
+      filters.excludeTags?.length ?? 0,
+      filters.tagMode === "any" ? 1 : 0,
+      filters.minSalary != null && filters.minSalary > 0 ? 1 : 0,
+    ].filter((count) => count > 0).length,
+    [
+      filters.modes,
+      filters.roles,
+      filters.regions,
+      filters.exps,
+      filters.sources,
+      filters.excludeTags,
+      filters.tagMode,
+      filters.minSalary,
+    ],
+  );
 
   const submit = () => {
     formRef.current?.requestSubmit();
@@ -136,14 +203,82 @@ export function FilterBar({
     submit();
   };
 
+  const removeDrawerExcludeTag = (tag: string) => {
+    const next = drawerExcludeTags.filter((entry) => entry !== tag);
+    setDrawerExcludeTags(next);
+    if (excludeTagsInputRef.current) {
+      excludeTagsInputRef.current.value = next.join(",");
+    }
+    submit();
+  };
+
+  const openDrawer = useCallback(() => {
+    loadFacets();
+    setDrawerOpen(true);
+  }, [loadFacets]);
+
+  const openModal = useCallback(
+    (
+      mode: "include" | "exclude",
+      draft?: { tags: string[]; excludeTags: string[]; tagMode: "all" | "any" },
+    ) => {
+      loadFacets();
+      setModalMode(mode);
+      setModalDraftOverride(draft ?? null);
+      setModalOpen(true);
+    },
+    [loadFacets],
+  );
+
+  const navigateWithFilters = useCallback(
+    (next: RadarFilters) => {
+      const params = radarFiltersToSearchParams(next);
+      if (sort !== "remote_first") {
+        params.set("sort", sort);
+      }
+      if (useInterests) {
+        params.set("interests", "1");
+      }
+      const query = params.toString();
+      navigate(query ? `/?${query}` : "/");
+    },
+    [navigate, sort, useInterests],
+  );
+
+  const applyDrawer = useCallback(
+    (next: RadarFilters) => {
+      navigateWithFilters(next);
+      setDrawerOpen(false);
+    },
+    [navigateWithFilters],
+  );
+
+  const applyModal = useCallback(
+    (next: Pick<RadarFilters, "tags" | "excludeTags" | "tagMode">) => {
+      const merged: RadarFilters = {
+        ...filters,
+        tags: next.tags,
+        excludeTags: next.excludeTags,
+        tagMode: next.tagMode,
+      };
+      navigateWithFilters(merged);
+      setModalOpen(false);
+      setModalDraftOverride(null);
+    },
+    [filters, navigateWithFilters],
+  );
+
+  const extraIncludeTags = selectedTags.filter((tag) => !QUICK_TAG_SET.has(tag));
+
   return (
-    <Form
-      key={signature}
-      ref={formRef}
-      method="get"
-      action="/"
-      className="mx-auto flex w-full max-w-[1600px] flex-col gap-2 border-b border-hairline px-3 py-2 sm:px-5"
-    >
+    <>
+      <Form
+        key={signature}
+        ref={formRef}
+        method="get"
+        action="/"
+        className="mx-auto flex w-full max-w-[1600px] flex-col gap-2 border-b border-hairline px-3 py-2 sm:px-5"
+      >
       <div className="flex flex-wrap items-center gap-2">
         <div className="relative min-w-[14rem] flex-1">
           <label className="sr-only" htmlFor="job-search">
@@ -210,41 +345,53 @@ export function FilterBar({
               type="radio"
               name="mode"
               value=""
-              defaultChecked={filters.mode === ""}
-              onChange={submit}
+              defaultChecked={filters.mode === "" && !(filters.modes && filters.modes.length > 1)}
+              onChange={() => {
+                if (modesInputRef.current) modesInputRef.current.value = "";
+                submit();
+              }}
               className="peer sr-only"
             />
             <span className={`${pillClass} ${pillIdle} peer-checked:border-accent peer-checked:bg-accent-soft peer-checked:text-accent`}>
               Any
             </span>
           </label>
-          {WORK_MODES.map((mode) => (
-            <label key={mode} className="cursor-pointer">
-              <input
-                type="radio"
-                name="mode"
-                value={mode}
-                defaultChecked={filters.mode === mode}
-                onChange={submit}
-                className="peer sr-only"
-              />
-              <span
-                className={`${pillClass} ${pillIdle} peer-checked:border-accent peer-checked:bg-accent-soft peer-checked:text-accent`}
-              >
-                {MODE_LABELS[mode] ?? mode}
-              </span>
-            </label>
-          ))}
+          {WORK_MODES.map((mode) => {
+            const inMulti = Boolean(filters.modes && filters.modes.length > 1 && filters.modes.includes(mode));
+            return (
+              <label key={mode} className="cursor-pointer">
+                <input
+                  type="radio"
+                  name="mode"
+                  value={mode}
+                  defaultChecked={filters.mode === mode}
+                  onChange={() => {
+                    if (modesInputRef.current) modesInputRef.current.value = "";
+                    submit();
+                  }}
+                  className="peer sr-only"
+                />
+                <span
+                  className={`${pillClass} ${inMulti ? pillActive : pillIdle} peer-checked:border-accent peer-checked:bg-accent-soft peer-checked:text-accent`}
+                >
+                  {MODE_LABELS[mode] ?? mode}
+                </span>
+              </label>
+            );
+          })}
         </div>
 
         <label className="flex items-center gap-1">
           <span className="font-mono text-[10px] uppercase tracking-wide text-muted">
-            Role
+            Role{filters.roles && filters.roles.length > 1 ? ` (${filters.roles.length})` : ""}
           </span>
           <select
             name="role"
             defaultValue={filters.role}
-            onChange={submit}
+            onChange={() => {
+              if (rolesInputRef.current) rolesInputRef.current.value = "";
+              submit();
+            }}
             className={fieldClass}
           >
             <option value="">Any</option>
@@ -258,12 +405,15 @@ export function FilterBar({
 
         <label className="flex items-center gap-1">
           <span className="font-mono text-[10px] uppercase tracking-wide text-muted">
-            Region
+            Region{filters.regions && filters.regions.length > 1 ? ` (${filters.regions.length})` : ""}
           </span>
           <select
             name="region"
             defaultValue={filters.region}
-            onChange={submit}
+            onChange={() => {
+              if (regionsInputRef.current) regionsInputRef.current.value = "";
+              submit();
+            }}
             className={fieldClass}
           >
             <option value="">Any</option>
@@ -277,13 +427,16 @@ export function FilterBar({
 
         <label className="flex items-center gap-1">
           <span className="font-mono text-[10px] uppercase tracking-wide text-muted">
-            Exp
+            Exp{filters.exps && filters.exps.length > 1 ? ` (${filters.exps.length})` : ""}
           </span>
           <select
             name="exp"
             aria-label="Experience"
             defaultValue={filters.exp}
-            onChange={submit}
+            onChange={() => {
+              if (expsInputRef.current) expsInputRef.current.value = "";
+              submit();
+            }}
             className={fieldClass}
           >
             <option value="">Any experience</option>
@@ -361,6 +514,7 @@ export function FilterBar({
           {[
             { value: "remote_first", label: "Remote First" },
             { value: "newest", label: "Newest" },
+            { value: "salary_desc", label: "Top Salary" },
           ].map(({ value, label }) => (
             <label key={value} className="cursor-pointer">
               <input
@@ -398,6 +552,27 @@ export function FilterBar({
           <span className="font-mono text-[10px] uppercase tracking-wide text-muted">
             Tags
           </span>
+          <button
+            type="button"
+            onClick={() => openModal("include")}
+            className="h-7 rounded-md border border-accent bg-accent-soft px-2 font-mono text-[11px] text-accent"
+          >
+            + With
+          </button>
+          <button
+            type="button"
+            onClick={() => openModal("exclude")}
+            className="h-7 rounded-md border border-danger bg-surface-2 px-2 font-mono text-[11px] text-danger"
+          >
+            - Without
+          </button>
+          <button
+            type="button"
+            onClick={() => openModal("include")}
+            className="h-7 rounded-md border border-hairline bg-surface-2 px-2 font-mono text-[11px] text-heading hover:bg-surface-hover"
+          >
+            # Super Detailed Tags
+          </button>
           {QUICK_TAGS.map((tag) => {
             const active = selectedTags.includes(tag);
             return (
@@ -412,6 +587,38 @@ export function FilterBar({
               </button>
             );
           })}
+          {extraIncludeTags.map((tag) => (
+            <span
+              key={tag}
+              className="inline-flex items-center gap-1 rounded border border-accent bg-accent-soft px-2 py-0.5 text-[11px] font-mono text-accent"
+            >
+              {tag}
+              <button
+                type="button"
+                onClick={() => toggleTag(tag)}
+                className="ml-1 flex h-4 w-4 items-center justify-center rounded border border-hairline bg-surface text-[10px] text-muted hover:bg-surface-hover"
+                aria-label="Remove"
+              >
+                ×
+              </button>
+            </span>
+          ))}
+          {drawerExcludeTags.map((tag) => (
+            <span
+              key={tag}
+              className="inline-flex items-center gap-1 rounded border border-danger bg-surface-2 px-2 py-0.5 text-[11px] font-mono text-danger"
+            >
+              !{tag}
+              <button
+                type="button"
+                onClick={() => removeDrawerExcludeTag(tag)}
+                className="ml-1 flex h-4 w-4 items-center justify-center rounded border border-hairline bg-surface text-[10px] text-muted hover:bg-surface-hover"
+                aria-label="Remove"
+              >
+                ×
+              </button>
+            </span>
+          ))}
         </div>
 
         <input
@@ -420,8 +627,57 @@ export function FilterBar({
           name="tags"
           defaultValue={filters.tags.join(",")}
         />
+        {(filters.modes ?? []).length > 1 && (
+          <input ref={modesInputRef} type="hidden" name="modes" defaultValue={filters.modes!.join(",")} />
+        )}
+        {(filters.roles ?? []).length > 1 && (
+          <input ref={rolesInputRef} type="hidden" name="roles" defaultValue={filters.roles!.join(",")} />
+        )}
+        {(filters.regions ?? []).length > 1 && (
+          <input ref={regionsInputRef} type="hidden" name="regions" defaultValue={filters.regions!.join(",")} />
+        )}
+        {(filters.exps ?? []).length > 1 && (
+          <input ref={expsInputRef} type="hidden" name="exps" defaultValue={filters.exps!.join(",")} />
+        )}
+        {(filters.sources ?? []).length > 0 && (
+          <input type="hidden" name="sources" value={filters.sources!.join(",")} />
+        )}
+        {drawerExcludeTags.length > 0 && (
+          <input
+            ref={excludeTagsInputRef}
+            type="hidden"
+            name="exclude_tags"
+            defaultValue={drawerExcludeTags.join(",")}
+          />
+        )}
+        {filters.tagMode === "any" && (
+          <input type="hidden" name="tag_mode" value="any" />
+        )}
+        {filters.minSalary != null && filters.minSalary > 0 && (
+          <input
+            type="hidden"
+            name="min_salary"
+            value={String(filters.minSalary)}
+          />
+        )}
 
         <div className="ml-auto flex items-center gap-2">
+          <button
+            type="button"
+            onClick={openDrawer}
+            className={`inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 font-mono text-[11px] transition-colors ${
+              advancedCount > 0
+                ? "border-accent bg-accent-soft text-accent"
+                : "border-hairline bg-surface-1 text-heading hover:bg-surface-hover"
+            }`}
+          >
+            <span>Filters</span>
+            {advancedCount > 0 ? (
+              <span className="inline-flex h-4 min-w-[1rem] items-center justify-center rounded bg-accent px-1 font-mono text-[10px] font-semibold text-accent-fg tabular-nums">
+                {advancedCount}
+              </span>
+            ) : null}
+          </button>
           {showReset ? <ResetFiltersButton /> : null}
           <button
             type="submit"
@@ -432,9 +688,42 @@ export function FilterBar({
         </div>
       </div>
     </Form>
+
+      {drawerOpen ? (
+        <AdvancedFiltersDrawer
+          open={drawerOpen}
+          onClose={() => setDrawerOpen(false)}
+          onApply={applyDrawer}
+          onOpenTagsModal={openModal}
+          filters={filters}
+          sort={sort}
+          useInterests={useInterests}
+          initialTotal={initialTotal}
+          facets={facets}
+        />
+      ) : null}
+      {modalOpen ? (
+        <SuperDetailedTagsModal
+          open={modalOpen}
+          onClose={() => {
+            setModalOpen(false);
+            setModalDraftOverride(null);
+          }}
+          onApply={applyModal}
+          facets={facets}
+          currentFilters={filters}
+          sort={sort}
+          useInterests={useInterests}
+          initialTags={modalDraftOverride?.tags ?? filters.tags}
+          initialExcludeTags={modalDraftOverride?.excludeTags ?? filters.excludeTags ?? []}
+          initialTagMode={modalDraftOverride?.tagMode ?? filters.tagMode ?? "all"}
+          initialMode={modalMode}
+          initialTotal={initialTotal}
+        />
+      ) : null}
+  </>
   );
 }
-
 export function ResetFiltersButton({ className = "" }: { className?: string }) {
   return (
     <Link

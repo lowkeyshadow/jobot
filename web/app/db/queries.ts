@@ -3,7 +3,7 @@ import type { BatchItem } from "drizzle-orm/batch";
 import { drizzle, type DrizzleD1Database } from "drizzle-orm/d1";
 import * as schema from "./schema";
 import { ingestRuns, jobs, sources, type JobRow, type NewJobRow } from "./schema";
-import { sanitizeFtsQuery } from "../lib/fts";
+import { sanitizeFtsQuery, sanitizeTagFtsQuery, combineFtsQueries } from "../lib/fts";
 import {
   buildInterestFilterConditions,
   buildOrFtsQuery,
@@ -66,11 +66,27 @@ export interface JobsQueryOptions {
   interests?: UserInterests | null;
 }
 
-export async function queryJobs(
-  db: Database,
+const SALARY_USD_MULTIPLIER = sql.raw(
+  "CASE upper(coalesce(jobs.salary_currency, 'USD')) " +
+    "WHEN 'EUR' THEN 1.08 " +
+    "WHEN 'GBP' THEN 1.25 " +
+    "WHEN 'CHF' THEN 1.12 " +
+    "WHEN 'CAD' THEN 0.72 " +
+    "WHEN 'AUD' THEN 0.65 " +
+    "WHEN 'SGD' THEN 0.74 " +
+    "WHEN 'INR' THEN 0.012 " +
+    "WHEN 'JPY' THEN 0.0067 " +
+    "WHEN 'BRL' THEN 0.18 " +
+    "WHEN 'MXN' THEN 0.05 " +
+    "WHEN 'PLN' THEN 0.25 " +
+    "WHEN 'RUB' THEN 0.01 " +
+    "ELSE 1.0 END",
+);
+
+export function buildJobsWhereConditions(
   input: JobsQueryInput,
   options: JobsQueryOptions = {},
-): Promise<JobPage> {
+): { conditions: SQL[]; ftsQuery: string | undefined; isCompletelyUnfiltered: boolean } {
   const conditions: SQL[] = [eq(jobs.isActive, true)];
   let ftsQuery: string | undefined;
 
@@ -81,10 +97,8 @@ export async function queryJobs(
 
   if (useInterests && interests) {
     const effective = mergeInputIntoInterests(input, interests);
-    const userFtsQuery = sanitizeFtsQuery([
-      input.q ?? "",
-      ...input.tags,
-    ].join(" "));
+    const userFtsQuery = sanitizeFtsQuery(input.q ?? "");
+    const tagFtsQuery = sanitizeTagFtsQuery(input.tags, input.tagMode ?? "all");
     const skillsFtsQuery = buildOrFtsQuery(effective.skills);
     const conditionInterests = { ...effective, skills: [] };
     const interestConditions = buildInterestFilterConditions(
@@ -95,24 +109,40 @@ export async function queryJobs(
         conditions.push(condition);
       }
     }
-    if (userFtsQuery && skillsFtsQuery) {
-      ftsQuery = `(${userFtsQuery}) AND (${skillsFtsQuery})`;
-    } else if (userFtsQuery) {
-      ftsQuery = userFtsQuery;
-    } else if (skillsFtsQuery) {
-      ftsQuery = skillsFtsQuery;
+    const combined = combineFtsQueries(
+      userFtsQuery,
+      tagFtsQuery,
+      skillsFtsQuery,
+    );
+    if (combined) {
+      ftsQuery = combined;
     }
   } else {
-    if (input.mode) {
+    if (input.modes && input.modes.length > 0) {
+      conditions.push(inArray(jobs.workMode, input.modes));
+    } else if (input.mode) {
       conditions.push(eq(jobs.workMode, input.mode));
     }
-    if (input.role) {
+    if (input.roles && input.roles.length > 0) {
+      conditions.push(inArray(jobs.roleCategory, input.roles));
+    } else if (input.role) {
       conditions.push(eq(jobs.roleCategory, input.role));
     }
-    if (input.region) {
+    if (input.regions && input.regions.length > 0) {
+      conditions.push(inArray(jobs.region, input.regions));
+    } else if (input.region) {
       conditions.push(eq(jobs.region, input.region));
     }
-    if (input.exp) {
+    if (input.exps && input.exps.length > 0) {
+      const expValues = Array.from(
+        new Set(
+          input.exps.flatMap((exp) =>
+            exp === "beginner" ? ["internship", "entry"] : [exp],
+          ),
+        ),
+      );
+      conditions.push(inArray(jobs.experienceLevel, expValues));
+    } else if (input.exp) {
       if (input.exp === "beginner") {
         conditions.push(
           inArray(jobs.experienceLevel, ["internship", "entry"]),
@@ -126,13 +156,22 @@ export async function queryJobs(
         sql`(jobs.salary_min IS NOT NULL OR jobs.salary_max IS NOT NULL)`,
       );
     }
-    const query = sanitizeFtsQuery([input.q ?? "", ...input.tags].join(" "));
-    if (query) {
-      ftsQuery = query;
+    if (input.minSalary != null && input.minSalary > 0) {
+      conditions.push(
+        sql`(COALESCE(jobs.salary_min, jobs.salary_max) * (${SALARY_USD_MULTIPLIER})) >= ${input.minSalary}`,
+      );
+    }
+    const query = sanitizeFtsQuery(input.q ?? "");
+    const tagQuery = sanitizeTagFtsQuery(input.tags, input.tagMode ?? "all");
+    const combined = combineFtsQueries(query, tagQuery);
+    if (combined) {
+      ftsQuery = combined;
     }
   }
 
-  if (input.source) {
+  if (input.sources && input.sources.length > 0) {
+    conditions.push(inArray(jobs.source, input.sources));
+  } else if (input.source) {
     conditions.push(eq(jobs.source, input.source));
   }
   if (input.days) {
@@ -148,6 +187,15 @@ export async function queryJobs(
     );
   }
 
+  if (input.excludeTags && input.excludeTags.length > 0) {
+    const excludeQuery = sanitizeTagFtsQuery(input.excludeTags, "any");
+    if (excludeQuery) {
+      conditions.push(
+        sql`jobs.rowid NOT IN (SELECT rowid FROM jobs_fts WHERE jobs_fts MATCH ${excludeQuery})`,
+      );
+    }
+  }
+
   if (ftsQuery) {
     conditions.push(
       sql`jobs.rowid IN (SELECT rowid FROM jobs_fts WHERE jobs_fts MATCH ${ftsQuery})`,
@@ -157,34 +205,61 @@ export async function queryJobs(
   const isCompletelyUnfiltered =
     !input.q &&
     !input.mode &&
+    !input.modes?.length &&
     !input.role &&
+    !input.roles?.length &&
     !input.region &&
+    !input.regions?.length &&
     !input.exp &&
+    !input.exps?.length &&
     input.tags.length === 0 &&
     !input.days &&
     !input.salaryOnly &&
+    !input.minSalary &&
     !input.source &&
+    !input.sources?.length &&
     !options.excludeHiddenForUserId &&
-    !useInterests;
+    !useInterests &&
+    (!input.excludeTags || input.excludeTags.length === 0);
+
+  return { conditions, ftsQuery, isCompletelyUnfiltered };
+}
+
+export async function queryJobs(
+  db: Database,
+  input: JobsQueryInput,
+  options: JobsQueryOptions = {},
+): Promise<JobPage> {
+  const { conditions, isCompletelyUnfiltered } = buildJobsWhereConditions(input, options);
 
   const where = and(...conditions);
   const offset = (input.page - 1) * input.pageSize;
+
+  let orderByClause: SQL[];
+  if (input.sort === "newest") {
+    orderByClause = [desc(jobs.postedAt), desc(jobs.id)];
+  } else if (input.sort === "salary_desc") {
+    orderByClause = [
+      sql`CASE WHEN COALESCE(jobs.salary_max, jobs.salary_min) IS NOT NULL THEN 0 ELSE 1 END`,
+      desc(sql`(COALESCE(jobs.salary_max, jobs.salary_min) * (${SALARY_USD_MULTIPLIER}))`),
+      desc(jobs.postedAt),
+      desc(jobs.id),
+    ];
+  } else {
+    orderByClause = [
+      asc(
+        sql`CASE jobs.work_mode WHEN 'remote' THEN 0 WHEN 'hybrid' THEN 1 WHEN 'unknown' THEN 2 ELSE 3 END`,
+      ),
+      desc(jobs.postedAt),
+      desc(jobs.id),
+    ];
+  }
 
   const rowsQuery = db
     .select()
     .from(jobs)
     .where(where)
-    .orderBy(
-      ...(input.sort === "newest"
-        ? [desc(jobs.postedAt), desc(jobs.id)]
-        : [
-            asc(
-              sql`CASE jobs.work_mode WHEN 'remote' THEN 0 WHEN 'hybrid' THEN 1 WHEN 'unknown' THEN 2 ELSE 3 END`,
-            ),
-            desc(jobs.postedAt),
-            desc(jobs.id),
-          ]),
-    )
+    .orderBy(...orderByClause)
     .limit(input.pageSize)
     .offset(offset);
 
@@ -234,23 +309,157 @@ export async function queryJobs(
   };
 }
 
+export async function countJobs(
+  db: Database,
+  input: JobsQueryInput,
+  options: JobsQueryOptions = {},
+): Promise<number> {
+  const { conditions, isCompletelyUnfiltered } = buildJobsWhereConditions(input, options);
+
+  const where = and(...conditions);
+
+  if (isCompletelyUnfiltered) {
+    const rows = await db
+      .select({
+        total: sql<number>`coalesce(sum(${sources.activeCount}), 0)`,
+      })
+      .from(sources);
+    const countRow = rows[0] as { total?: number } | undefined;
+    const summedTotal = Number(countRow?.total ?? 0);
+    if (summedTotal > 0) {
+      return summedTotal;
+    }
+  }
+
+  const rows = await db
+    .select({ count: sql<number>`count(*)` })
+    .from(jobs)
+    .where(where);
+  return Number(rows[0]?.count ?? 0);
+}
+
+export interface JobFacets {
+  totalActive: number;
+  workModes: Array<{ value: string; count: number }>;
+  roleCategories: Array<{ value: string; count: number }>;
+  regions: Array<{ value: string; count: number }>;
+  experienceLevels: Array<{ value: string; count: number }>;
+  sources: Array<{ value: string; count: number }>;
+  topTags: string[];
+  tagCounts: Record<string, number>;
+}
+
+export async function getJobFacets(db: Database): Promise<JobFacets> {
+  const [workModes, roleCategories, regions, experienceLevels, sourcesRows, tagsRows] = await Promise.all([
+    db
+      .select({
+        value: jobs.workMode,
+        count: sql<number>`count(*)`,
+      })
+      .from(jobs)
+      .where(eq(jobs.isActive, true))
+      .groupBy(jobs.workMode),
+    db
+      .select({
+        value: jobs.roleCategory,
+        count: sql<number>`count(*)`,
+      })
+      .from(jobs)
+      .where(eq(jobs.isActive, true))
+      .groupBy(jobs.roleCategory),
+    db
+      .select({
+        value: jobs.region,
+        count: sql<number>`count(*)`,
+      })
+      .from(jobs)
+      .where(eq(jobs.isActive, true))
+      .groupBy(jobs.region),
+    db
+      .select({
+        value: jobs.experienceLevel,
+        count: sql<number>`count(*)`,
+      })
+      .from(jobs)
+      .where(eq(jobs.isActive, true))
+      .groupBy(jobs.experienceLevel),
+    db
+      .select({
+        value: jobs.source,
+        count: sql<number>`count(*)`,
+      })
+      .from(jobs)
+      .where(eq(jobs.isActive, true))
+      .groupBy(jobs.source),
+    db
+      .select({
+        tagsText: jobs.tagsText,
+      })
+      .from(jobs)
+      .where(and(eq(jobs.isActive, true), sql`${jobs.tagsText} != ''`))
+      .limit(25000),
+  ]);
+
+  const tagCounts = new Map<string, number>();
+  for (const row of tagsRows) {
+    if (row.tagsText) {
+      for (const tag of row.tagsText.split(" ")) {
+        const normalized = tag.trim().toLowerCase();
+        if (normalized) {
+          tagCounts.set(normalized, (tagCounts.get(normalized) ?? 0) + 1);
+        }
+      }
+    }
+  }
+
+  const tagCountsObject: Record<string, number> = {};
+  const sortedEntries = Array.from(tagCounts.entries()).sort((a, b) => b[1] - a[1]);
+  for (const [tag, count] of sortedEntries) {
+    tagCountsObject[tag] = count;
+  }
+  const topTags = sortedEntries.slice(0, 100).map(([tag]) => tag);
+  const totalActive = workModes.reduce((sum, row) => sum + Number(row.count), 0);
+
+  return {
+    totalActive,
+    workModes: workModes.map((w) => ({ value: w.value, count: Number(w.count) })),
+    roleCategories: roleCategories.map((r) => ({ value: r.value, count: Number(r.count) })),
+    regions: regions.map((r) => ({ value: r.value, count: Number(r.count) })),
+    experienceLevels: experienceLevels.map((e) => ({ value: e.value, count: Number(e.count) })),
+    sources: sourcesRows.map((s) => ({ value: s.value, count: Number(s.count) })),
+    topTags,
+    tagCounts: tagCountsObject,
+  };
+}
+
 function mergeInputIntoInterests(
   input: JobsQueryInput,
   interests: UserInterests,
 ): UserInterests {
   const merged: UserInterests = { ...interests };
-  if (input.mode) {
+  if (input.modes && input.modes.length > 0) {
+    merged.workModes = input.modes;
+  } else if (input.mode) {
     merged.workModes = [input.mode];
   }
-  if (input.role) {
+  if (input.roles && input.roles.length > 0) {
+    merged.roles = input.roles;
+  } else if (input.role) {
     merged.roles = [input.role];
   }
-  if (input.region) {
+  if (input.regions && input.regions.length > 0) {
+    merged.regions = input.regions;
+  } else if (input.region) {
     merged.regions = [input.region];
   }
   if (input.exp) {
     merged.experienceLevels =
       input.exp === "beginner" ? ["internship", "entry"] : [input.exp];
+  }
+  if (input.exps && input.exps.length > 0) {
+    merged.experienceLevels = input.exps.flatMap((exp) =>
+      exp === "beginner" ? ["internship", "entry"] : [exp],
+    );
   }
   merged.salaryOnly = input.salaryOnly || interests.salaryOnly;
   return merged;

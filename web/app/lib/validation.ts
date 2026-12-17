@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { normalizeTagAlias } from "./tagTaxonomy";
 
 export const WORK_MODES = ["remote", "hybrid", "onsite", "unknown"] as const;
 export const REGIONS = ["global", "us", "eu", "india", "apac", "latam", "other"] as const;
@@ -51,8 +52,21 @@ export const SOURCES = [
 ] as const;
 export type Source = (typeof SOURCES)[number];
 
+export const SOURCE_TIERS = {
+  startups: ["yc", "hn", "vanshb", "speedyapply"],
+  ats: ["greenhouse", "lever", "ashby", "smartrecruiters", "workable", "rippling", "recruitee"],
+  remote_boards: ["arbeitnow", "jobicy", "remoteok", "wwr", "remotive", "himalayas", "workingnomads"],
+  early_career: ["simplify_newgrad", "simplify_internships"],
+  web3: ["cryptocurrencyjobs", "cryptojobslist"],
+} as const;
+
+export type SourceTier = keyof typeof SOURCE_TIERS;
+
 export const EXP_FILTERS = ["beginner", ...EXPERIENCE_LEVELS] as const;
 export type ExperienceFilter = (typeof EXP_FILTERS)[number];
+
+export const SORT_ORDERS = ["remote_first", "newest", "salary_desc"] as const;
+export type SortOrder = (typeof SORT_ORDERS)[number];
 
 const isoDateTime = z
   .string()
@@ -170,35 +184,29 @@ export type Region = (typeof REGIONS)[number];
 export type RoleCategory = (typeof ROLE_CATEGORIES)[number];
 export type ExperienceLevel = (typeof EXPERIENCE_LEVELS)[number];
 export type FreshnessDays = (typeof FRESHNESS_DAYS)[number];
-export type SortOrder = "remote_first" | "newest";
 
 export interface JobsQueryInput {
   q?: string;
   mode?: WorkMode;
+  modes?: WorkMode[];
   role?: RoleCategory;
+  roles?: RoleCategory[];
   region?: Region;
+  regions?: Region[];
   exp?: ExperienceFilter;
+  exps?: ExperienceFilter[];
   source?: Source;
+  sources?: Source[];
   tags: string[];
+  excludeTags?: string[];
+  tagMode?: "all" | "any";
   days?: FreshnessDays;
   salaryOnly: boolean;
   interests?: boolean;
+  minSalary?: number;
   sort: SortOrder;
   page: number;
   pageSize: number;
-}
-
-function pickEnum<T extends string>(
-  value: string | null,
-  allowed: readonly T[],
-): T | undefined {
-  if (!value) {
-    return undefined;
-  }
-  const normalized = value.trim().toLowerCase();
-  return (allowed as readonly string[]).includes(normalized)
-    ? (normalized as T)
-    : undefined;
 }
 
 function clampInt(
@@ -217,6 +225,34 @@ function clampInt(
   return Math.min(max, Math.max(min, parsed));
 }
 
+function parseMultiEnum<T extends string>(
+  _value: string | null,
+  allowed: readonly T[],
+  singleKey: string,
+  multiKey: string,
+  params: URLSearchParams,
+): { single: T | undefined; multi: T[] | undefined } {
+  const raw = params.get(multiKey) ?? params.get(singleKey);
+  if (!raw) {
+    return { single: undefined, multi: undefined };
+  }
+  const multi = Array.from(
+    new Set(
+      raw
+        .split(",")
+        .map((v) => v.trim().toLowerCase())
+        .filter((v): v is T => (allowed as readonly string[]).includes(v)),
+    ),
+  );
+  if (multi.length === 0) {
+    return { single: undefined, multi: undefined };
+  }
+  return {
+    single: multi.length === 1 ? multi[0] : undefined,
+    multi,
+  };
+}
+
 function parseTags(value: string | null): string[] {
   if (!value) {
     return [];
@@ -225,10 +261,44 @@ function parseTags(value: string | null): string[] {
     new Set(
       value
         .split(",")
-        .map((tag) => tag.trim().toLowerCase())
+        .map((tag) => normalizeTagAlias(tag))
         .filter((tag) => /^[\p{L}\p{N}_+#.-]{1,64}$/u.test(tag)),
     ),
-  ).slice(0, 10);
+  ).slice(0, 20);
+}
+
+function parseExcludeTags(value: string | null): string[] | undefined {
+  if (!value) {
+    return undefined;
+  }
+  const parsed = Array.from(
+    new Set(
+      value
+        .split(",")
+        .map((tag) => normalizeTagAlias(tag))
+        .filter((tag) => /^[\p{L}\p{N}_+#.-]{1,64}$/u.test(tag)),
+    ),
+  ).slice(0, 20);
+  return parsed.length > 0 ? parsed : undefined;
+}
+
+function parseTagMode(value: string | null): "all" | "any" | undefined {
+  if (!value) {
+    return undefined;
+  }
+  const normalized = value.trim().toLowerCase();
+  return normalized === "any" ? "any" : "all";
+}
+
+function parseMinSalary(value: string | null): number | undefined {
+  if (!value) {
+    return undefined;
+  }
+  const parsed = Number.parseInt(value, 10);
+  if (!Number.isFinite(parsed) || parsed < 0 || parsed > 10_000_000) {
+    return undefined;
+  }
+  return parsed;
 }
 
 function parseFreshnessDays(value: string | null): FreshnessDays | undefined {
@@ -256,24 +326,74 @@ function parseBooleanFlag(value: string | null): boolean {
 
 export function parseJobsQuery(params: URLSearchParams): JobsQueryInput {
   const q = (params.get("q") ?? "").trim().slice(0, 200);
-  const source = pickEnum(params.get("source"), SOURCES);
+
+  const { single: mode, multi: modes } = parseMultiEnum(
+    params.get("mode"),
+    WORK_MODES,
+    "mode",
+    "modes",
+    params,
+  );
+  const { single: role, multi: roles } = parseMultiEnum(
+    params.get("role"),
+    ROLE_CATEGORIES,
+    "role",
+    "roles",
+    params,
+  );
+  const { single: region, multi: regions } = parseMultiEnum(
+    params.get("region"),
+    REGIONS,
+    "region",
+    "regions",
+    params,
+  );
+  const { single: exp, multi: exps } = parseMultiEnum(
+    params.get("exp"),
+    EXP_FILTERS,
+    "exp",
+    "exps",
+    params,
+  );
+  const { single: source, multi: sources } = parseMultiEnum(
+    params.get("source"),
+    SOURCES,
+    "source",
+    "sources",
+    params,
+  );
 
   return {
     q: q.length > 0 ? q : undefined,
-    mode: pickEnum(params.get("mode"), WORK_MODES),
-    role: pickEnum(params.get("role"), ROLE_CATEGORIES),
-    region: pickEnum(params.get("region"), REGIONS),
-    exp: pickEnum(params.get("exp"), EXP_FILTERS),
+    mode,
+    modes,
+    role,
+    roles,
+    region,
+    regions,
+    exp,
+    exps,
     source,
+    sources,
     tags: parseTags(params.get("tags")),
+    excludeTags: parseExcludeTags(
+      params.get("exclude_tags") ?? params.get("not_tags"),
+    ),
+    tagMode: parseTagMode(params.get("tag_mode") ?? params.get("tagMode")),
     days: parseFreshnessDays(params.get("days")),
     salaryOnly: parseBooleanFlag(
       params.get("salary") ?? params.get("salaryOnly"),
     ),
     interests: parseBooleanFlag(params.get("interests")),
+    minSalary: parseMinSalary(
+      params.get("min_salary") ?? params.get("minSalary"),
+    ),
     sort: (() => {
       const raw = params.get("sort");
-      return raw === "newest" ? "newest" : "remote_first";
+      if (raw === "newest" || raw === "salary_desc") {
+        return raw;
+      }
+      return "remote_first";
     })(),
     page: clampInt(params.get("page"), 1, 1, 10_000),
     pageSize: clampInt(

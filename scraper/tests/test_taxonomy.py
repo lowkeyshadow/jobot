@@ -321,3 +321,127 @@ def test_web3_tag_aliases() -> None:
         "rollup",
         "layer-2",
     } <= set(tags)
+
+
+def test_extract_tags_implied_parent_tags() -> None:
+    assert {"django", "python"} <= set(extract_tags("Django developer"))
+    assert {"flask", "python"} <= set(extract_tags("Flask API"))
+    assert {"fastapi", "python"} <= set(extract_tags("FastAPI service"))
+    assert {"spring-boot", "java"} <= set(extract_tags("Spring Boot"))
+    assert {"spring", "java"} <= set(extract_tags("Spring"))
+    assert {"rails", "ruby"} <= set(extract_tags("Rails app"))
+    assert {"laravel", "php"} <= set(extract_tags("Laravel"))
+    assert {"nextjs", "react"} <= set(extract_tags("Next.js"))
+    assert {"react-native", "react"} <= set(extract_tags("React Native"))
+    assert {"swiftui", "swift", "ios"} <= set(extract_tags("SwiftUI"))
+    assert {"rag", "llm"} <= set(extract_tags("RAG pipeline"))
+    # Base tags without a mapping still emit only themselves.
+    assert set(extract_tags("React")) == {"react"}
+    assert set(extract_tags("Python")) == {"python"}
+
+
+def test_extract_tags_new_categories() -> None:
+    assert {
+        "webgl",
+        "design-systems",
+        "accessibility",
+        "vite",
+    } <= set(extract_tags("WebGL, design systems, a11y, Vite"))
+    assert {"rest-api", "microservices", "websockets"} <= set(
+        extract_tags("REST API, microservices, WebSockets")
+    )
+    assert {"grpc"} <= set(extract_tags("gRPC"))
+    assert {"ai-agents", "mlops", "data-engineering"} <= set(
+        extract_tags("AI agents, MLOps, data engineering")
+    )
+    assert {
+        "cloudflare",
+        "vercel",
+        "serverless",
+        "observability",
+        "networking",
+    } <= set(extract_tags("Cloudflare, Vercel, serverless, observability, networking"))
+    assert {"clickhouse", "vector-db"} <= set(extract_tags("ClickHouse, vector database"))
+    assert {
+        "appsec",
+        "infosec",
+        "pentesting",
+        "devsecops",
+        "cryptography",
+        "compliance",
+    } <= set(
+        extract_tags(
+            "AppSec, Infosec, penetration testing, DevSecOps, cryptography, compliance"
+        )
+    )
+    assert {
+        "fintech",
+        "devtools",
+        "saas",
+        "healthtech",
+        "edtech",
+        "ecommerce",
+        "gaming",
+        "robotics",
+        "climate",
+        "open-source",
+    } <= set(
+        extract_tags(
+            "fintech devtools saas healthtech edtech ecommerce gaming robotics "
+            "climate open source"
+        )
+    )
+    assert {
+        "distributed-systems",
+        "platform",
+        "embedded",
+        "systems",
+        "performance",
+        "qa-automation",
+        "sre",
+    } <= set(
+        extract_tags(
+            "distributed systems platform embedded systems performance QA automation SRE"
+        )
+    )
+    assert {
+        "async",
+        "equity",
+        "visa-sponsorship",
+        "early-stage",
+        "founding-engineer",
+        "relocation",
+        "4-day-week",
+    } <= set(
+        extract_tags(
+            "async equity visa sponsorship early-stage founding engineer relocation "
+            "4-day week"
+        )
+    )
+
+
+def test_extract_tags_acronym_case_sensitive_guards() -> None:
+    # Uppercase acronyms match.
+    assert {"rag", "llm"} <= set(extract_tags("RAG pipeline"))
+    assert {"sre"} <= set(extract_tags("SRE role"))
+    assert {"iam"} <= set(extract_tags("IAM policies"))
+    assert {"sdk"} <= set(extract_tags("iOS SDK"))
+    assert {"soc2"} <= set(extract_tags("SOC2 compliance"))
+    assert {"b2b", "saas"} <= set(extract_tags("B2B SaaS"))
+    assert {"ci-cd"} <= set(extract_tags("CI/CD pipeline"))
+
+    # Normal English words and lowercase forms must not false-positive.
+    assert "rag" not in set(extract_tags("a rag tag team"))
+    assert "rag" not in set(extract_tags("to rag on a coworker"))
+    assert "sre" not in set(extract_tags("sre"))
+    assert "sre" not in set(extract_tags("silver screen"))
+    assert "iam" not in set(extract_tags("i am tired"))
+    assert "iam" not in set(extract_tags("iam"))
+    assert "sdk" not in set(extract_tags("sdk"))
+    assert "soc2" not in set(extract_tags("soc2"))
+    assert "b2b" not in set(extract_tags("b2b"))
+    assert "ci-cd" not in set(extract_tags("ci/cd"))
+
+    # Boundaries still respected: acronyms glued to other word chars do not match.
+    assert "sre" not in set(extract_tags("SREs"))
+    assert "sdk" not in set(extract_tags("SDKs"))

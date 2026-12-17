@@ -40,3 +40,29 @@ export function tokenizeForFts(input: string | null | undefined): string[] {
     .split(" AND ")
     .map((token) => token.slice(1, -1).replace(/""/g, '"'));
 }
+
+export function sanitizeTagFtsQuery(tags: string[], mode: "all" | "any"): string {
+  if (tags.length === 0) {
+    return "";
+  }
+  const tokens = tags
+    .map((tag) => sanitizeFtsQuery(tag))
+    .filter(Boolean)
+    .map((token) => `tags_text : ${token}`);
+  if (tokens.length === 0) {
+    return "";
+  }
+  const joiner = mode === "all" ? " AND " : " OR ";
+  return tokens.join(joiner);
+}
+
+export function combineFtsQueries(...parts: string[]): string {
+  const nonEmpty = parts.filter((part) => part.length > 0);
+  if (nonEmpty.length === 0) {
+    return "";
+  }
+  if (nonEmpty.length === 1) {
+    return nonEmpty[0];
+  }
+  return nonEmpty.map((part) => `(${part})`).join(" AND ");
+}
