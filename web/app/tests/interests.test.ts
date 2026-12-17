@@ -217,6 +217,43 @@ describe("hasConfiguredInterests", () => {
     expect(
       hasConfiguredInterests(interestsOf({ companies: ["acme"] })),
     ).toBe(true);
+    expect(
+      hasConfiguredInterests(interestsOf({ excludedSkills: ["cobol"] })),
+    ).toBe(true);
+  });
+});
+
+describe("excluded skills", () => {
+  it("normalizes excluded skills like skills", () => {
+    const normalized = normalizeUserInterests({
+      excludedSkills: ["COBOL", "cobol", " bad! ", "c++"],
+    });
+    expect(normalized.excludedSkills).toEqual(["cobol", "c++"]);
+  });
+
+  it("disqualifies a job whose tags include an excluded skill", () => {
+    const result = scoreJobAgainstInterests(
+      makeJob({
+        tagsJson: JSON.stringify(["typescript", "cobol"]),
+        tagsText: "typescript cobol",
+      }),
+      interestsOf({ skills: ["typescript"], excludedSkills: ["cobol"] }),
+      { now: FIXED_NOW },
+    );
+
+    expect(result.score).toBe(0);
+    expect(result.reasons).toEqual([]);
+  });
+
+  it("still scores a job without any excluded skill tags", () => {
+    const result = scoreJobAgainstInterests(
+      makeJob(),
+      interestsOf({ skills: ["typescript"], excludedSkills: ["cobol"] }),
+      { now: FIXED_NOW },
+    );
+
+    expect(result.score).toBe(8);
+    expect(result.reasons).toEqual(["skills"]);
   });
 });
 
@@ -423,6 +460,19 @@ describe("user interest persistence", () => {
     expect(loaded.roles).toEqual(["backend"]);
     expect(loaded.salaryOnly).toBe(true);
     expect(loaded.lastCheckedAt).toBeNull();
+  });
+
+  it("persists excludedSkills through save and load", async () => {
+    insertUser(mock, "user-1");
+
+    const saved = await saveUserInterests(env, "user-1", {
+      excludedSkills: ["COBOL", "cobol", "legacy"],
+    });
+
+    expect(saved.excludedSkills).toEqual(["cobol", "legacy"]);
+
+    const loaded = await loadUserInterests(env, "user-1");
+    expect(loaded.excludedSkills).toEqual(["cobol", "legacy"]);
   });
 
   it("preserves the last checked timestamp on save and updates it on check", async () => {
@@ -711,6 +761,13 @@ describe("buildInterestFilterConditions", () => {
     );
     expect(conditions).toHaveLength(7);
   });
+
+  it("adds a NOT IN FTS condition for excluded skills", () => {
+    const conditions = buildInterestFilterConditions(
+      interestsOf({ excludedSkills: ["cobol", "go"] }),
+    );
+    expect(conditions).toHaveLength(1);
+  });
 });
 
 describe("buildInterestSummary", () => {
@@ -734,6 +791,12 @@ describe("buildInterestSummary", () => {
 
   it("returns an empty string without configured interests", () => {
     expect(buildInterestSummary(emptyUserInterests())).toBe("");
+  });
+
+  it("appends without for excluded skills", () => {
+    expect(
+      buildInterestSummary(interestsOf({ excludedSkills: ["cobol", "go"] })),
+    ).toBe("without: cobol, go");
   });
 });
 
@@ -929,6 +992,32 @@ describe("findInterestRecommendationsForUser", () => {
 
     const result = await findInterestRecommendationsForUser(env, "user-1");
     expect(result.jobs.map((entry) => entry.job.id)).toEqual(["job-good"]);
+  });
+
+  it("excludes jobs matching an excluded skill even when they match skills FTS", async () => {
+    insertJob(mock, {
+      id: "job-excluded",
+      company: "Bad Co",
+      roleCategory: "backend",
+      tags: ["rust", "cobol"],
+      firstSeenAt: isoAgo(2 * DAY_MS),
+    });
+    insertJob(mock, {
+      id: "job-ok",
+      company: "Good Co",
+      roleCategory: "backend",
+      tags: ["rust"],
+      firstSeenAt: isoAgo(2 * DAY_MS),
+    });
+
+    await saveUserInterests(env, "user-1", {
+      roles: ["backend"],
+      skills: ["rust"],
+      excludedSkills: ["cobol"],
+    });
+
+    const result = await findInterestRecommendationsForUser(env, "user-1");
+    expect(result.jobs.map((entry) => entry.job.id)).toEqual(["job-ok"]);
   });
 });
 

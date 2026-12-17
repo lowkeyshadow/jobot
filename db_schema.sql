@@ -176,7 +176,8 @@ CREATE TABLE IF NOT EXISTS user_interests (
   companies_json TEXT NOT NULL DEFAULT '[]',
   salary_only INTEGER NOT NULL DEFAULT 0,
   last_checked_at TEXT,
-  updated_at TEXT NOT NULL
+  updated_at TEXT NOT NULL,
+  excluded_skills_json TEXT NOT NULL DEFAULT '[]'
 );
 
 CREATE TABLE IF NOT EXISTS user_api_keys (

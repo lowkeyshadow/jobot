@@ -217,6 +217,7 @@ export const userInterests = sqliteTable("user_interests", {
     .default(false),
   lastCheckedAt: text("last_checked_at"),
   updatedAt: text("updated_at").notNull(),
+  excludedSkillsJson: text("excluded_skills_json").notNull().default("[]"),
 });
 
 export const userApiKeys = sqliteTable(

@@ -284,6 +284,51 @@ describe("/profile action", () => {
     expect(interests.salaryOnly).toBe(true);
   });
 
+  it("saves excluded skills from comma-separated input", async () => {
+    const { context, env } = makeContext(mock);
+    const created = await upsertGoogleUserAndCreateSession(env, PROFILE);
+
+    const response = await action(
+      actionArgs(
+        formRequest(created.token, {
+          intent: "save_interests",
+          skills: "typescript, rust",
+          excludedSkills: "cobol, legacy",
+          tab: "settings",
+        }),
+        context,
+      ),
+    );
+
+    expect(response.status).toBe(302);
+    expect(response.headers.get("location")).toBe("/profile?tab=settings");
+
+    const interests = await loadUserInterests(env, created.user.id);
+    expect(interests.skills).toEqual(["typescript", "rust"]);
+    expect(interests.excludedSkills).toEqual(["cobol", "legacy"]);
+  });
+
+  it("parses excludedSkills from repeated form fields", async () => {
+    const { context, env } = makeContext(mock);
+    const created = await upsertGoogleUserAndCreateSession(env, PROFILE);
+
+    const response = await action(
+      actionArgs(
+        formRequest(created.token, {
+          intent: "save_interests",
+          excludedSkills: ["cobol", "legacy"],
+          tab: "settings",
+        }),
+        context,
+      ),
+    );
+
+    expect(response.status).toBe(302);
+
+    const interests = await loadUserInterests(env, created.user.id);
+    expect(interests.excludedSkills).toEqual(["cobol", "legacy"]);
+  });
+
   it("imports interests from saved radars", async () => {
     const { context, env } = makeContext(mock);
     const created = await upsertGoogleUserAndCreateSession(env, PROFILE);
@@ -358,5 +403,149 @@ describe("/profile action", () => {
     expect(count(mock, "users")).toBe(0);
     expect(count(mock, "user_job_states")).toBe(0);
     expect(count(mock, "sessions")).toBe(0);
+  });
+});
+
+describe("/profile action tab preservation", () => {
+  let mock: D1Mock;
+
+  beforeEach(() => {
+    mock = createD1Mock();
+  });
+
+  afterEach(() => {
+    mock.close();
+  });
+
+  it("redirects to /profile when no tab is provided", async () => {
+    const { context, env } = makeContext(mock);
+    const created = await upsertGoogleUserAndCreateSession(env, PROFILE);
+
+    insertJob(mock, {
+      id: "job-1",
+      company: "Acme",
+      title: "Engineer",
+      roleCategory: "backend",
+      firstSeenAt: new Date().toISOString(),
+    });
+
+    const response = await action(
+      actionArgs(
+        formRequest(created.token, {
+          intent: "save_job",
+          jobId: "job-1",
+        }),
+        context,
+      ),
+    );
+
+    expect(response.status).toBe(302);
+    expect(response.headers.get("location")).toBe("/profile");
+  });
+
+  it("preserves ?tab=recommended on redirect when tab=recommended is provided", async () => {
+    const { context, env } = makeContext(mock);
+    const created = await upsertGoogleUserAndCreateSession(env, PROFILE);
+
+    insertJob(mock, {
+      id: "job-1",
+      company: "Acme",
+      title: "Engineer",
+      roleCategory: "backend",
+      firstSeenAt: new Date().toISOString(),
+    });
+
+    const response = await action(
+      actionArgs(
+        formRequest(created.token, {
+          intent: "save_job",
+          jobId: "job-1",
+          tab: "recommended",
+        }),
+        context,
+      ),
+    );
+
+    expect(response.status).toBe(302);
+    expect(response.headers.get("location")).toBe("/profile?tab=recommended");
+  });
+
+  it("preserves ?tab=saved on redirect when tab=saved is provided", async () => {
+    const { context, env } = makeContext(mock);
+    const created = await upsertGoogleUserAndCreateSession(env, PROFILE);
+
+    insertJob(mock, {
+      id: "job-1",
+      company: "Acme",
+      title: "Engineer",
+      roleCategory: "backend",
+      firstSeenAt: new Date().toISOString(),
+    });
+    await setUserJobState(env, created.user.id, "job-1", "saved");
+
+    const response = await action(
+      actionArgs(
+        formRequest(created.token, {
+          intent: "unsave_job",
+          jobId: "job-1",
+          tab: "saved",
+        }),
+        context,
+      ),
+    );
+
+    expect(response.status).toBe(302);
+    expect(response.headers.get("location")).toBe("/profile?tab=saved");
+  });
+
+  it("preserves ?tab=settings on redirect when tab=settings is provided", async () => {
+    const { context, env } = makeContext(mock);
+    const created = await upsertGoogleUserAndCreateSession(env, PROFILE);
+
+    const response = await action(
+      actionArgs(
+        formRequest(created.token, {
+          intent: "save_interests",
+          roles: ["backend"],
+          workModes: ["remote"],
+          regions: ["us"],
+          experienceLevels: ["mid"],
+          skills: "typescript",
+          companies: "acme",
+          tab: "settings",
+        }),
+        context,
+      ),
+    );
+
+    expect(response.status).toBe(302);
+    expect(response.headers.get("location")).toBe("/profile?tab=settings");
+  });
+
+  it("ignores invalid tab values and redirects to /profile", async () => {
+    const { context, env } = makeContext(mock);
+    const created = await upsertGoogleUserAndCreateSession(env, PROFILE);
+
+    insertJob(mock, {
+      id: "job-1",
+      company: "Acme",
+      title: "Engineer",
+      roleCategory: "backend",
+      firstSeenAt: new Date().toISOString(),
+    });
+
+    const response = await action(
+      actionArgs(
+        formRequest(created.token, {
+          intent: "save_job",
+          jobId: "job-1",
+          tab: "invalid",
+        }),
+        context,
+      ),
+    );
+
+    expect(response.status).toBe(302);
+    expect(response.headers.get("location")).toBe("/profile");
   });
 });

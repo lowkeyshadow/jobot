@@ -7,8 +7,10 @@ import {
   useLocation,
   useNavigation,
   useRevalidator,
+  useSearchParams,
 } from "react-router";
 import { formatRelativeTime, formatSalary } from "../lib/format";
+import type { JobFacets } from "../db/queries";
 import {
   findInterestRecommendationsForUser,
   hasConfiguredInterests,
@@ -32,7 +34,9 @@ import {
   getBrowserStorage,
   saveTheme,
   type Radar,
+  type RadarFilters,
 } from "../lib/radars";
+import { SuperDetailedTagsModal } from "../components/SuperDetailedTagsModal";
 import {
   createUserApiKey,
   listUserApiKeys,
@@ -283,12 +287,23 @@ export async function action({ request, context }: Route.ActionArgs) {
 
   const formData = await request.formData();
   const intent = String(formData.get("intent") ?? "");
+  const tab = String(formData.get("tab") ?? "");
+  const validTabs = new Set(["settings", "recommended", "saved"]);
+  const activeTab = validTabs.has(tab) ? tab : null;
+
+  const redirectWithTab = (path: string) => {
+    if (activeTab) {
+      return redirect(`${path}?tab=${activeTab}`);
+    }
+    return redirect(path);
+  };
+
   const userId = session.user.id;
 
   switch (intent) {
     case "save_interests": {
       await saveUserInterests(env, userId, readInterestsFromForm(formData));
-      return redirect("/profile");
+      return redirectWithTab("/profile");
     }
     case "import_from_radars": {
       const [existing, syncState] = await Promise.all([
@@ -297,28 +312,28 @@ export async function action({ request, context }: Route.ActionArgs) {
       ]);
       const merged = mergeRadarInterests(existing, syncState.radars);
       await saveUserInterests(env, userId, merged);
-      return redirect("/profile");
+      return redirectWithTab("/profile");
     }
     case "save_job": {
       const jobId = String(formData.get("jobId") ?? "").trim();
       if (jobId) {
         await setUserJobState(env, userId, jobId, "saved");
       }
-      return redirect("/profile");
+      return redirectWithTab("/profile");
     }
     case "unsave_job": {
       const jobId = String(formData.get("jobId") ?? "").trim();
       if (jobId) {
         await setUserJobState(env, userId, jobId, null);
       }
-      return redirect("/profile");
+      return redirectWithTab("/profile");
     }
     case "hide_job": {
       const jobId = String(formData.get("jobId") ?? "").trim();
       if (jobId) {
         await setUserJobState(env, userId, jobId, "hidden");
       }
-      return redirect("/profile");
+      return redirectWithTab("/profile");
     }
     case "update_profile": {
       const name = String(formData.get("name") ?? "").trim();
@@ -327,18 +342,18 @@ export async function action({ request, context }: Route.ActionArgs) {
         name: name || undefined,
         theme: theme === "light" || theme === "dark" ? theme : undefined,
       });
-      return redirect("/profile");
+      return redirectWithTab("/profile");
     }
     case "revoke_session": {
       const sessionId = String(formData.get("sessionId") ?? "").trim();
       if (sessionId && sessionId !== session.session.id) {
         await revokeUserSession(env, userId, sessionId);
       }
-      return redirect("/profile");
+      return redirectWithTab("/profile");
     }
     case "revoke_other_sessions": {
       await revokeOtherUserSessions(env, userId, session.session.id);
-      return redirect("/profile");
+      return redirectWithTab("/profile");
     }
     case "delete_account": {
       if (String(formData.get("confirm") ?? "") !== "DELETE") {
@@ -365,14 +380,14 @@ export async function action({ request, context }: Route.ActionArgs) {
       if (keyId) {
         await revokeUserApiKey(env, userId, keyId);
       }
-      return redirect("/profile");
+      return redirectWithTab("/profile");
     }
     case "revoke_oauth_connection": {
       const tokenId = String(formData.get("tokenId") ?? "").trim();
       if (tokenId) {
         await revokeUserOAuthConnection(env, userId, tokenId);
       }
-      return redirect("/profile");
+      return redirectWithTab("/profile");
     }
     default:
       return redirect("/profile");
@@ -382,6 +397,7 @@ export async function action({ request, context }: Route.ActionArgs) {
 export default function Profile({ loaderData }: Route.ComponentProps) {
   const [recommendationFilter, setRecommendationFilter] =
     useState<RecommendationFilter>("all");
+  const [searchParams, setSearchParams] = useSearchParams();
   const navigation = useNavigation();
   const location = useLocation();
   const revalidator = useRevalidator();
@@ -391,6 +407,96 @@ export default function Profile({ loaderData }: Route.ComponentProps) {
   const routeKey = location.pathname + location.search;
   const revalidatedKeyRef = useRef<string | null>(null);
   const activeTheme = loaderData.user ? loaderData.syncState.theme : null;
+
+  const activeTab = (() => {
+    const tab = searchParams.get("tab");
+    if (tab === "recommended" || tab === "saved" || tab === "settings") {
+      return tab;
+    }
+    if (location.hash === "#interests") {
+      return "settings";
+    }
+    return "settings";
+  })();
+
+  const setActiveTab = (tab: "settings" | "recommended" | "saved") => {
+    setSearchParams({ tab }, { replace: true });
+  };
+
+  const openTagsModal = async () => {
+    setDraftRoles([...new Set(draftRoles)]);
+    setDraftRegions([...new Set(draftRegions)]);
+    setDraftExps([...new Set(draftExps)]);
+    if (!facets && !facetsLoading) {
+      setFacetsLoading(true);
+      try {
+        const response = await fetch("/api/facets");
+        setFacets((response.ok ? (await response.json()) : null) as JobFacets | null);
+      } finally {
+        setFacetsLoading(false);
+      }
+    }
+    setTagsModalOpen(true);
+  };
+
+  const applyTagsModal = (
+    filters: Pick<
+      RadarFilters,
+      | "tags"
+      | "excludeTags"
+      | "tagMode"
+      | "role"
+      | "roles"
+      | "region"
+      | "regions"
+      | "exp"
+      | "exps"
+    >,
+  ) => {
+    const nextRoles = new Set<RoleCategory>();
+    if (filters.role && ROLE_CATEGORIES.includes(filters.role as RoleCategory)) {
+      nextRoles.add(filters.role as RoleCategory);
+    }
+    for (const role of filters.roles ?? []) {
+      if (ROLE_CATEGORIES.includes(role as RoleCategory)) {
+        nextRoles.add(role as RoleCategory);
+      }
+    }
+    setDraftRoles(Array.from(nextRoles));
+
+    const nextRegions = new Set<Region>();
+    if (filters.region && REGIONS.includes(filters.region as Region)) {
+      nextRegions.add(filters.region as Region);
+    }
+    for (const region of filters.regions ?? []) {
+      if (REGIONS.includes(region as Region)) {
+        nextRegions.add(region as Region);
+      }
+    }
+    setDraftRegions(Array.from(nextRegions));
+
+    const rawExps = new Set<string>();
+    if (filters.exp) rawExps.add(filters.exp);
+    for (const exp of filters.exps ?? []) {
+      rawExps.add(exp);
+    }
+    const expandedExps = Array.from(rawExps).flatMap((e) =>
+      e === "beginner" ? ["internship", "entry"] : [e],
+    );
+    setDraftExps(
+      Array.from(
+        new Set(
+          expandedExps.filter((e): e is ExperienceLevel =>
+            EXPERIENCE_LEVELS.includes(e as ExperienceLevel),
+          ),
+        ),
+      ),
+    );
+
+    setDraftSkills(filters.tags ?? []);
+    setDraftExcludedSkills(filters.excludeTags ?? []);
+    setTagsModalOpen(false);
+  };
 
   useEffect(() => {
     if (revalidatedKeyRef.current && revalidatedKeyRef.current !== routeKey) {
@@ -458,6 +564,26 @@ export default function Profile({ loaderData }: Route.ComponentProps) {
     oauthConnections,
     mcpUrl,
   } = loaderData;
+
+  const [draftRoles, setDraftRoles] = useState<RoleCategory[]>(interests.roles);
+  const [draftWorkModes, setDraftWorkModes] = useState<WorkMode[]>(
+    interests.workModes,
+  );
+  const [draftRegions, setDraftRegions] = useState<Region[]>(interests.regions);
+  const [draftExps, setDraftExps] = useState<ExperienceLevel[]>(
+    interests.experienceLevels,
+  );
+  const [draftSkills, setDraftSkills] = useState<string[]>(interests.skills);
+  const [draftExcludedSkills, setDraftExcludedSkills] = useState<string[]>(
+    interests.excludedSkills,
+  );
+  const [draftCompanies, setDraftCompanies] = useState<string[]>(
+    interests.companies,
+  );
+  const [draftSalaryOnly, setDraftSalaryOnly] = useState(interests.salaryOnly);
+  const [tagsModalOpen, setTagsModalOpen] = useState(false);
+  const [facets, setFacets] = useState<JobFacets | null>(null);
+  const [facetsLoading, setFacetsLoading] = useState(false);
 
   const actionData = useActionData<{ ok: true; key: CreatedApiKey } | undefined>();
   const createdKey = actionData?.key ?? null;
@@ -551,6 +677,7 @@ export default function Profile({ loaderData }: Route.ComponentProps) {
             className="mt-3 flex flex-wrap items-end gap-2 border-t border-hairline pt-3"
           >
             <input type="hidden" name="intent" value="update_profile" />
+            <input type="hidden" name="tab" value={activeTab} />
             <label className="flex flex-col gap-1 font-mono text-[10px] uppercase tracking-wide text-muted">
               Display name
               <input
@@ -577,431 +704,670 @@ export default function Profile({ loaderData }: Route.ComponentProps) {
           </Form>
         </section>
 
-        <section className="rounded-lg border border-hairline bg-surface-1">
-          <div className="flex flex-wrap items-center gap-2 border-b border-hairline px-3 py-2">
-            <h2 className="text-sm font-semibold text-heading">
-              Recommendations based on Interests
-            </h2>
-            <div
-              role="tablist"
-              aria-label="Recommendation filter"
-              className="ml-auto flex items-center rounded-md border border-hairline bg-surface p-0.5"
-            >
-              {RECOMMENDATION_FILTERS.map((filter) => (
-                <button
-                  key={filter.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={recommendationFilter === filter.id}
-                  onClick={() => setRecommendationFilter(filter.id)}
-                  className={`flex h-6 items-center rounded px-2 font-mono text-[11px] ${
-                    recommendationFilter === filter.id
-                      ? "bg-surface-2 text-heading"
-                      : "text-muted hover:text-heading"
-                  }`}
-                >
-                  {filter.label}
-                </button>
-              ))}
-            </div>
-          </div>
+        <nav
+          aria-label="Profile sections"
+          className="flex flex-wrap items-center gap-1 rounded-lg border border-hairline bg-surface-1 p-1"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "settings"}
+            onClick={() => setActiveTab("settings")}
+            className={`flex h-8 items-center gap-1.5 rounded-md px-3 font-mono text-[11px] font-medium ${
+              activeTab === "settings"
+                ? "bg-surface-2 text-heading"
+                : "text-muted hover:text-heading"
+            }`}
+          >
+            Settings &amp; Interests
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "recommended"}
+            onClick={() => setActiveTab("recommended")}
+            className={`flex h-8 items-center gap-1.5 rounded-md px-3 font-mono text-[11px] font-medium ${
+              activeTab === "recommended"
+                ? "bg-surface-2 text-heading"
+                : "text-muted hover:text-heading"
+            }`}
+          >
+            Recommended Jobs
+            <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-accent-soft px-1.5 font-mono text-[10px] font-medium text-accent">
+              {recommendations.length}
+            </span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "saved"}
+            onClick={() => setActiveTab("saved")}
+            className={`flex h-8 items-center gap-1.5 rounded-md px-3 font-mono text-[11px] font-medium ${
+              activeTab === "saved"
+                ? "bg-surface-2 text-heading"
+                : "text-muted hover:text-heading"
+            }`}
+          >
+            Saved Jobs
+            <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-accent-soft px-1.5 font-mono text-[10px] font-medium text-accent">
+              {savedJobs.length}
+            </span>
+          </button>
+        </nav>
 
-          {recommendationFilter === "companies" ? (
-            recommendedCompanies.length === 0 ? (
+        {activeTab === "recommended" && (
+          <section className="rounded-lg border border-hairline bg-surface-1">
+            <div className="flex flex-wrap items-center gap-2 border-b border-hairline px-3 py-2">
+              <h2 className="text-sm font-semibold text-heading">
+                Recommendations based on Interests
+              </h2>
+              <div
+                role="tablist"
+                aria-label="Recommendation filter"
+                className="ml-auto flex items-center rounded-md border border-hairline bg-surface p-0.5"
+              >
+                {RECOMMENDATION_FILTERS.map((filter) => (
+                  <button
+                    key={filter.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={recommendationFilter === filter.id}
+                    onClick={() => setRecommendationFilter(filter.id)}
+                    className={`flex h-6 items-center rounded px-2 font-mono text-[11px] ${
+                      recommendationFilter === filter.id
+                        ? "bg-surface-2 text-heading"
+                        : "text-muted hover:text-heading"
+                    }`}
+                  >
+                    {filter.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {recommendationFilter === "companies" ? (
+              recommendedCompanies.length === 0 ? (
+                <p className="px-3 py-4 text-sm text-body">
+                  {recommendations.length === 0
+                    ? "Add a few interests below to start matching companies."
+                    : "No recommended companies yet. Adjust your interests below or check back after the nightly scrape."}
+                </p>
+              ) : (
+                <ul className="m-0 list-none p-0">
+                  {recommendedCompanies.map((entry) => (
+                    <RecommendedCompanyRow
+                      key={entry.companySlug || entry.company}
+                      entry={entry}
+                    />
+                  ))}
+                </ul>
+              )
+            ) : recommendations.length === 0 ? (
               <p className="px-3 py-4 text-sm text-body">
-                {recommendations.length === 0
-                  ? "Add a few interests below to start matching companies."
-                  : "No recommended companies yet. Adjust your interests below or check back after the nightly scrape."}
+                Add a few interests below to start matching jobs.
+              </p>
+            ) : filteredRecommendations.length === 0 ? (
+              <p className="px-3 py-4 text-sm text-body">
+                No matches in this view yet. New roles appear after the nightly
+                scrape.
               </p>
             ) : (
               <ul className="m-0 list-none p-0">
-                {recommendedCompanies.map((entry) => (
-                  <RecommendedCompanyRow
-                    key={entry.companySlug || entry.company}
-                    entry={entry}
-                  />
+                {filteredRecommendations.map((entry) => (
+                  <RecommendationRow key={entry.job.id} entry={entry} activeTab={activeTab} />
                 ))}
               </ul>
-            )
-          ) : recommendations.length === 0 ? (
-            <p className="px-3 py-4 text-sm text-body">
-              Add a few interests below to start matching jobs.
-            </p>
-          ) : filteredRecommendations.length === 0 ? (
-            <p className="px-3 py-4 text-sm text-body">
-              No matches in this view yet. New roles appear after the nightly
-              scrape.
-            </p>
-          ) : (
-            <ul className="m-0 list-none p-0">
-              {filteredRecommendations.map((entry) => (
-                <RecommendationRow key={entry.job.id} entry={entry} />
-              ))}
-            </ul>
-          )}
-        </section>
+            )}
+          </section>
+        )}
 
-        <section className="rounded-lg border border-hairline bg-surface-1">
-          <div className="flex items-center gap-2 border-b border-hairline px-3 py-2">
-            <h2 className="text-sm font-semibold text-heading">Saved Jobs</h2>
-            <span className="font-mono text-[10px] tabular-nums text-muted">
-              {savedJobs.length}
-            </span>
-          </div>
-          {savedJobs.length === 0 ? (
-            <p className="px-3 py-4 text-sm text-body">
-              No saved jobs yet. Save a role from the radar or from
-              recommendations above.
-            </p>
-          ) : (
-            <ul className="m-0 list-none p-0">
-              {savedJobs.map((entry) => (
-                <SavedJobRow key={entry.job.id} entry={entry} />
-              ))}
-            </ul>
-          )}
-        </section>
-
-        <section id="interests" className="rounded-lg border border-hairline bg-surface-1">
-          <div className="flex flex-wrap items-center gap-2 border-b border-hairline px-3 py-2">
-            <h2 className="text-sm font-semibold text-heading">Interests</h2>
-            <span className="ml-auto font-mono text-[10px] text-muted">
-              last checked{" "}
-              {interests.lastCheckedAt
-                ? formatRelativeTime(interests.lastCheckedAt)
-                : "never"}
-            </span>
-          </div>
-
-          <Form method="post" className="space-y-3 p-3">
-            <input type="hidden" name="intent" value="save_interests" />
-            <div className="grid gap-3 sm:grid-cols-2">
-              <CheckboxGroup
-                legend="Roles"
-                name="roles"
-                options={ROLE_CATEGORIES}
-                selected={interests.roles}
-                labels={ROLE_LABELS}
-              />
-              <CheckboxGroup
-                legend="Work Modes"
-                name="workModes"
-                options={WORK_MODES}
-                selected={interests.workModes}
-                labels={MODE_LABELS}
-              />
-              <CheckboxGroup
-                legend="Regions"
-                name="regions"
-                options={REGIONS}
-                selected={interests.regions}
-                labels={REGION_LABELS}
-              />
-              <CheckboxGroup
-                legend="Experience Levels"
-                name="experienceLevels"
-                options={EXPERIENCE_LEVELS}
-                selected={interests.experienceLevels}
-                labels={EXPERIENCE_LABELS}
-              />
-            </div>
-
-            <div className="grid gap-3 sm:grid-cols-2">
-              <label className="flex flex-col gap-1 font-mono text-[10px] uppercase tracking-wide text-muted">
-                Skills / Tags
-                <input
-                  name="skills"
-                  defaultValue={interests.skills.join(", ")}
-                  placeholder="typescript, rust, go"
-                  className={fieldClass}
-                />
-              </label>
-              <label className="flex flex-col gap-1 font-mono text-[10px] uppercase tracking-wide text-muted">
-                Watched Companies
-                <input
-                  name="companies"
-                  defaultValue={interests.companies.join(", ")}
-                  placeholder="Acme, Globex"
-                  className={fieldClass}
-                />
-              </label>
-            </div>
-
-            <label className="flex cursor-pointer items-center gap-2 text-sm text-body">
-              <input
-                type="checkbox"
-                name="salaryOnly"
-                value="1"
-                defaultChecked={interests.salaryOnly}
-                className="h-3.5 w-3.5"
-              />
-              Only show roles with salary data
-            </label>
-
-            <button type="submit" className={accentButtonClass}>
-              Save interests
-            </button>
-          </Form>
-
-          {syncState.radars.length > 0 ? (
-            <Form
-              method="post"
-              className="flex flex-wrap items-center gap-2 border-t border-hairline p-3"
-            >
-              <input type="hidden" name="intent" value="import_from_radars" />
-              <button type="submit" className={buttonClass}>
-                Import from Radars
-              </button>
-              <span className="font-mono text-[10px] text-muted">
-                {syncState.radars.length} custom{" "}
-                {syncState.radars.length === 1 ? "radar" : "radars"} available
+        {activeTab === "saved" && (
+          <section className="rounded-lg border border-hairline bg-surface-1">
+            <div className="flex items-center gap-2 border-b border-hairline px-3 py-2">
+              <h2 className="text-sm font-semibold text-heading">Saved Jobs</h2>
+              <span className="font-mono text-[10px] tabular-nums text-muted">
+                {savedJobs.length}
               </span>
-            </Form>
-          ) : null}
-        </section>
-
-        <section className="rounded-lg border border-hairline bg-surface-1">
-          <div className="border-b border-hairline px-3 py-2">
-            <h2 className="text-sm font-semibold text-heading">
-              Account &amp; Active Sessions
-            </h2>
-          </div>
-          <div className="space-y-3 p-3">
-            <Form method="post" className="flex flex-wrap items-center gap-2">
-              <input
-                type="hidden"
-                name="intent"
-                value="revoke_other_sessions"
-              />
-              <button
-                type="submit"
-                disabled={sessions.length <= 1}
-                className={`${buttonClass} disabled:cursor-not-allowed disabled:opacity-50`}
-              >
-                Sign out other sessions
-              </button>
-            </Form>
-
-            <ul className="m-0 list-none space-y-1.5 p-0">
-              {sessions.map((entry) => (
-                <li
-                  key={entry.id}
-                  className="flex flex-wrap items-center gap-2 rounded-md border border-hairline bg-surface px-2 py-1.5"
-                >
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate font-mono text-[11px] text-body">
-                      {entry.userAgent || "Unknown device"}
-                      {entry.id === currentSessionId ? (
-                        <span className="ml-1 text-accent">· this device</span>
-                      ) : null}
-                    </p>
-                    <p className="font-mono text-[10px] tabular-nums text-muted">
-                      last seen {formatRelativeTime(entry.lastSeenAt)} · created{" "}
-                      {formatRelativeTime(entry.createdAt)}
-                    </p>
-                  </div>
-                  {entry.id !== currentSessionId ? (
-                    <Form method="post">
-                      <input
-                        type="hidden"
-                        name="intent"
-                        value="revoke_session"
-                      />
-                      <input
-                        type="hidden"
-                        name="sessionId"
-                        value={entry.id}
-                      />
-                      <button type="submit" className={buttonClass}>
-                        Revoke
-                      </button>
-                    </Form>
-                  ) : null}
-                </li>
-              ))}
-            </ul>
-
-            <div className="rounded-md border border-hairline bg-surface p-3">
-              <h3 className="text-sm font-semibold text-danger">
-                Delete account
-              </h3>
-              <p className="mt-1 text-xs text-body">
-                This permanently removes your account, saved jobs, radars,
-                interests, and sessions.
-              </p>
-              <Form
-                method="post"
-                className="mt-2 flex flex-wrap items-end gap-2"
-              >
-                <input type="hidden" name="intent" value="delete_account" />
-                <label className="flex flex-col gap-1 font-mono text-[10px] uppercase tracking-wide text-muted">
-                  Type DELETE to confirm
-                  <input
-                    name="confirm"
-                    autoComplete="off"
-                    placeholder="DELETE"
-                    className={fieldClass}
-                  />
-                </label>
-                <button type="submit" className={dangerButtonClass}>
-                  Delete account
-                </button>
-              </Form>
             </div>
-          </div>
-        </section>
-
-        <section className="rounded-lg border border-hairline bg-surface-1">
-          <div className="border-b border-hairline px-3 py-2">
-            <h2 className="text-sm font-semibold text-heading">
-              AI &amp; MCP Connectors
-            </h2>
-          </div>
-          <div className="space-y-4 p-3">
-            <div className="rounded-md border border-hairline bg-surface p-3">
-              <p className="font-mono text-[10px] uppercase tracking-wide text-muted">
-                Remote MCP URL
+            {savedJobs.length === 0 ? (
+              <p className="px-3 py-4 text-sm text-body">
+                No saved jobs yet. Save a role from the radar or from
+                recommendations above.
               </p>
-              <div className="mt-1 flex items-center gap-2">
-                <span className="flex-1 truncate font-mono text-xs text-body">
-                  {mcpUrl}
-                </span>
+            ) : (
+              <ul className="m-0 list-none p-0">
+                {savedJobs.map((entry) => (
+                  <SavedJobRow key={entry.job.id} entry={entry} activeTab={activeTab} />
+                ))}
+              </ul>
+            )}
+          </section>
+        )}
+
+        {activeTab === "settings" && (
+          <>
+            <section id="interests" className="rounded-lg border border-hairline bg-surface-1">
+              <div className="flex flex-wrap items-center gap-2 border-b border-hairline px-3 py-2">
+                <h2 className="text-sm font-semibold text-heading">Interests</h2>
                 <button
                   type="button"
-                  className={buttonClass}
-                  onClick={() => {
-                    void navigator.clipboard.writeText(mcpUrl);
-                  }}
+                  disabled={facetsLoading}
+                  onClick={openTagsModal}
+                  className={`inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 font-mono text-[11px] transition-colors ${
+                    facetsLoading
+                      ? "border-hairline bg-surface-1 text-muted cursor-not-allowed opacity-70"
+                      : "border-accent bg-accent-soft text-accent hover:bg-accent hover:text-accent-fg"
+                  }`}
                 >
-                  Copy URL
+                  {facetsLoading ? "Loading facets…" : "# Super Detailed Tags"}
                 </button>
+                <span className="ml-auto font-mono text-[10px] text-muted">
+                  last checked{" "}
+                  {interests.lastCheckedAt
+                    ? formatRelativeTime(interests.lastCheckedAt)
+                    : "never"}
+                </span>
               </div>
-              <p className="mt-2 font-mono text-[11px] text-body break-all">
-                JOBOT_API_KEY={'<key>'} npx @jobot/mcp-server --url {mcpUrl}
-              </p>
-            </div>
 
-            <div className="rounded-md border border-hairline bg-surface p-3">
-              <div className="flex flex-wrap items-center gap-2 border-b border-hairline pb-2">
-                <h3 className="text-sm font-semibold text-heading">
-                  API Keys
-                </h3>
-              </div>
-              <Form method="post" className="mt-3 flex flex-wrap items-end gap-2">
-                <input type="hidden" name="intent" value="create_mcp_key" />
+              <Form method="post" className="space-y-3 p-3">
+                <input type="hidden" name="intent" value="save_interests" />
+                <input type="hidden" name="tab" value={activeTab} />
+
+                <div className="flex items-center gap-2 mb-2">
+                  <span className="font-mono text-[10px] uppercase tracking-wide text-muted">
+                    Work mode
+                  </span>
+                  {WORK_MODES.map((mode) => {
+                    const active = draftWorkModes.includes(mode);
+                    return (
+                      <button
+                        key={mode}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() =>
+                          setDraftWorkModes(
+                            active
+                              ? draftWorkModes.filter((m) => m !== mode)
+                              : [...draftWorkModes, mode],
+                          )
+                        }
+                        className={`inline-flex h-6 items-center justify-center rounded border px-2 py-0.5 font-mono text-[11px] transition-colors ${
+                          active
+                            ? "border-accent bg-accent-soft text-accent"
+                            : "border-hairline bg-surface-2 text-heading hover:bg-surface-hover"
+                        }`}
+                      >
+                        {MODE_LABELS[mode]}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="rounded-md border border-hairline bg-surface p-2">
+                    <legend className="px-1 font-mono text-[10px] uppercase tracking-wide text-accent">
+                      + With
+                    </legend>
+                    <div className="mt-1 flex flex-wrap gap-1.5">
+                      {draftRoles.map((role) => (
+                        <span
+                          key={role}
+                          className="inline-flex items-center gap-1 rounded border border-accent bg-accent-soft px-2 py-0.5 font-mono text-[11px] text-accent"
+                        >
+                          {ROLE_LABELS[role]}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDraftRoles(draftRoles.filter((r) => r !== role))
+                            }
+                            className="ml-0.5 flex h-4 w-4 items-center justify-center rounded text-[11px] text-accent hover:bg-surface-hover"
+                            aria-label={`Remove role ${ROLE_LABELS[role]}`}
+                          >
+                            ×
+                          </button>
+                        </span>
+                      ))}
+                      {draftWorkModes.map((mode) => (
+                        <span
+                          key={mode}
+                          className="inline-flex items-center gap-1 rounded border border-accent bg-accent-soft px-2 py-0.5 font-mono text-[11px] text-accent"
+                        >
+                          {MODE_LABELS[mode]}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDraftWorkModes(
+                                draftWorkModes.filter((m) => m !== mode),
+                              )
+                            }
+                            className="ml-0.5 flex h-4 w-4 items-center justify-center rounded text-[11px] text-accent hover:bg-surface-hover"
+                            aria-label={`Remove work mode ${MODE_LABELS[mode]}`}
+                          >
+                            ×
+                          </button>
+                        </span>
+                      ))}
+                      {draftRegions.map((region) => (
+                        <span
+                          key={region}
+                          className="inline-flex items-center gap-1 rounded border border-accent bg-accent-soft px-2 py-0.5 font-mono text-[11px] text-accent"
+                        >
+                          {REGION_LABELS[region]}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDraftRegions(
+                                draftRegions.filter((r) => r !== region),
+                              )
+                            }
+                            className="ml-0.5 flex h-4 w-4 items-center justify-center rounded text-[11px] text-accent hover:bg-surface-hover"
+                            aria-label={`Remove region ${REGION_LABELS[region]}`}
+                          >
+                            ×
+                          </button>
+                        </span>
+                      ))}
+                      {draftExps.map((exp) => (
+                        <span
+                          key={exp}
+                          className="inline-flex items-center gap-1 rounded border border-accent bg-accent-soft px-2 py-0.5 font-mono text-[11px] text-accent"
+                        >
+                          {EXPERIENCE_LABELS[exp]}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDraftExps(draftExps.filter((e) => e !== exp))
+                            }
+                            className="ml-0.5 flex h-4 w-4 items-center justify-center rounded text-[11px] text-accent hover:bg-surface-hover"
+                            aria-label={`Remove experience ${EXPERIENCE_LABELS[exp]}`}
+                          >
+                            ×
+                          </button>
+                        </span>
+                      ))}
+                      {draftSkills.map((skill) => (
+                        <span
+                          key={skill}
+                          className="inline-flex items-center gap-1 rounded border border-accent bg-accent-soft px-2 py-0.5 font-mono text-[11px] text-accent"
+                        >
+                          {skill}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDraftSkills(draftSkills.filter((s) => s !== skill))
+                            }
+                            className="ml-0.5 flex h-4 w-4 items-center justify-center rounded text-[11px] text-accent hover:bg-surface-hover"
+                            aria-label={`Remove skill ${skill}`}
+                          >
+                            ×
+                          </button>
+                        </span>
+                      ))}
+                      {draftRoles.length +
+                        draftWorkModes.length +
+                        draftRegions.length +
+                        draftExps.length +
+                        draftSkills.length === 0 && (
+                        <p className="text-xs text-muted">None selected</p>
+                      )}
+                    </div>
+                  </div>
+                  <div className="rounded-md border border-hairline bg-surface p-2">
+                    <legend className="px-1 font-mono text-[10px] uppercase tracking-wide text-danger">
+                      - Without
+                    </legend>
+                    <div className="mt-1 flex flex-wrap gap-1.5">
+                      {draftExcludedSkills.map((skill) => (
+                        <span
+                          key={skill}
+                          className="inline-flex items-center gap-1 rounded border border-danger bg-surface-2 px-2 py-0.5 font-mono text-[11px] text-danger"
+                        >
+                          -{skill}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDraftExcludedSkills(
+                                draftExcludedSkills.filter((s) => s !== skill),
+                              )
+                            }
+                            className="ml-0.5 flex h-4 w-4 items-center justify-center rounded text-[11px] text-danger hover:bg-surface-hover"
+                            aria-label={`Remove exclusion ${skill}`}
+                          >
+                            ×
+                          </button>
+                        </span>
+                      ))}
+                      {draftExcludedSkills.length === 0 && (
+                        <p className="text-xs text-muted">None excluded</p>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
                 <label className="flex flex-col gap-1 font-mono text-[10px] uppercase tracking-wide text-muted">
-                  Name
+                  Watched Companies
                   <input
-                    name="name"
-                    defaultValue=""
-                    maxLength={80}
+                    name="companies"
+                    defaultValue={draftCompanies.join(", ")}
+                    placeholder="Acme, Globex"
                     className={fieldClass}
                   />
                 </label>
+
+                <label className="flex cursor-pointer items-center gap-2 text-sm text-body">
+                  <input
+                    type="checkbox"
+                    name="salaryOnly"
+                    value="1"
+                    defaultChecked={draftSalaryOnly}
+                    className="h-3.5 w-3.5"
+                  />
+                  Only show roles with salary data
+                </label>
+
+                {tagsModalOpen ? (
+                  <SuperDetailedTagsModal
+                    open={tagsModalOpen}
+                    onClose={() => setTagsModalOpen(false)}
+                    onApply={applyTagsModal}
+                    facets={facets}
+                    currentFilters={{
+                      q: "",
+                      mode: "",
+                      modes: draftWorkModes,
+                      role: "",
+                      roles: draftRoles,
+                      region: "",
+                      regions: draftRegions,
+                      exp: "",
+                      exps: draftExps,
+                      sources: [],
+                      tags: draftSkills,
+                      excludeTags: draftExcludedSkills,
+                      tagMode: "any",
+                      minSalary: undefined,
+                      days: null,
+                      salaryOnly: draftSalaryOnly,
+                    }}
+                    sort="remote_first"
+                    useInterests={false}
+                    initialTags={draftSkills}
+                    initialExcludeTags={draftExcludedSkills}
+                    initialTagMode="any"
+                    initialTotal={0}
+                    applyLabel="✓ Apply to Interests"
+                    hideMatchMode={true}
+                  />
+                ) : null}
+
                 <button type="submit" className={accentButtonClass}>
-                  Create key
+                  Save interests
                 </button>
+
+                <input type="hidden" name="roles" value={draftRoles.join(",")} />
+                <input type="hidden" name="workModes" value={draftWorkModes.join(",")} />
+                <input type="hidden" name="regions" value={draftRegions.join(",")} />
+                <input type="hidden" name="experienceLevels" value={draftExps.join(",")} />
+                <input type="hidden" name="skills" value={draftSkills.join(",")} />
+                <input type="hidden" name="excludedSkills" value={draftExcludedSkills.join(",")} />
               </Form>
-              {createdKey ? (
-                <div className="mt-3 rounded-md border border-hairline bg-surface p-3">
+
+              {syncState.radars.length > 0 ? (
+                <Form
+                  method="post"
+                  className="flex flex-wrap items-center gap-2 border-t border-hairline p-3"
+                >
+                  <input type="hidden" name="intent" value="import_from_radars" />
+                  <input type="hidden" name="tab" value={activeTab} />
+                  <button type="submit" className={buttonClass}>
+                    Import from Radars
+                  </button>
+                  <span className="font-mono text-[10px] text-muted">
+                    {syncState.radars.length} custom{" "}
+                    {syncState.radars.length === 1 ? "radar" : "radars"} available
+                  </span>
+                </Form>
+              ) : null}
+            </section>
+
+            <section className="rounded-lg border border-hairline bg-surface-1">
+              <div className="border-b border-hairline px-3 py-2">
+                <h2 className="text-sm font-semibold text-heading">
+                  Account &amp; Active Sessions
+                </h2>
+              </div>
+              <div className="space-y-3 p-3">
+                <Form method="post" className="flex flex-wrap items-center gap-2">
+                  <input type="hidden" name="intent" value="revoke_other_sessions" />
+                  <input type="hidden" name="tab" value={activeTab} />
+                  <button
+                    type="submit"
+                    disabled={sessions.length <= 1}
+                    className={`${buttonClass} disabled:cursor-not-allowed disabled:opacity-50`}
+                  >
+                    Sign out other sessions
+                  </button>
+                </Form>
+
+                <ul className="m-0 list-none space-y-1.5 p-0">
+                  {sessions.map((entry) => (
+                    <li
+                      key={entry.id}
+                      className="flex flex-wrap items-center gap-2 rounded-md border border-hairline bg-surface px-2 py-1.5"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate font-mono text-[11px] text-body">
+                          {entry.userAgent || "Unknown device"}
+                          {entry.id === currentSessionId ? (
+                            <span className="ml-1 text-accent">· this device</span>
+                          ) : null}
+                        </p>
+                        <p className="font-mono text-[10px] tabular-nums text-muted">
+                          last seen {formatRelativeTime(entry.lastSeenAt)} · created{" "}
+                          {formatRelativeTime(entry.createdAt)}
+                        </p>
+                      </div>
+                      {entry.id !== currentSessionId ? (
+                        <Form method="post">
+                          <input type="hidden" name="intent" value="revoke_session" />
+                          <input type="hidden" name="sessionId" value={entry.id} />
+                          <input type="hidden" name="tab" value={activeTab} />
+                          <button type="submit" className={buttonClass}>
+                            Revoke
+                          </button>
+                        </Form>
+                      ) : null}
+                    </li>
+                  ))}
+                </ul>
+
+                <div className="rounded-md border border-hairline bg-surface p-3">
+                  <h3 className="text-sm font-semibold text-danger">
+                    Delete account
+                  </h3>
+                  <p className="mt-1 text-xs text-body">
+                    This permanently removes your account, saved jobs, radars,
+                    interests, and sessions.
+                  </p>
+                  <Form
+                    method="post"
+                    className="mt-2 flex flex-wrap items-end gap-2"
+                  >
+                    <input type="hidden" name="intent" value="delete_account" />
+                    <input type="hidden" name="tab" value={activeTab} />
+                    <label className="flex flex-col gap-1 font-mono text-[10px] uppercase tracking-wide text-muted">
+                      Type DELETE to confirm
+                      <input
+                        name="confirm"
+                        autoComplete="off"
+                        placeholder="DELETE"
+                        className={fieldClass}
+                      />
+                    </label>
+                    <button type="submit" className={dangerButtonClass}>
+                      Delete account
+                    </button>
+                  </Form>
+                </div>
+              </div>
+            </section>
+
+            <section className="rounded-lg border border-hairline bg-surface-1">
+              <div className="border-b border-hairline px-3 py-2">
+                <h2 className="text-sm font-semibold text-heading">
+                  AI &amp; MCP Connectors
+                </h2>
+              </div>
+              <div className="space-y-4 p-3">
+                <div className="rounded-md border border-hairline bg-surface p-3">
                   <p className="font-mono text-[10px] uppercase tracking-wide text-muted">
-                    New API key (shown once)
+                    Remote MCP URL
                   </p>
                   <div className="mt-1 flex items-center gap-2">
-                    <span className="flex-1 truncate font-mono text-xs text-body break-all">
-                      {createdKey.token}
+                    <span className="flex-1 truncate font-mono text-xs text-body">
+                      {mcpUrl}
                     </span>
                     <button
                       type="button"
                       className={buttonClass}
                       onClick={() => {
-                        void navigator.clipboard.writeText(createdKey.token);
+                        void navigator.clipboard.writeText(mcpUrl);
                       }}
                     >
-                      Copy key
+                      Copy URL
                     </button>
                   </div>
-                  <p className="mt-1 font-mono text-[10px] text-muted">
-                    Prefix: {createdKey.keyPrefix}
+                  <p className="mt-2 font-mono text-[11px] text-body break-all">
+                    JOBOT_API_KEY={'<key>'} npx @jobot/mcp-server --url {mcpUrl}
                   </p>
                 </div>
-              ) : null}
-              <ul className="m-0 list-none mt-3 space-y-1 p-0">
-                {apiKeys.length === 0 ? (
-                  <p className="px-3 py-2 text-xs text-muted">
-                    No API keys yet. Create one to access the MCP server from
-                    scripts or external clients.
-                  </p>
-                ) : (
-                  apiKeys.map((key) => (
-                    <li
-                      key={key.id}
-                      className="flex flex-wrap items-center gap-2 rounded-md border border-hairline bg-surface px-2 py-1.5"
-                    >
-                      <div className="min-w-0 flex-1">
-                        <p className="truncate font-mono text-[11px] text-body">
-                          {key.name}
-                        </p>
-                        <p className="font-mono text-[10px] tabular-nums text-muted">
-                          {key.keyPrefix} · created{" "}
-                          {new Date(key.createdAt).toLocaleDateString()}
-                          {key.revokedAt ? ` · revoked ${new Date(key.revokedAt).toLocaleDateString()}` : null}
-                        </p>
-                      </div>
-                      {!key.revokedAt ? (
-                        <Form method="post">
-                          <input type="hidden" name="intent" value="revoke_mcp_key" />
-                          <input type="hidden" name="keyId" value={key.id} />
-                          <button type="submit" className={dangerButtonClass}>
-                            Revoke key
-                          </button>
-                        </Form>
-                      ) : null}
-                    </li>
-                  ))
-                )}
-              </ul>
-            </div>
 
-            <div className="rounded-md border border-hairline bg-surface p-3">
-              <div className="flex flex-wrap items-center gap-2 border-b border-hairline pb-2">
-                <h3 className="text-sm font-semibold text-heading">
-                  Connected apps
-                </h3>
-              </div>
-              <ul className="m-0 list-none mt-2 space-y-1 p-0">
-                {oauthConnections.length === 0 ? (
-                  <p className="px-3 py-2 text-xs text-muted">
-                    No connected OAuth apps yet.
-                  </p>
-                ) : (
-                  oauthConnections.map((connection) => (
-                    <li
-                      key={connection.id}
-                      className="flex flex-wrap items-center gap-2 rounded-md border border-hairline bg-surface px-2 py-1.5"
-                    >
-                      <div className="min-w-0 flex-1">
-                        <p className="truncate font-mono text-[11px] text-body">
-                          {connection.clientName}
-                        </p>
-                        <p className="font-mono text-[10px] tabular-nums text-muted">
-                          {connection.scope} · {connection.resource}
-                        </p>
-                      </div>
-                      <Form method="post">
-                        <input type="hidden" name="intent" value="revoke_oauth_connection" />
-                        <input type="hidden" name="tokenId" value={connection.id} />
-                        <button type="submit" className={dangerButtonClass}>
-                          Revoke access
+                <div className="rounded-md border border-hairline bg-surface p-3">
+                  <div className="flex flex-wrap items-center gap-2 border-b border-hairline pb-2">
+                    <h3 className="text-sm font-semibold text-heading">
+                      API Keys
+                    </h3>
+                  </div>
+                  <Form method="post" className="mt-3 flex flex-wrap items-end gap-2">
+                    <input type="hidden" name="intent" value="create_mcp_key" />
+                    <input type="hidden" name="tab" value={activeTab} />
+                    <label className="flex flex-col gap-1 font-mono text-[10px] uppercase tracking-wide text-muted">
+                      Name
+                      <input
+                        name="name"
+                        defaultValue=""
+                        maxLength={80}
+                        className={fieldClass}
+                      />
+                    </label>
+                    <button type="submit" className={accentButtonClass}>
+                      Create key
+                    </button>
+                  </Form>
+                  {createdKey ? (
+                    <div className="mt-3 rounded-md border border-hairline bg-surface p-3">
+                      <p className="font-mono text-[10px] uppercase tracking-wide text-muted">
+                        New API key (shown once)
+                      </p>
+                      <div className="mt-1 flex items-center gap-2">
+                        <span className="flex-1 truncate font-mono text-xs text-body break-all">
+                          {createdKey.token}
+                        </span>
+                        <button
+                          type="button"
+                          className={buttonClass}
+                          onClick={() => {
+                            void navigator.clipboard.writeText(createdKey.token);
+                          }}
+                        >
+                          Copy key
                         </button>
-                      </Form>
-                    </li>
-                  ))
-                )}
-              </ul>
-            </div>
-          </div>
-        </section>
+                      </div>
+                      <p className="mt-1 font-mono text-[10px] text-muted">
+                        Prefix: {createdKey.keyPrefix}
+                      </p>
+                    </div>
+                  ) : null}
+                  <ul className="m-0 list-none mt-3 space-y-1 p-0">
+                    {apiKeys.length === 0 ? (
+                      <p className="px-3 py-2 text-xs text-muted">
+                        No API keys yet. Create one to access the MCP server from
+                        scripts or external clients.
+                      </p>
+                    ) : (
+                      apiKeys.map((key) => (
+                        <li
+                          key={key.id}
+                          className="flex flex-wrap items-center gap-2 rounded-md border border-hairline bg-surface px-2 py-1.5"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate font-mono text-[11px] text-body">
+                              {key.name}
+                            </p>
+                            <p className="font-mono text-[10px] tabular-nums text-muted">
+                              {key.keyPrefix} · created{" "}
+                              {new Date(key.createdAt).toLocaleDateString()}
+                              {key.revokedAt ? ` · revoked ${new Date(key.revokedAt).toLocaleDateString()}` : null}
+                            </p>
+                          </div>
+                          {!key.revokedAt ? (
+                            <Form method="post">
+                              <input type="hidden" name="intent" value="revoke_mcp_key" />
+                              <input type="hidden" name="keyId" value={key.id} />
+                              <input type="hidden" name="tab" value={activeTab} />
+                              <button type="submit" className={dangerButtonClass}>
+                                Revoke key
+                              </button>
+                            </Form>
+                          ) : null}
+                        </li>
+                      ))
+                    )}
+                  </ul>
+                </div>
+
+                <div className="rounded-md border border-hairline bg-surface p-3">
+                  <div className="flex flex-wrap items-center gap-2 border-b border-hairline pb-2">
+                    <h3 className="text-sm font-semibold text-heading">
+                      Connected apps
+                    </h3>
+                  </div>
+                  <ul className="m-0 list-none mt-2 space-y-1 p-0">
+                    {oauthConnections.length === 0 ? (
+                      <p className="px-3 py-2 text-xs text-muted">
+                        No connected OAuth apps yet.
+                      </p>
+                    ) : (
+                      oauthConnections.map((connection) => (
+                        <li
+                          key={connection.id}
+                          className="flex flex-wrap items-center gap-2 rounded-md border border-hairline bg-surface px-2 py-1.5"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate font-mono text-[11px] text-body">
+                              {connection.clientName}
+                            </p>
+                            <p className="font-mono text-[10px] tabular-nums text-muted">
+                              {connection.scope} · {connection.resource}
+                            </p>
+                          </div>
+                          <Form method="post">
+                            <input type="hidden" name="intent" value="revoke_oauth_connection" />
+                            <input type="hidden" name="tokenId" value={connection.id} />
+                            <input type="hidden" name="tab" value={activeTab} />
+                            <button type="submit" className={dangerButtonClass}>
+                              Revoke access
+                            </button>
+                          </Form>
+                        </li>
+                      ))
+                    )}
+                  </ul>
+                </div>
+              </div>
+            </section>
+          </>
+        )}
       </main>
     </div>
   );
@@ -1061,7 +1427,13 @@ function SignedOut({
   );
 }
 
-function RecommendationRow({ entry }: { entry: RecommendedJob }) {
+function RecommendationRow({
+  entry,
+  activeTab,
+}: {
+  entry: RecommendedJob;
+  activeTab: "settings" | "recommended" | "saved";
+}) {
   const { job } = entry;
   const salary = formatSalary(job);
   const reasons = Array.from(new Set(entry.reasons));
@@ -1132,6 +1504,7 @@ function RecommendationRow({ entry }: { entry: RecommendedJob }) {
         <Form method="post">
           <input type="hidden" name="intent" value="save_job" />
           <input type="hidden" name="jobId" value={job.id} />
+          <input type="hidden" name="tab" value={activeTab} />
           <button type="submit" className={buttonClass}>
             Save
           </button>
@@ -1139,6 +1512,7 @@ function RecommendationRow({ entry }: { entry: RecommendedJob }) {
         <Form method="post">
           <input type="hidden" name="intent" value="hide_job" />
           <input type="hidden" name="jobId" value={job.id} />
+          <input type="hidden" name="tab" value={activeTab} />
           <button type="submit" className={buttonClass}>
             Dismiss
           </button>
@@ -1233,7 +1607,13 @@ function RecommendedCompanyRow({ entry }: { entry: RecommendedCompany }) {
   );
 }
 
-function SavedJobRow({ entry }: { entry: SavedJobEntry }) {
+function SavedJobRow({
+  entry,
+  activeTab,
+}: {
+  entry: SavedJobEntry;
+  activeTab: "settings" | "recommended" | "saved";
+}) {
   const { job } = entry;
   return (
     <li className="flex flex-wrap items-center gap-2 border-b border-hairline px-3 py-2 last:border-b-0">
@@ -1262,50 +1642,12 @@ function SavedJobRow({ entry }: { entry: SavedJobEntry }) {
       <Form method="post">
         <input type="hidden" name="intent" value="unsave_job" />
         <input type="hidden" name="jobId" value={job.id} />
+        <input type="hidden" name="tab" value={activeTab} />
         <button type="submit" className={buttonClass}>
           Remove
         </button>
       </Form>
     </li>
-  );
-}
-
-function CheckboxGroup<T extends string>({
-  legend,
-  name,
-  options,
-  selected,
-  labels,
-}: {
-  legend: string;
-  name: string;
-  options: readonly T[];
-  selected: readonly T[];
-  labels: Record<T, string>;
-}) {
-  return (
-    <fieldset className="rounded-md border border-hairline bg-surface p-2">
-      <legend className="px-1 font-mono text-[10px] uppercase tracking-wide text-muted">
-        {legend}
-      </legend>
-      <div className="mt-1 flex flex-wrap gap-1.5">
-        {options.map((option) => (
-          <label
-            key={option}
-            className="flex cursor-pointer items-center gap-1 rounded border border-hairline bg-surface-1 px-1.5 py-0.5 text-[11px] text-body has-[:checked]:border-accent has-[:checked]:bg-accent-soft has-[:checked]:text-accent"
-          >
-            <input
-              type="checkbox"
-              name={name}
-              value={option}
-              defaultChecked={selected.includes(option)}
-              className="h-3 w-3"
-            />
-            {labels[option]}
-          </label>
-        ))}
-      </div>
-    </fieldset>
   );
 }
 
@@ -1315,14 +1657,19 @@ function readInterestsFromForm(formData: FormData): UserInterests {
     workModes: formList(formData, "workModes"),
     regions: formList(formData, "regions"),
     experienceLevels: formList(formData, "experienceLevels"),
-    skills: splitList(String(formData.get("skills") ?? "")),
-    companies: splitList(String(formData.get("companies") ?? "")),
+    skills: splitList(formData.getAll("skills").join(",")),
+    excludedSkills: splitList(formData.getAll("excludedSkills").join(",")),
+    companies: splitList(formData.getAll("companies").join(",")),
     salaryOnly: formData.get("salaryOnly") === "1",
   });
 }
 
 function formList(formData: FormData, name: string): string[] {
-  return formData.getAll(name).map((value) => String(value));
+  return formData
+    .getAll(name)
+    .flatMap((value) => String(value).split(","))
+    .map((entry) => entry.trim())
+    .filter(Boolean);
 }
 
 function splitList(value: string): string[] {
@@ -1341,23 +1688,41 @@ function mergeRadarInterests(
   const regions = new Set<Region>(existing.regions);
   const experienceLevels = new Set<ExperienceLevel>(existing.experienceLevels);
   const skills = new Set<string>(existing.skills);
+  const excludedSkills = new Set<string>(existing.excludedSkills);
 
   for (const radar of radars) {
     const filters = radar.filters;
     if (filters.role) {
       roles.add(filters.role);
     }
+    for (const role of filters.roles ?? []) {
+      roles.add(role);
+    }
     if (filters.mode) {
       workModes.add(filters.mode);
+    }
+    for (const mode of filters.modes ?? []) {
+      workModes.add(mode);
     }
     if (filters.region) {
       regions.add(filters.region);
     }
+    for (const region of filters.regions ?? []) {
+      regions.add(region);
+    }
     if (filters.exp && filters.exp !== "beginner") {
       experienceLevels.add(filters.exp);
     }
+    for (const exp of filters.exps ?? []) {
+      if (exp !== "beginner") {
+        experienceLevels.add(exp);
+      }
+    }
     for (const tag of filters.tags) {
       skills.add(tag);
+    }
+    for (const tag of filters.excludeTags ?? []) {
+      excludedSkills.add(tag);
     }
   }
 
@@ -1367,6 +1732,7 @@ function mergeRadarInterests(
     regions: Array.from(regions),
     experienceLevels: Array.from(experienceLevels),
     skills: Array.from(skills),
+    excludedSkills: Array.from(excludedSkills),
     companies: existing.companies,
     salaryOnly: existing.salaryOnly,
   });

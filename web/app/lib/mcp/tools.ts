@@ -263,6 +263,11 @@ export const MCP_TOOLS: readonly McpTool[] = [
               maxItems: 50,
               items: { type: "string", maxLength: 64 },
             },
+            excludedSkills: {
+              type: "array",
+              maxItems: 50,
+              items: { type: "string", maxLength: 64 },
+            },
             companies: {
               type: "array",
               maxItems: 50,
@@ -351,8 +356,10 @@ export const MCP_TOOLS: readonly McpTool[] = [
       properties: {
         job_id: { type: "string", minLength: 1, maxLength: 128 },
         state: {
-          type: ["string", "null"],
-          enum: ["saved", "hidden", "none", null],
+          type: "string",
+          enum: ["saved", "hidden", "none"],
+          description:
+            "Job state: 'saved', 'hidden', or 'none' to clear.",
         },
       },
       required: ["job_id", "state"],

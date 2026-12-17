@@ -8,7 +8,7 @@ import {
   type JobRow,
 } from "../db/schema";
 import { stripControlCharacters } from "./format";
-import { sanitizeFtsQuery } from "./fts";
+import { sanitizeFtsQuery, sanitizeTagFtsQuery } from "./fts";
 import { normalizeFilters, type Radar, type RadarFilters } from "./radars";
 import {
   EXPERIENCE_LEVELS,
@@ -59,6 +59,7 @@ export interface UserInterests {
   regions: Region[];
   experienceLevels: ExperienceLevel[];
   skills: string[];
+  excludedSkills: string[];
   companies: string[];
   salaryOnly: boolean;
   lastCheckedAt: string | null;
@@ -126,6 +127,7 @@ export function emptyUserInterests(): UserInterests {
     regions: [],
     experienceLevels: [],
     skills: [],
+    excludedSkills: [],
     companies: [],
     salaryOnly: false,
     lastCheckedAt: null,
@@ -140,6 +142,7 @@ export function hasConfiguredInterests(interests: UserInterests): boolean {
     interests.regions.length > 0 ||
     interests.experienceLevels.length > 0 ||
     interests.skills.length > 0 ||
+    interests.excludedSkills.length > 0 ||
     interests.companies.length > 0 ||
     interests.salaryOnly
   );
@@ -169,6 +172,7 @@ export function normalizeUserInterests(input: unknown): UserInterests {
       MAX_ENUM_VALUES,
     ),
     skills: normalizeSkillList(record.skills),
+    excludedSkills: normalizeSkillList(record.excludedSkills),
     companies: normalizeCompanyList(record.companies),
     salaryOnly: record.salaryOnly === true,
     lastCheckedAt: normalizeTimestamp(record.lastCheckedAt),
@@ -195,6 +199,7 @@ export async function loadUserInterests(
     regions: parseJsonArray(row.regionsJson),
     experienceLevels: parseJsonArray(row.experienceLevelsJson),
     skills: parseJsonArray(row.skillsJson),
+    excludedSkills: parseJsonArray(row.excludedSkillsJson),
     companies: parseJsonArray(row.companiesJson),
     salaryOnly: row.salaryOnly,
     lastCheckedAt: row.lastCheckedAt,
@@ -229,6 +234,7 @@ export async function saveUserInterests(
       regionsJson: JSON.stringify(saved.regions),
       experienceLevelsJson: JSON.stringify(saved.experienceLevels),
       skillsJson: JSON.stringify(saved.skills),
+      excludedSkillsJson: JSON.stringify(saved.excludedSkills),
       companiesJson: JSON.stringify(saved.companies),
       salaryOnly: saved.salaryOnly,
       lastCheckedAt: saved.lastCheckedAt,
@@ -242,6 +248,7 @@ export async function saveUserInterests(
         regionsJson: sql`excluded.regions_json`,
         experienceLevelsJson: sql`excluded.experience_levels_json`,
         skillsJson: sql`excluded.skills_json`,
+        excludedSkillsJson: sql`excluded.excluded_skills_json`,
         companiesJson: sql`excluded.companies_json`,
         salaryOnly: sql`excluded.salary_only`,
         lastCheckedAt: sql`excluded.last_checked_at`,
@@ -392,6 +399,14 @@ export function buildInterestFilterConditions(
       );
     }
   }
+  if (interests.excludedSkills.length > 0) {
+    const excludeQuery = sanitizeTagFtsQuery(interests.excludedSkills, "any");
+    if (excludeQuery) {
+      conditions.push(
+        sql`jobs.rowid NOT IN (SELECT rowid FROM jobs_fts WHERE jobs_fts MATCH ${excludeQuery})`,
+      );
+    }
+  }
   if (interests.companies.length > 0) {
     const keys = interests.companies.slice(0, MAX_COMPANY_FILTER);
     const companyConds = keys.map(
@@ -429,6 +444,9 @@ export function buildInterestSummary(interests: UserInterests): string {
   }
   if (interests.companies.length > 0) {
     parts.push(`companies: ${interests.companies.join(", ")}`);
+  }
+  if (interests.excludedSkills.length > 0) {
+    parts.push(`without: ${interests.excludedSkills.join(", ")}`);
   }
   if (interests.salaryOnly) {
     parts.push("salary only");
@@ -636,6 +654,12 @@ function interestDimensionsMatch(
     if (!matched) {
       return false;
     }
+  }
+  if (
+    interests.excludedSkills.length > 0 &&
+    interests.excludedSkills.some((skill) => tags.includes(skill))
+  ) {
+    return false;
   }
   return true;
 }

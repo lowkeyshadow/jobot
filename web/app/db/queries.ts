@@ -187,7 +187,7 @@ export function buildJobsWhereConditions(
     );
   }
 
-  if (input.excludeTags && input.excludeTags.length > 0) {
+  if (!useInterests && input.excludeTags && input.excludeTags.length > 0) {
     const excludeQuery = sanitizeTagFtsQuery(input.excludeTags, "any");
     if (excludeQuery) {
       conditions.push(
@@ -462,6 +462,11 @@ function mergeInputIntoInterests(
     );
   }
   merged.salaryOnly = input.salaryOnly || interests.salaryOnly;
+  const excluded = new Set<string>(interests.excludedSkills);
+  for (const tag of input.excludeTags ?? []) {
+    excluded.add(tag.trim().toLowerCase());
+  }
+  merged.excludedSkills = Array.from(excluded);
   return merged;
 }
 
