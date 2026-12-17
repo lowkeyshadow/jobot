@@ -93,17 +93,17 @@ def strip_to_text(raw: str | None) -> str:
     return _WHITESPACE_RE.sub(" ", soup.get_text(separator=" ")).strip()
 
 
-def sanitize_html_and_snippet(
-    raw: str | None, *, max_chars: int = 360
-) -> tuple[str, str]:
-    """Parse once to return both sanitized HTML and a plain-text snippet."""
+def sanitize_html_snippet_and_text(
+    raw: str | None, max_chars: int = 360
+) -> tuple[str, str, str]:
+    """Parse once to return sanitized HTML, a capped snippet, and the full plain text."""
 
     if not raw:
-        return "", ""
+        return "", "", ""
     text = html.unescape(raw) if _looks_escaped(raw) else raw
     if "<" not in text:
         cleaned = text.strip()
-        return cleaned, truncate_text(cleaned, max_chars)
+        return cleaned, truncate_text(cleaned, max_chars), cleaned
     soup = _parse_html(text)
     for tag in soup.find_all(BLOCKED_TAGS):
         tag.decompose()
@@ -113,7 +113,16 @@ def sanitize_html_and_snippet(
         _clean_attributes(tag)
     cleaned = str(soup).strip()
     plain = _WHITESPACE_RE.sub(" ", soup.get_text(separator=" ")).strip()
-    return cleaned, truncate_text(plain, max_chars)
+    return cleaned, truncate_text(plain, max_chars), plain
+
+
+def sanitize_html_and_snippet(
+    raw: str | None, *, max_chars: int = 360
+) -> tuple[str, str]:
+    """Parse once to return both sanitized HTML and a plain-text snippet."""
+
+    cleaned, snippet, _plain_text = sanitize_html_snippet_and_text(raw, max_chars=max_chars)
+    return cleaned, snippet
 
 
 def truncate_text(text: str, max_chars: int = 360) -> str:

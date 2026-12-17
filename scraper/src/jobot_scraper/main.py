@@ -35,6 +35,7 @@ from .diff_sync import (
     IngestState,
     compute_delta,
     fetch_state,
+    log_progress,
     run_sync,
 )
 from .http import HttpClient, load_cache_file, save_cache_file
@@ -315,6 +316,13 @@ def collect_jobs(
     return jobs, statuses, errors
 
 
+def _adapter_fetch_timeout(adapter: Any) -> float:
+    adapter_name = getattr(adapter, "adapter", "")
+    if adapter_name in {"yc", "hn"}:
+        return 60.0
+    return 25.0
+
+
 async def _fetch_all(
     adapters: Sequence[Any],
     *,
@@ -322,9 +330,16 @@ async def _fetch_all(
     now: datetime,
     concurrency: int,
 ) -> list[FetchResult | BaseException]:
-    async with HttpClient(concurrency=concurrency) as client:
+    async with HttpClient(concurrency=concurrency, max_retries=1) as client:
+
+        async def _fetch_one(adapter: Any) -> Any:
+            return await asyncio.wait_for(
+                adapter.fetch(client, cache=cache, now=now),
+                timeout=_adapter_fetch_timeout(adapter),
+            )
+
         return await asyncio.gather(
-            *(adapter.fetch(client, cache=cache, now=now) for adapter in adapters),
+            *(_fetch_one(adapter) for adapter in adapters),
             return_exceptions=True,
         )
 
@@ -340,11 +355,16 @@ async def run(args: argparse.Namespace) -> RunStats:
         os.environ.get("JOBOT_ETAG_CACHE", str(DEFAULT_CACHE))
     )
     cache = load_cache_file(str(cache_path))
+    fetch_start = time.monotonic()
     results = await _fetch_all(
         adapters, cache=cache, now=now, concurrency=args.concurrency
     )
 
     jobs, statuses, errors = collect_jobs(results, limit=args.limit)
+    log_progress(
+        f"fetch complete: adapters={len(adapters)} jobs={len(jobs)} "
+        f"elapsed={time.monotonic() - fetch_start:.2f}s"
+    )
     stats = RunStats(
         dry_run=args.dry_run,
         adapter_count=len(adapters),
@@ -356,16 +376,21 @@ async def run(args: argparse.Namespace) -> RunStats:
 
     base_url = resolve_base_url()
     max_rows_written = resolve_max_rows_written(args.max_rows_written)
-    r2_uploader = R2Uploader.from_env(concurrency=min(max(args.concurrency, 1), 8))
+    r2_uploader = R2Uploader.from_env(concurrency=min(max(args.concurrency, 1), 24))
     secret = os.environ.get("INGEST_SECRET", "")
     if not args.dry_run and not secret:
         raise RuntimeError("INGEST_SECRET is required unless --dry-run is set")
 
     timeout = httpx.Timeout(30.0)
-    async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
+    async with httpx.AsyncClient(
+        timeout=timeout,
+        follow_redirects=True,
+        limits=httpx.Limits(max_connections=64, max_keepalive_connections=32),
+    ) as client:
         state = IngestState()
         if not args.dry_run:
             state = await fetch_state(client, base_url=base_url, secret=secret)
+            log_progress(f"state fetched: jobs={len(state.jobs)}")
         source_names = sorted({job.source for job in jobs})
         delta = compute_delta(
             jobs,
@@ -418,6 +443,7 @@ async def run(args: argparse.Namespace) -> RunStats:
             source_stats=source_stats_payload,
             run_summary=run_summary_payload,
             max_rows_written=max_rows_written,
+            max_sync_seconds=args.max_sync_seconds,
             r2_uploader=r2_uploader,
         )
         if not args.dry_run:
@@ -476,6 +502,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         type=int,
         default=None,
         help="Max cumulative D1 rows_written before deferring remaining job batches",
+    )
+    parser.add_argument(
+        "--max-sync-seconds",
+        type=float,
+        default=None,
+        help="Max wall-clock seconds for the delta sync phase before deferring remaining jobs",
     )
     return parser.parse_args(argv)
 

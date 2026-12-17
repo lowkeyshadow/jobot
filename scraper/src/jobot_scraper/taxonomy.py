@@ -220,20 +220,21 @@ IMPLIED_TAGS: dict[str, list[str]] = {
 
 # Short acronyms are matched case-sensitively (uppercase only) so common
 # English words (e.g. "rag", "sdk") do not false-positive.
+_ACRONYM_ITEMS: tuple[tuple[str, str], ...] = (
+    ("RAG", "rag"),
+    ("SRE", "sre"),
+    ("IAM", "iam"),
+    ("SDK", "sdk"),
+    ("SOC2", "soc2"),
+    ("B2B", "b2b"),
+    ("CI/CD", "ci-cd"),
+)
 _ACRONYM_TAG_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = tuple(
     (
         re.compile(rf"\b{re.escape(acronym)}\b"),
         tag,
     )
-    for acronym, tag in (
-        ("RAG", "rag"),
-        ("SRE", "sre"),
-        ("IAM", "iam"),
-        ("SDK", "sdk"),
-        ("SOC2", "soc2"),
-        ("B2B", "b2b"),
-        ("CI/CD", "ci-cd"),
-    )
+    for acronym, tag in _ACRONYM_ITEMS
 )
 
 _TAG_PATTERNS: list[tuple[re.Pattern[str], str]] = [
@@ -246,6 +247,21 @@ _TAG_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     )
     for alias, tag in sorted(TAG_ALIASES.items(), key=lambda item: -len(item[0]))
 ]
+
+# Pre-computed (alias, pattern, tag) entries used by extract_tags for cheap
+# alias pre-filtering before running the (expensive) regex search.
+_TAG_ENTRIES: tuple[tuple[str, re.Pattern[str], str], ...] = tuple(
+    (alias.lower(), pattern, tag)
+    for (pattern, tag), alias in zip(
+        _TAG_PATTERNS, sorted(TAG_ALIASES, key=lambda key: -len(key)), strict=True
+    )
+)
+_ACRONYM_ENTRIES: tuple[tuple[str, re.Pattern[str], str], ...] = tuple(
+    (acronym, pattern, tag)
+    for (pattern, tag), (acronym, _) in zip(
+        _ACRONYM_TAG_PATTERNS, _ACRONYM_ITEMS, strict=True
+    )
+)
 
 _HYBRID_WORD_RE = re.compile(r"\bhybrid\b", re.I)
 _HYBRID_DEFINITE_RE = re.compile(r"\bpartially remote\b|\b\d+\s*days? in[- ]office", re.I)
@@ -570,11 +586,12 @@ def extract_tags(text: str) -> list[str]:
     if not text:
         return []
     found: set[str] = set()
-    for pattern, tag in _TAG_PATTERNS:
-        if pattern.search(text):
+    lowered = text.lower()
+    for alias, pattern, tag in _TAG_ENTRIES:
+        if tag not in found and alias in lowered and pattern.search(text):
             found.add(tag)
-    for pattern, tag in _ACRONYM_TAG_PATTERNS:
-        if pattern.search(text):
+    for acronym, pattern, tag in _ACRONYM_ENTRIES:
+        if tag not in found and acronym in text and pattern.search(text):
             found.add(tag)
     implied: set[str] = set(found)
     for tag in found:

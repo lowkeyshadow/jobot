@@ -7,7 +7,7 @@ import hashlib
 import hmac
 import os
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from urllib.parse import quote, urlsplit
 
@@ -45,7 +45,7 @@ def _derive_signing_key(
     return _hmac_sha256(k_service, "aws4_request")
 
 
-@dataclass(frozen=True)
+@dataclass
 class R2Uploader:
     """Async S3-compatible R2 uploader signed with stdlib AWS SigV4."""
 
@@ -55,6 +55,7 @@ class R2Uploader:
     secret_access_key: str = ""
     region: str = DEFAULT_REGION
     concurrency: int = DEFAULT_CONCURRENCY
+    uploaded_keys: set[str] = field(default_factory=set)
 
     @classmethod
     def from_env(cls, *, concurrency: int = DEFAULT_CONCURRENCY) -> R2Uploader:
@@ -218,10 +219,13 @@ class R2Uploader:
         body: bytes,
     ) -> bool:
         async with semaphore:
+            if key in self.uploaded_keys:
+                return True
             head_response = await self._request_with_retry(client, "HEAD", key)
             if head_response is None:
                 return False
             if 200 <= head_response.status_code < 300:
+                self.uploaded_keys.add(key)
                 return True
             if head_response.status_code != 404:
                 return False
@@ -236,7 +240,10 @@ class R2Uploader:
                     "Cache-Control": CACHE_CONTROL_HEADER,
                 },
             )
-            return put_response is not None and 200 <= put_response.status_code < 300
+            ok = put_response is not None and 200 <= put_response.status_code < 300
+            if ok:
+                self.uploaded_keys.add(key)
+            return ok
 
     async def upload_jobs(
         self,
@@ -260,13 +267,14 @@ class R2Uploader:
 
         semaphore = asyncio.Semaphore(max(1, self.concurrency))
         keys = list(pending_bodies)
-        outcomes = await asyncio.gather(
+        to_upload = [key for key in keys if key not in self.uploaded_keys]
+        await asyncio.gather(
             *(
                 self._ensure_uploaded(client, semaphore, key, pending_bodies[key])
-                for key in keys
+                for key in to_upload
             )
         )
-        uploaded = {key for key, ok in zip(keys, outcomes, strict=True) if ok}
+        uploaded = set(self.uploaded_keys)
         if not uploaded:
             return list(jobs)
 

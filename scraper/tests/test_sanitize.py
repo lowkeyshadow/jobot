@@ -10,6 +10,7 @@ from jobot_scraper.sanitize import (
     plain_snippet,
     sanitize_html,
     sanitize_html_and_snippet,
+    sanitize_html_snippet_and_text,
     strip_to_text,
     truncate_text,
 )
@@ -95,3 +96,17 @@ def test_sanitize_html_and_snippet_fast_paths_plain_text() -> None:
     cleaned, snippet = sanitize_html_and_snippet("https://example.com/jobs/1")
     assert cleaned == "https://example.com/jobs/1"
     assert snippet == "https://example.com/jobs/1"
+
+
+def test_sanitize_html_snippet_and_text_returns_cleaned_snippet_and_plain() -> None:
+    raw = "<script>bad()</script><p>Python and AWS</p>"
+    cleaned, snippet, plain = sanitize_html_snippet_and_text(raw)
+    assert "script" not in cleaned.lower()
+    assert "Python and AWS" in snippet
+    assert plain == "Python and AWS"
+    assert snippet == plain
+
+
+def test_sanitize_html_snippet_and_text_fast_path_plain_text() -> None:
+    cleaned, snippet, plain = sanitize_html_snippet_and_text("hello world")
+    assert (cleaned, snippet, plain) == ("hello world", "hello world", "hello world")

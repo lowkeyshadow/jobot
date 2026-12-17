@@ -323,11 +323,11 @@ class NormalizedJob(BaseModel):
             plain = description_plain
             snippet = sanitize.plain_snippet(plain, 360)
         else:
-            cleaned_html, snippet = sanitize.sanitize_html_and_snippet(
+            cleaned_html, snippet, plain = sanitize.sanitize_html_snippet_and_text(
                 description_html, max_chars=360
             )
             cleaned_html = cleaned_html[:19_500]
-            plain = cleaned_html
+            plain = plain[:12_000]
         text = " ".join(part for part in (title, plain, source) if part)
 
         analysis = taxonomy.analyze(

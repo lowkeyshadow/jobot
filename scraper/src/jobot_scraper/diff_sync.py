@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import sys
+import time
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -91,6 +93,12 @@ class SyncResult:
 
 def _auth_headers(secret: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {secret}", "Accept": "application/json"}
+
+
+def log_progress(message: str) -> None:
+    """Emit a concise progress line to stderr."""
+
+    print(message, file=sys.stderr, flush=True)
 
 
 def parse_state(payload: Any) -> IngestState:
@@ -330,15 +338,22 @@ async def run_sync(
     max_rows_written: int | None = None,
     prune_days: int | None = DEFAULT_PRUNE_DAYS,
     r2_uploader: R2Uploader | None = None,
+    max_sync_seconds: float | None = None,
 ) -> SyncResult:
     """Diff local jobs against remote state and push chunked batches."""
 
+    sync_start = time.monotonic()
     moment = now or utcnow()
     if state is None:
         state = await fetch_state(client, base_url=base_url, secret=secret)
+        log_progress(f"state fetched: jobs={len(state.jobs)}")
     source_list = list(sources) if sources is not None else None
     delta = compute_delta(
         local_jobs, state, now=moment, expire_days=expire_days, sources=source_list
+    )
+    log_progress(
+        f"delta computed: new={len(delta.new)} "
+        f"updated={len(delta.updated)} expired={len(delta.expired)}"
     )
     result = SyncResult(
         inserted=len(delta.new),
@@ -392,6 +407,8 @@ async def run_sync(
             result.jobs_pruned += pruned
         result.payloads.append(payload)
         result.batches += 1
+        if result.batches % 10 == 0:
+            log_progress(f"ingest batches: {result.batches}")
 
     stats_chunks = [
         list(source_stats[start : start + SOURCE_STATS_CHUNK])
@@ -438,15 +455,31 @@ async def run_sync(
             await deliver(batch, expired_for_batch, batch_stats, run, batch_prune)
             if not dry_run:
                 sent_jobs_count += len(batch)
-                remaining = sum(len(item) for item in batches[index + 1 :])
-                if (
-                    max_rows_written is not None
-                    and result.rows_written >= max_rows_written
-                    and remaining > 0
-                ):
-                    result.budget_exhausted = True
-                    result.deferred_jobs = remaining
-                    break
+            remaining = sum(len(item) for item in batches[index + 1 :])
+            if (
+                max_sync_seconds is not None
+                and time.monotonic() - sync_start >= max_sync_seconds
+                and remaining > 0
+            ):
+                result.budget_exhausted = True
+                result.deferred_jobs = remaining
+                log_progress(
+                    f"sync time budget exhausted: elapsed={time.monotonic() - sync_start:.2f}s "
+                    f"max={max_sync_seconds}s deferred={remaining}"
+                )
+                break
+            if not dry_run and (
+                max_rows_written is not None
+                and result.rows_written >= max_rows_written
+                and remaining > 0
+            ):
+                result.budget_exhausted = True
+                result.deferred_jobs = remaining
+                log_progress(
+                    f"sync budget exhausted: rows_written={result.rows_written} "
+                    f"max={max_rows_written} deferred={remaining}"
+                )
+                break
 
     if not dry_run and delta.changed:
         result.inserted = min(sent_jobs_count, len(delta.new))

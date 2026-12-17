@@ -75,6 +75,10 @@ class HttpClient:
             headers={"User-Agent": user_agent, "Accept": DEFAULT_ACCEPT},
             timeout=timeout,
             follow_redirects=True,
+            limits=httpx.Limits(
+                max_connections=max(64, concurrency * 2),
+                max_keepalive_connections=max(32, concurrency),
+            ),
         )
         self.max_retries = max_retries
         self.backoff_base = backoff_base
