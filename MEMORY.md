@@ -18,7 +18,7 @@
 - `cd scraper && uv run pytest` — Run Python scraper unit tests.
 
 ## Critical Quirks & Guardrails
-- **D1 5M Row Scan & 100k Write Caps**: FTS5 query strings MUST escape special characters (wrap sanitized tokens in double quotes), filter queries hit indexed columns (`jobs` keeps 11 purposeful indexes + `jobs_fts`), anonymous `/` & `/api/jobs` & `/api/job-description` use Workers `caches.default` Edge Cache (`s-maxage=600`, purged on `/api/ingest`), and `scrape.yml` enforces `--max-rows-written 65000` + 30-day expired pruning (`prune_before`).
+- **D1 5M Row Scan & 100k Write Caps**: FTS5 query strings MUST escape special characters (wrap sanitized tokens in double quotes), filter queries hit indexed columns (`jobs` keeps 11 purposeful indexes + `jobs_fts`), anonymous `/` & `/api/jobs` & `/api/job-description` use Workers `caches.default` Edge Cache (`s-maxage=600`, purged on `/api/ingest`), and `scrape.yml` enforces `--max-rows-written 95000` + 30-day expired pruning (`prune_before`).
 - **Optional R2 Description Offload**: `jobs.description_key` supports loading HTML via same-account `JOBS_BUCKET` binding or cross-account `R2_PUBLIC_BASE_URL` (`/api/job-description?id=...`), while `scraper/src/jobot_scraper/r2.py` uploads `jobs/<content_hash>.html` via AWS SigV4 when `R2_ENDPOINT`/`R2_BUCKET`/`R2_ACCESS_KEY_ID`/`R2_SECRET_ACCESS_KEY` are configured (falls back seamlessly to inline `description_html` when unset).
 - **SQLite FTS5 External Content**: `jobs` uses implicit `rowid` with `TEXT PRIMARY KEY`; `jobs_fts` uses `content='jobs', content_rowid='rowid'`.
 - **Attribution & Original Post Link**: Every job MUST keep both `apply_url` (direct ATS/company link) and `source_url` (original post link, e.g. RemoteOK, WWR, HN comment) rendered in the UI.

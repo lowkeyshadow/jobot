@@ -12,7 +12,7 @@ All architectural choices keep operating cost strictly at **$0.00/month** across
 | **Workers Cron Triggers** | **5 / account** | Uses **1** Cron Trigger (`15 20 * * *` UTC) to dispatch the nightly GitHub Action. |
 | **D1 Storage** | **5 GB account / 500 MB per DB** | ~20,000 active jobs with clean text snippets ≈ 30–60 MB (<15% of 1 DB). Prune expired jobs >30d (`prune_before`, max 50/batch); optional R2 HTML offload (`description_key`). |
 | **D1 Row Reads** | **5,000,000 / day** (counts rows *scanned*) | Hard cutoff (`D1_ERROR`). Mandatory FTS5 + composite indexes + `caches.default` Edge Cache (`s-maxage=600`) for anonymous `/` & `/api/jobs` + `SUM(sources.active_count)` for unfiltered counts. |
-| **D1 Row Writes** | **100,000 / day** | Delta-only ingest (`content_hash`), scoped `jobs_au` trigger (`0006`), no-op `sources` guard, and `--max-rows-written 65000` budget cutoff in `diff_sync.py`. |
+| **D1 Row Writes** | **100,000 / day** | Delta-only ingest (`content_hash`), scoped `jobs_au` trigger (`0006`), no-op `sources` guard, and `--max-rows-written 95000` budget cutoff in `diff_sync.py`. |
 | **D1 Databases** | **10 / account** | Uses 1 DB (`jobot-db`). |
 
 ## 2. GitHub Actions Quotas
