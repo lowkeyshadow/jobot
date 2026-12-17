@@ -294,8 +294,9 @@ def collect_jobs(
     errors: list[str] = []
     for result in results:
         if isinstance(result, BaseException):
-            errors.append(str(result))
-            statuses.append({"key": "unknown", "status": "error", "error": str(result)})
+            message = str(result) or type(result).__name__
+            errors.append(message)
+            statuses.append({"key": "unknown", "status": "error", "error": message})
             continue
         statuses.append(
             {
@@ -330,13 +331,17 @@ async def _fetch_all(
     now: datetime,
     concurrency: int,
 ) -> list[FetchResult | BaseException]:
-    async with HttpClient(concurrency=concurrency, max_retries=1) as client:
+    outer_semaphore = asyncio.Semaphore(max(1, concurrency))
+    async with HttpClient(
+        concurrency=max(concurrency * 2, 32), max_retries=1
+    ) as client:
 
         async def _fetch_one(adapter: Any) -> Any:
-            return await asyncio.wait_for(
-                adapter.fetch(client, cache=cache, now=now),
-                timeout=_adapter_fetch_timeout(adapter),
-            )
+            async with outer_semaphore:
+                return await asyncio.wait_for(
+                    adapter.fetch(client, cache=cache, now=now),
+                    timeout=_adapter_fetch_timeout(adapter),
+                )
 
         return await asyncio.gather(
             *(_fetch_one(adapter) for adapter in adapters),

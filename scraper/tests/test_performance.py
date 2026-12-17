@@ -123,6 +123,28 @@ async def test_fetch_all_returns_ok_results_without_timeout(monkeypatch: pytest.
     assert results == [FetchResult(jobs=[], key="ok")]
 
 
+async def test_fetch_all_does_not_starve_queued_adapters(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _SlowOkAdapter:
+        adapter = "greenhouse"
+
+        def __init__(self, key: str) -> None:
+            self.key = key
+
+        async def fetch(self, client: Any, *, cache: Any = None, now: Any = None) -> FetchResult:
+            await asyncio.sleep(0.03)
+            return FetchResult(jobs=[], key=self.key)
+
+    monkeypatch.setattr(main_mod, "_adapter_fetch_timeout", lambda adapter: 0.06)
+    adapters = [_SlowOkAdapter(f"g:{i}") for i in range(4)]
+    results = await main_mod._fetch_all(adapters, cache={}, now=NOW, concurrency=1)
+    assert [res.key for res in results if isinstance(res, FetchResult)] == [
+        "g:0",
+        "g:1",
+        "g:2",
+        "g:3",
+    ]
+
+
 def _job(slug: str, *, html: str = "<p>Python and AWS.</p>") -> NormalizedJob:
     return NormalizedJob.build(
         source="greenhouse",
