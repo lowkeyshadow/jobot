@@ -314,12 +314,62 @@ _WORK_MODE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ),
 )
 
+_INDIA_LOCATION_TOKENS: tuple[str, ...] = (
+    "india",
+    "dehradun",
+    "rishikesh",
+    "roorkee",
+    "haridwar",
+    "haldwani",
+    "uttarakhand",
+    "mohali",
+    "trichy",
+    "warangal",
+    "manipal",
+    "pilani",
+    "vellore",
+    "guwahati",
+    "bhubaneswar",
+    "surat",
+    "nagpur",
+    "lucknow",
+    "patna",
+    "bhopal",
+    "mysuru",
+    "mangalore",
+    "himachal pradesh",
+    "kerala",
+    "gujarat",
+    "rajasthan",
+    "punjab",
+    "andhra pradesh",
+    "bengaluru",
+    "bangalore",
+    "mumbai",
+    "delhi",
+    "new delhi",
+    "hyderabad",
+    "pune",
+    "chennai",
+    "gurgaon",
+    "gurugram",
+    "noida",
+    "kolkata",
+    "ahmedabad",
+    "kochi",
+    "jaipur",
+    "chandigarh",
+    "indore",
+    "coimbatore",
+    "trivandrum",
+    "thiruvananthapuram",
+    "karnataka",
+    "maharashtra",
+    "telangana",
+    "tamil nadu",
+)
 _LOCATION_INDIA_RE = re.compile(
-    r"\bindia\b|\bbengaluru\b|\bbangalore\b|\bmumbai\b|\bdelhi\b|\bnew delhi\b|"
-    r"\bhyderabad\b|\bpune\b|\bchennai\b|\bgurgaon\b|\bgurugram\b|\bnoida\b|"
-    r"\bkolkata\b|\bahmedabad\b|\bkochi\b|\bjaipur\b|\bchandigarh\b|\bindore\b|"
-    r"\bcoimbatore\b|\btrivandrum\b|\bthiruvananthapuram\b|\bkarnataka\b|"
-    r"\bmaharashtra\b|\btelangana\b|\btamil nadu\b|"
+    r"\b(?:" + "|".join(re.escape(token) for token in _INDIA_LOCATION_TOKENS) + r")\b|"
     r"\bindian standard time\b|(?:gmt|utc)\s*\+\s*5:?30",
     re.I,
 )
@@ -445,12 +495,16 @@ _EXP_SENIOR_RE = re.compile(
     r"\barchitect\b|\bhead\s+of\b|\bdirector\b|\bvp\b|\bvice\s+president\b",
     re.I,
 )
-_EXP_ENTRY_TITLE_RE = re.compile(
-    r"\bjunior\b|\bjr(?![A-Za-z0-9])|\bentry[- ]level\b|\bnew\s+grad(?:uate)?\b|"
-    r"\bfreshers?\b|\bassociate\b|\bearly[- ]career\b|"
+_EXP_FRESHER_TITLE_RE = re.compile(
+    r"\bfreshers?\b|\bnew\s+grad(?:uate)?\b|"
     r"\buniversity\s+grad(?:uate)?\b|\bcollege\s+grad(?:uate)?\b|"
     r"\bgraduate\s+(?:software|engineer|developer|analyst|data|product)\b|"
-    r"\btrainee\b|\brotational\b|"
+    r"\btrainee\b",
+    re.I,
+)
+_EXP_ENTRY_TITLE_RE = re.compile(
+    r"\bjunior\b|\bjr(?![A-Za-z0-9])|\bentry[- ]level\b|"
+    r"\bassociate\b|\bearly[- ]career\b|\brotational\b|"
     r"\b(?:software|backend|frontend|fullstack|full-stack|data|platform)\s+"
     r"(?:engineer|developer)\s+(?:i|1)\b|"
     r"\bswe\s*[- ]?(?:i|1)\b|\bsde\s*[- ]?(?:i|1)\b|\bl3\b",
@@ -458,12 +512,13 @@ _EXP_ENTRY_TITLE_RE = re.compile(
 )
 _EXP_MID_TITLE_RE = re.compile(r"\bmid[- ]?level\b", re.I)
 
-_EXP_ENTRY_DESC_RE = re.compile(
+_EXP_FRESHER_DESC_RE = re.compile(
     r"\bno\s+(?:prior\s+|previous\s+)?experience(?:\s+(?:required|needed|necessary))?\b|"
-    r"\bnew\s+grad(?:uate)?s?\b|\bfreshers?\b|\bentry[- ]level\b|"
-    r"\bearly[- ]career\b|\buniversity\s+grad(?:uate)?\b|\brecent\s+grad(?:uate)?\b",
+    r"\bnew\s+grad(?:uate)?s?\b|\bfreshers?\b|"
+    r"\buniversity\s+grad(?:uate)?\b|\brecent\s+grad(?:uate)?\b",
     re.I,
 )
+_EXP_ENTRY_DESC_RE = re.compile(r"\bentry[- ]level\b|\bearly[- ]career\b", re.I)
 _EXP_NEGATED_ENTRY_RE = re.compile(r"\b(?:not|no)\s+(?:an?\s+)?(?:entry[- ]level|new\s+grad)\b", re.I)
 _EXP_COMPANY_AGE_RE = re.compile(
     r"\b(?:founded|established|started|launched|created|built|incorporated|operating|"
@@ -486,10 +541,11 @@ _EXP_SINGLE_YEARS_RE = re.compile(
 )
 _EXP_LEVEL_RANK = {
     "unspecified": 0,
-    "entry": 1,
-    "junior_mid": 2,
-    "mid": 3,
-    "senior": 4,
+    "fresher": 1,
+    "entry": 2,
+    "junior_mid": 3,
+    "mid": 4,
+    "senior": 5,
 }
 
 _ROLE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -580,6 +636,15 @@ class TaxonomyResult:
     salary_min: int | None = None
     salary_max: int | None = None
     salary_currency: str | None = None
+    years_min: int | None = None
+    years_max: int | None = None
+    required_skills: list[str] = field(default_factory=list)
+    optional_skills: list[str] = field(default_factory=list)
+    education_req: str = "none"
+    salary_status: str = "unknown"
+    quality_score: int = 70
+    quality_flags: list[str] = field(default_factory=list)
+    source_reliability: int = 70
 
 
 def extract_tags(text: str) -> list[str]:
@@ -710,7 +775,9 @@ def _classify_years(low: int, high: int | None, is_plus: bool) -> str:
     if high is not None:
         if low > high:
             low, high = high, low
-        if low == 0 and high <= 1:
+        if low == 0 and high == 0:
+            return "fresher"
+        if low == 0 and high == 1:
             return "entry"
         if high <= 3:
             return "junior_mid"
@@ -718,8 +785,10 @@ def _classify_years(low: int, high: int | None, is_plus: bool) -> str:
             return "senior"
         return "mid"
     if low == 0:
+        return "fresher"
+    if low == 1:
         return "entry"
-    if low in (1, 2):
+    if low == 2:
         return "junior_mid"
     if low in (3, 4):
         return "mid"
@@ -737,6 +806,8 @@ def detect_experience_level(title: str, description: str = "") -> str:
             return "internship"
         if _EXP_SENIOR_RE.search(clean_title):
             return "senior"
+        if _EXP_FRESHER_TITLE_RE.search(clean_title):
+            return "fresher"
         if _EXP_ENTRY_TITLE_RE.search(clean_title):
             return "entry"
         if _EXP_MID_TITLE_RE.search(clean_title):
@@ -774,17 +845,49 @@ def detect_experience_level(title: str, description: str = "") -> str:
 
     if best == "unspecified":
         desc_no_neg = _EXP_NEGATED_ENTRY_RE.sub(" ", sanitized)
+        if _EXP_FRESHER_DESC_RE.search(desc_no_neg):
+            return "fresher"
         if _EXP_ENTRY_DESC_RE.search(desc_no_neg):
             return "entry"
 
     return best
 
 
+_PRODUCT_TITLE_RE = re.compile(
+    r"\b(?:product manager|product owner|product lead|product designer|"
+    r"associate product manager)\b",
+    re.I,
+)
+_NON_IC_TITLE_RE = re.compile(
+    r"\b(?:"
+    r"engineering manager|program manager|project manager|delivery manager|scrum master|"
+    r"vice president|vp|director|cto|head of|recruiter|talent acquisition|"
+    r"customer success"
+    r")\b",
+    re.I,
+)
+_GENERIC_MANAGER_RE = re.compile(r"\bmanager\b", re.I)
+
+
+def _is_management_title(title: str) -> bool:
+    return bool(_NON_IC_TITLE_RE.search(title) or _GENERIC_MANAGER_RE.search(title))
+
+
 def detect_role_category(title: str, tags: Iterable[str], text: str = "") -> str:
-    haystack = " ".join(part for part in (title, text) if part)
+    clean_title = (title or "").strip()
+    if _PRODUCT_TITLE_RE.search(clean_title):
+        return "product"
+    if _is_management_title(clean_title):
+        return "other"
+    for role, pattern in _ROLE_PATTERNS:
+        if pattern.search(clean_title):
+            if role == "backend" and re.search(r"\bsoftware engineer\b", clean_title, re.I):
+                break
+            return role
+    haystack = " ".join(part for part in (clean_title, text) if part)
     for role, pattern in _ROLE_PATTERNS:
         if pattern.search(haystack):
-            if role == "backend" and re.search(r"\bsoftware engineer\b", title, re.I):
+            if role == "backend" and re.search(r"\bsoftware engineer\b", clean_title, re.I):
                 break
             return role
     tag_set = set(tags)
@@ -892,12 +995,257 @@ def _detect_currency(text: str) -> str | None:
     return None
 
 
+# ---------------------------------------------------------------------------
+# Scraper intelligence extraction (Phase 1)
+# ---------------------------------------------------------------------------
+
+_SOURCE_RELIABILITY: dict[str, int] = {
+    # ATS boards
+    "greenhouse": 92,
+    "lever": 92,
+    "ashby": 92,
+    "workable": 92,
+    "rippling": 92,
+    "recruitee": 92,
+    "smartrecruiters": 92,
+    # YC / HN
+    "yc": 85,
+    "hn": 85,
+    # Simplify / SpeedyApply / VanshB
+    "simplify_newgrad": 82,
+    "simplify_internships": 82,
+    "speedyapply": 82,
+    "vanshb": 82,
+    # Remote job boards
+    "remoteok": 76,
+    "wwr": 76,
+    "remotive": 76,
+    "himalayas": 76,
+}
+
+
+def source_reliability(source: str) -> int:
+    """Return the 0..100 reliability score for a scraper source name."""
+
+    key = (source or "").strip().lower()
+    if key in _SOURCE_RELIABILITY:
+        return _SOURCE_RELIABILITY[key]
+    if key.startswith("simplify_") or key in {"speedyapply", "vanshb"}:
+        return 82
+    if key in {"remoteok", "wwr", "remotive", "himalayas"} or key.startswith("remoteok"):
+        return 76
+    return 70
+
+
+def _extract_years_bounds(text: str) -> tuple[int | None, int | None]:
+    """Extract ``(years_min, years_max)`` from the description.
+
+    Company-age / vesting noise is stripped first, then ``X-Y years`` and
+    ``X years`` / ``X+ years`` patterns are parsed and clamped to 0..25.
+    """
+
+    sanitized = _EXP_COMPANY_AGE_RE.sub(" ", text)
+    bounds: list[tuple[int, int | None]] = []
+
+    def _clamp(value: int) -> int:
+        return max(0, min(25, value))
+
+    for match in _EXP_RANGE_OR_PLUS_RE.finditer(sanitized):
+        low = int(match.group("low"))
+        high_raw = match.group("high")
+        high = int(high_raw) if high_raw is not None else None
+        low_clamped = _clamp(low)
+        high_clamped = _clamp(high) if high is not None else None
+        if high_clamped is not None and high_clamped < low_clamped:
+            low_clamped, high_clamped = high_clamped, low_clamped
+        bounds.append((low_clamped, high_clamped))
+    without_ranges = _EXP_RANGE_OR_PLUS_RE.sub(" ", sanitized)
+    for match in _EXP_SINGLE_YEARS_RE.finditer(without_ranges):
+        if not (match.group("ctx_pre") or match.group("ctx_post")):
+            continue
+        years = _clamp(int(match.group("years")))
+        bounds.append((years, years))
+    if not bounds:
+        return None, None
+    years_min = min(low for low, _ in bounds)
+    highs = [high for _, high in bounds if high is not None]
+    years_max = max(highs) if highs else None
+    return years_min, years_max
+
+
+_REQUIRED_SECTION_HEADS = frozenset(
+    {
+        "required",
+        "required skills",
+        "required qualifications",
+        "qualifications",
+        "must have",
+        "must-have",
+        "what you bring",
+        "requirements",
+        "required experience",
+        "mandatory",
+    }
+)
+_OPTIONAL_SECTION_HEADS = frozenset(
+    {
+        "preferred",
+        "preferred skills",
+        "preferred qualifications",
+        "nice to have",
+        "nice-to-have",
+        "bonus",
+        "good to have",
+        "plus",
+        "optional",
+        "desirable",
+    }
+)
+_HEADING_LINE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9 /+\-]*[\s:]*$")
+
+
+def _is_heading_line(line: str) -> bool:
+    text = line.strip()
+    if ":" not in text:
+        return False
+    return bool(_HEADING_LINE_RE.match(text))
+
+
+def _heading_bucket(line: str) -> str | None:
+    text = line.strip()
+    normalized = re.sub(r"[^A-Za-z0-9 ]", " ", text)
+    normalized = " ".join(normalized.lower().split())
+    if normalized in _REQUIRED_SECTION_HEADS:
+        return "required"
+    if normalized in _OPTIONAL_SECTION_HEADS:
+        return "optional"
+    return None
+
+
+_SECTION_HEADING_RE = re.compile(
+    r"(?i)\b(?P<head>required|required skills|required qualifications|qualifications|"
+    r"must have|must-have|what you bring|requirements|required experience|mandatory|"
+    r"preferred|preferred skills|nice to have|nice-to-have|bonus|good to have|plus|optional|desirable)"
+    r"\s*:"
+)
+
+
+def _normalize_jd_section_text(text: str) -> str:
+    """Move inline section headings onto their own lines."""
+
+    return _SECTION_HEADING_RE.sub(lambda match: "\n" + match.group(0), text)
+
+
+def _split_jd_sections(text: str) -> tuple[list[str], list[str]]:
+    """Split JD body lines into required/optional section buckets."""
+
+    required: list[str] = []
+    optional: list[str] = []
+    current: str | None = None
+    for line in _normalize_jd_section_text(text).splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if _is_heading_line(stripped):
+            current = _heading_bucket(stripped)
+            continue
+        if current == "required":
+            required.append(stripped)
+        elif current == "optional":
+            optional.append(stripped)
+    return required, optional
+
+
+_ENROLLED_RE = re.compile(
+    r"\b(?:intern|internship|interns|co-?op|apprentice|currently\s+pursuing|"
+    r"currently\s+enrolled|final\s+year|\bstudent\b|b\.?\s?tech\s+student|cse\s+student)\b",
+    re.I,
+)
+_MASTERS_RE = re.compile(r"\b(?:ms|mtech|phd|ph\.?\s?d)\b", re.I)
+_BACHELORS_RE = re.compile(r"\b(?:bs|btech|bachelor)\b", re.I)
+
+
+def _detect_education_req(text: str) -> str:
+    if _ENROLLED_RE.search(text):
+        return "enrolled_student"
+    if _MASTERS_RE.search(text):
+        return "masters"
+    if _BACHELORS_RE.search(text):
+        return "bachelors"
+    return "none"
+
+
+_UNPAID_RE = re.compile(r"\b(?:unpaid|volunteer|uncompensated|academic\s+credit)\b", re.I)
+_SUSPICIOUS_RE = re.compile(
+    r"\b(?:pay\s*(?:to|for)?\s*apply|application\s+fee|registration\s+fee|"
+    r"pay\s+a?\s*fee|pay\s+deposit|deposit|paywall|telegram|scam)\b",
+    re.I,
+)
+_GENERIC_TITLE_SET = frozenset(
+    {
+        "engineer",
+        "developer",
+        "software engineer",
+        "job",
+        "position",
+        "application",
+        "opening",
+        "role",
+        "any",
+        "n/a",
+    }
+)
+
+
+def _is_generic_title(title: str) -> bool:
+    text = re.sub(r"[^a-z ]", " ", (title or "").lower())
+    text = " ".join(text.split())
+    return text in _GENERIC_TITLE_SET
+
+
+def _detect_salary_status(text: str) -> str:
+    if _UNPAID_RE.search(text):
+        return "unpaid"
+    min_value, _, _ = parse_salary(text)
+    if min_value is not None:
+        return "listed"
+    return "unknown"
+
+
+def _compute_quality(
+    description: str,
+    title: str,
+    *,
+    tags: list[str],
+    salary_status: str,
+) -> tuple[int, list[str]]:
+    flags: list[str] = []
+    if len((description or "").strip()) < 120:
+        flags.append("short_description")
+    if salary_status == "unpaid":
+        flags.append("unpaid")
+    if _SUSPICIOUS_RE.search(description or "") or _SUSPICIOUS_RE.search(title or ""):
+        flags.append("suspicious_fee")
+    if _is_generic_title(title):
+        flags.append("generic_title")
+    if not tags:
+        flags.append("no_tech_tags")
+    score = 100
+    for flag in flags:
+        if flag == "suspicious_fee":
+            score -= 30
+        else:
+            score -= 20
+    return max(0, min(100, score)), flags
+
+
 def analyze(
     *,
     title: str,
     location: str = "",
     description: str = "",
     base_tags: Iterable[str] | None = None,
+    source: str = "",
 ) -> TaxonomyResult:
     tag_text = " ".join(part for part in (title, description) if part)
     tags = set(extract_tags(tag_text))
@@ -908,6 +1256,15 @@ def analyze(
     ordered = sorted(tags)
     mode_text = " ".join(part for part in (title, location, description) if part)
     salary_min, salary_max, salary_currency = parse_salary(mode_text)
+    years_min, years_max = _extract_years_bounds(description)
+    required_lines, optional_lines = _split_jd_sections(description)
+    required_skills = extract_tags("\n".join(required_lines))
+    optional_skills = extract_tags("\n".join(optional_lines))
+    education_req = _detect_education_req(mode_text)
+    salary_status = _detect_salary_status(mode_text)
+    quality_score, quality_flags = _compute_quality(
+        description, title, tags=ordered, salary_status=salary_status
+    )
     return TaxonomyResult(
         tags=ordered,
         work_mode=detect_work_mode(description, title=title, location=location),
@@ -917,4 +1274,13 @@ def analyze(
         salary_min=salary_min,
         salary_max=salary_max,
         salary_currency=salary_currency,
+        years_min=years_min,
+        years_max=years_max,
+        required_skills=required_skills,
+        optional_skills=optional_skills,
+        education_req=education_req,
+        salary_status=salary_status,
+        quality_score=quality_score,
+        quality_flags=quality_flags,
+        source_reliability=source_reliability(source),
     )

@@ -126,6 +126,11 @@ def test_to_record_and_to_payload_include_experience_level() -> None:
         "first_seen_at",
         "last_seen_at",
         "is_active",
+        "canonical_key",
+        "years_min",
+        "years_max",
+        "quality_score",
+        "intelligence_json",
     }
     assert set(record) == expected
     assert "description_key" not in CONTENT_HASH_FIELDS

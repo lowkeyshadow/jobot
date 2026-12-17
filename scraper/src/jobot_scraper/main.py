@@ -29,6 +29,7 @@ from .adapters import (
     WorkableAdapter,
     YCombinatorAdapter,
 )
+from .dedupe import dedupe_jobs
 from .diff_sync import (
     DEFAULT_CHUNK_SIZE,
     DEFAULT_EXPIRE_DAYS,
@@ -311,7 +312,7 @@ def collect_jobs(
             errors.append(f"{result.key}: {result.error}")
         for job in result.jobs:
             by_id.setdefault(job.id, job)
-    jobs = list(by_id.values())
+    jobs = dedupe_jobs(list(by_id.values()))
     if limit and limit > 0:
         jobs = jobs[:limit]
     return jobs, statuses, errors

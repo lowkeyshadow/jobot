@@ -53,6 +53,7 @@ RoleCategory = Literal[
 ]
 ExperienceLevel = Literal[
     "internship",
+    "fresher",
     "entry",
     "junior_mid",
     "mid",
@@ -92,6 +93,11 @@ CONTENT_HASH_FIELDS = (
     "source_url",
     "description_snippet",
     "description_html",
+    "canonical_key",
+    "years_min",
+    "years_max",
+    "quality_score",
+    "intelligence_json",
 )
 
 
@@ -178,6 +184,62 @@ def deterministic_id(source: str, url: str) -> str:
     return digest[:24]
 
 
+_COMPANY_SUFFIXES = frozenset({"inc", "llc", "ltd", "pvt", "technologies", "labs", "corp"})
+
+
+def _normalize_company_name(company: str) -> str:
+    tokens = [token.rstrip(".") for token in (company or "").split()]
+    tokens = [token for token in tokens if token]
+    while len(tokens) > 1 and tokens[-1].lower() in _COMPANY_SUFFIXES:
+        tokens.pop()
+    return " ".join(tokens)
+
+
+def _strip_title_brackets(title: str) -> str:
+    cleaned = re.sub(r"\[[^\]]*\]", " ", title or "")
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" ()")
+    return cleaned
+
+
+def _bucket_token(value: str) -> str:
+    cleaned = re.sub(r"[^a-z0-9]+", " ", (value or "").strip().lower())
+    return " ".join(cleaned.split())
+
+
+def _location_bucket(location: str, region: str) -> str:
+    if location:
+        detected = taxonomy.detect_region(location)
+        if detected and detected != "global":
+            return detected
+    location_key = _bucket_token(location)
+    if location_key:
+        return location_key
+    return _bucket_token(region) or "global"
+
+
+def compute_canonical_key(
+    company: str,
+    title: str,
+    location: str,
+    work_mode: str,
+    region: str,
+    apply_url: str = "",
+) -> str:
+    """Build a stable cross-source key from company, title, and location buckets."""
+
+    company_key = _normalize_company_name(company)
+    title_key = _strip_title_brackets(title)
+    location_key = _location_bucket(location or "", region or "")
+    region_key = _bucket_token(region) or "global"
+    mode_key = _bucket_token(work_mode) or "unknown"
+    parts = [
+        part
+        for part in (company_key, title_key, location_key, region_key, mode_key)
+        if part
+    ]
+    return "|".join(parts) if parts else "unknown"
+
+
 def _normalize_tags(tags: Any) -> list[str]:
     if not tags:
         return []
@@ -221,11 +283,29 @@ class NormalizedJob(BaseModel):
     first_seen_at: str
     last_seen_at: str
     is_active: bool = True
+    canonical_key: str = ""
+    years_min: int | None = None
+    years_max: int | None = None
+    quality_score: int = 70
+    intelligence_json: str = "{}"
 
     @field_validator("tags", mode="before")
     @classmethod
     def _validate_tags(cls, value: Any) -> list[str]:
         return _normalize_tags(value)
+
+    @field_validator("years_min", "years_max")
+    @classmethod
+    def _validate_years(cls, value: int | None) -> int | None:
+        if value is None:
+            return None
+        parsed = int(value)
+        return max(0, min(25, parsed))
+
+    @field_validator("quality_score")
+    @classmethod
+    def _validate_quality(cls, value: int) -> int:
+        return max(0, min(100, int(value)))
 
     @field_validator("description_snippet")
     @classmethod
@@ -335,6 +415,7 @@ class NormalizedJob(BaseModel):
             location=location,
             description=text,
             base_tags=tags,
+            source=source,
         )
 
         resolved_source_url = canonicalize_url(source_url)
@@ -360,6 +441,26 @@ class NormalizedJob(BaseModel):
         if resolved_currency:
             resolved_currency = resolved_currency[:8]
 
+        resolved_work_mode = work_mode or analysis.work_mode
+        resolved_region = region or analysis.region
+        canonical_key = compute_canonical_key(
+            company=company,
+            title=title,
+            location=location,
+            work_mode=resolved_work_mode,
+            region=resolved_region,
+            apply_url=resolved_apply,
+        )
+        intelligence = {
+            "reqSkills": analysis.required_skills,
+            "optSkills": analysis.optional_skills,
+            "edu": analysis.education_req,
+            "salaryStatus": analysis.salary_status,
+            "sourceReliability": analysis.source_reliability,
+            "flags": analysis.quality_flags,
+        }
+        intelligence_json = json.dumps(intelligence, separators=(",", ":"))
+
         draft = cls(
             id=deterministic_id(source, resolved_apply),
             content_hash="0" * 64,
@@ -369,8 +470,8 @@ class NormalizedJob(BaseModel):
             company_slug=company_slug[:250],
             title=(title.strip() or "Untitled role")[:500],
             location=((location or "Remote").strip())[:250],
-            work_mode=work_mode or analysis.work_mode,
-            region=region or analysis.region,
+            work_mode=resolved_work_mode,
+            region=resolved_region,
             role_category=role_category or analysis.role_category,
             experience_level=experience_level or analysis.experience_level,
             tags=merged_tags,
@@ -385,5 +486,10 @@ class NormalizedJob(BaseModel):
             first_seen_at=iso_now,
             last_seen_at=iso_now,
             is_active=True,
+            canonical_key=canonical_key,
+            years_min=analysis.years_min,
+            years_max=analysis.years_max,
+            quality_score=analysis.quality_score,
+            intelligence_json=intelligence_json,
         )
         return draft.model_copy(update={"content_hash": draft.compute_content_hash()})

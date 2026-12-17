@@ -30,7 +30,14 @@
     { "token": "pinterest", "label": "Pinterest" },
     { "token": "twilio", "label": "Twilio" },
     { "token": "dropbox", "label": "Dropbox" },
-    { "token": "cockroachlabs", "label": "Cockroach Labs" }
+    { "token": "cockroachlabs", "label": "Cockroach Labs" },
+    { "token": "postman", "label": "Postman" },
+    { "token": "browserstack", "label": "BrowserStack" },
+    { "token": "freshworks", "label": "Freshworks" },
+    { "token": "chargebee", "label": "Chargebee" },
+    { "token": "appsmith", "label": "Appsmith" },
+    { "token": "hasura", "label": "Hasura" },
+    { "token": "automattic", "label": "Automattic" }
   ],
   "lever": [
     { "token": "palantir", "label": "Palantir" },
