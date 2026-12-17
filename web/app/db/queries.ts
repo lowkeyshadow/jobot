@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, lt, sql, type SQL } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import { drizzle, type DrizzleD1Database } from "drizzle-orm/d1";
 import * as schema from "./schema";
@@ -22,6 +22,7 @@ const SAFE_BOUND_PARAMS = 90;
 const JOB_INSERT_CHUNK_SIZE = Math.floor(SAFE_BOUND_PARAMS / JOB_COLUMNS_PER_ROW);
 const EXPIRE_CHUNK_SIZE = 80;
 const BATCH_STATEMENT_LIMIT = 25;
+const PRUNE_LIMIT = 50;
 
 export type Database = DrizzleD1Database<typeof schema>;
 
@@ -153,34 +154,73 @@ export async function queryJobs(
     );
   }
 
+  const isCompletelyUnfiltered =
+    !input.q &&
+    !input.mode &&
+    !input.role &&
+    !input.region &&
+    !input.exp &&
+    input.tags.length === 0 &&
+    !input.days &&
+    !input.salaryOnly &&
+    !input.source &&
+    !options.excludeHiddenForUserId &&
+    !useInterests;
+
   const where = and(...conditions);
   const offset = (input.page - 1) * input.pageSize;
 
-  const [rows, countRows] = await Promise.all([
-    db
-      .select()
-      .from(jobs)
-      .where(where)
-      .orderBy(
-        ...(input.sort === "newest"
-          ? [desc(jobs.postedAt), desc(jobs.id)]
-          : [
-              asc(
-                sql`CASE jobs.work_mode WHEN 'remote' THEN 0 WHEN 'hybrid' THEN 1 WHEN 'unknown' THEN 2 ELSE 3 END`,
-              ),
-              desc(jobs.postedAt),
-              desc(jobs.id),
-            ]),
-      )
-      .limit(input.pageSize)
-      .offset(offset),
-    db
-      .select({ count: sql<number>`count(*)` })
-      .from(jobs)
-      .where(where),
-  ]);
+  const rowsQuery = db
+    .select()
+    .from(jobs)
+    .where(where)
+    .orderBy(
+      ...(input.sort === "newest"
+        ? [desc(jobs.postedAt), desc(jobs.id)]
+        : [
+            asc(
+              sql`CASE jobs.work_mode WHEN 'remote' THEN 0 WHEN 'hybrid' THEN 1 WHEN 'unknown' THEN 2 ELSE 3 END`,
+            ),
+            desc(jobs.postedAt),
+            desc(jobs.id),
+          ]),
+    )
+    .limit(input.pageSize)
+    .offset(offset);
 
-  const total = Number(countRows[0]?.count ?? 0);
+  const countQuery = isCompletelyUnfiltered
+    ? db
+        .select({
+          total: sql<number>`coalesce(sum(${sources.activeCount}), 0)`,
+        })
+        .from(sources)
+    : db
+        .select({ count: sql<number>`count(*)` })
+        .from(jobs)
+        .where(where);
+
+  const [rows, countRows] = await Promise.all([rowsQuery, countQuery]);
+
+  const countRow = countRows[0] as
+    | { total?: number; count?: number }
+    | undefined;
+  let total: number;
+  if (isCompletelyUnfiltered) {
+    const summedTotal = Number(countRow?.total ?? 0);
+    if (summedTotal > 0) {
+      total = summedTotal;
+    } else if (rows.length > 0) {
+      const fallbackRows = await db
+        .select({ count: sql<number>`count(*)` })
+        .from(jobs)
+        .where(where);
+      total = Number(fallbackRows[0]?.count ?? 0);
+    } else {
+      total = 0;
+    }
+  } else {
+    total = Number(countRow?.count ?? 0);
+  }
   const totalPages = Math.max(1, Math.ceil(total / input.pageSize));
 
   return {
@@ -329,6 +369,8 @@ export interface IngestApplyResult {
   jobs_upserted: number;
   jobs_expired: number;
   sources_updated: number;
+  rows_written: number;
+  jobs_pruned: number;
   run_recorded: boolean;
   applied_at: string;
 }
@@ -339,6 +381,22 @@ export async function applyIngestBatch(
 ): Promise<IngestApplyResult> {
   const appliedAt = new Date().toISOString();
   const statements: BatchItem<"sqlite">[] = [];
+  let pruneStatementIndex: number | null = null;
+
+  if (payload.prune_before) {
+    statements.push(
+      db
+        .delete(jobs)
+        .where(
+          and(
+            eq(jobs.isActive, false),
+            lt(jobs.lastSeenAt, payload.prune_before),
+            sql`rowid IN (SELECT rowid FROM jobs WHERE is_active = 0 AND last_seen_at < ${payload.prune_before} LIMIT ${PRUNE_LIMIT})`,
+          ),
+        ),
+    );
+    pruneStatementIndex = statements.length - 1;
+  }
 
   for (const chunk of chunkArray(payload.jobs, JOB_INSERT_CHUNK_SIZE)) {
     statements.push(
@@ -369,6 +427,7 @@ export async function applyIngestBatch(
             sourceUrl: sql`excluded.source_url`,
             descriptionSnippet: sql`excluded.description_snippet`,
             descriptionHtml: sql`excluded.description_html`,
+            descriptionKey: sql`excluded.description_key`,
             postedAt: sql`excluded.posted_at`,
             lastSeenAt: sql`excluded.last_seen_at`,
             isActive: sql`excluded.is_active`,
@@ -406,19 +465,57 @@ export async function applyIngestBatch(
     );
   }
 
+  const batchResults: unknown[] = [];
   for (const batch of chunkArray(statements, BATCH_STATEMENT_LIMIT)) {
-    await db.batch(
+    const results = await db.batch(
       batch as [BatchItem<"sqlite">, ...BatchItem<"sqlite">[]],
     );
+    for (const result of results) {
+      batchResults.push(result);
+    }
+  }
+
+  let rowsWritten = 0;
+  let jobsPruned = 0;
+  for (let index = 0; index < batchResults.length; index += 1) {
+    const written = extractRowsWritten(batchResults[index]);
+    rowsWritten += written;
+    if (index === pruneStatementIndex) {
+      jobsPruned = extractChanges(batchResults[index]);
+    }
   }
 
   return {
     jobs_upserted: payload.jobs.length,
     jobs_expired: payload.expire_ids.length,
     sources_updated: payload.source_stats.length,
+    rows_written: rowsWritten,
+    jobs_pruned: jobsPruned,
     run_recorded: Boolean(payload.run),
     applied_at: appliedAt,
   };
+}
+
+function extractRowsWritten(result: unknown): number {
+  if (!result || typeof result !== "object") {
+    return 0;
+  }
+  const meta = (result as { meta?: { rows_written?: unknown } }).meta;
+  if (!meta || typeof meta.rows_written !== "number") {
+    return 0;
+  }
+  return meta.rows_written;
+}
+
+function extractChanges(result: unknown): number {
+  if (!result || typeof result !== "object") {
+    return 0;
+  }
+  const meta = (result as { meta?: { changes?: unknown } }).meta;
+  if (!meta || typeof meta.changes !== "number") {
+    return 0;
+  }
+  return meta.changes;
 }
 
 function upsertSource(db: Database, sourceStat: SourceStat) {
@@ -437,6 +534,11 @@ function upsertSource(db: Database, sourceStat: SourceStat) {
     })
     .onConflictDoUpdate({
       target: sources.key,
+      setWhere: sql`excluded.enabled != sources.enabled
+        OR excluded.etag IS NOT sources.etag
+        OR excluded.last_status != sources.last_status
+        OR excluded.last_error IS NOT sources.last_error
+        OR excluded.active_count != sources.active_count`,
       set: {
         adapter: sql`excluded.adapter`,
         label: sql`excluded.label`,
@@ -473,6 +575,7 @@ function toJobRow(job: IngestJob): NewJobRow {
     sourceUrl: job.source_url,
     descriptionSnippet: job.description_snippet,
     descriptionHtml: job.description_html,
+    descriptionKey: job.description_key,
     postedAt: job.posted_at,
     firstSeenAt: job.first_seen_at,
     lastSeenAt: job.last_seen_at,

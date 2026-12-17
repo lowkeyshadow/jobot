@@ -1,6 +1,7 @@
 import { applyIngestBatch, getDb } from "../db/queries";
 import { verifyIngestAuth } from "../lib/auth";
 import { ingestPayloadSchema } from "../lib/validation";
+import { purgeEdgeCache } from "../lib/edgeCache";
 import type { Route } from "./+types/api.ingest";
 
 const NO_STORE = { "cache-control": "no-store" } as const;
@@ -48,6 +49,8 @@ export async function action({ request, context }: Route.ActionArgs) {
 
   try {
     const result = await applyIngestBatch(getDb(env.DB), parsed.data);
+    const ctx = context.cloudflare.ctx;
+    ctx.waitUntil(purgeEdgeCache(["/", "/api/jobs"]));
 
     return Response.json(
       { ok: true, ...result },

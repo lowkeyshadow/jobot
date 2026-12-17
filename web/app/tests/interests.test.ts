@@ -50,6 +50,7 @@ function makeJob(overrides: Partial<JobRow> = {}): JobRow {
     sourceUrl: "",
     descriptionSnippet: "Build distributed systems",
     descriptionHtml: "",
+    descriptionKey: "",
     postedAt: isoAt(FIXED_NOW, 31 * DAY_MS),
     firstSeenAt: isoAt(FIXED_NOW, 30 * DAY_MS),
     lastSeenAt: isoAt(FIXED_NOW, 30 * DAY_MS),

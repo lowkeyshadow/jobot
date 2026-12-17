@@ -1,0 +1,1 @@
+ALTER TABLE jobs ADD COLUMN description_key TEXT NOT NULL DEFAULT "";

@@ -90,6 +90,7 @@ export const ingestJobSchema = z
     source_url: z.string().max(2048).default(""),
     description_snippet: z.string().max(360).default(""),
     description_html: z.string().max(20_000).default(""),
+    description_key: z.string().max(512).default(""),
     posted_at: isoDateTime,
     first_seen_at: isoDateTime,
     last_seen_at: isoDateTime,
@@ -133,6 +134,7 @@ export const ingestPayloadSchema = z.object({
   jobs: z.array(ingestJobSchema).max(500).default([]),
   expire_ids: z.array(z.string().min(1).max(64)).max(5000).default([]),
   source_stats: z.array(sourceStatSchema).max(200).default([]),
+  prune_before: isoDateTime.optional(),
   run: ingestRunSchema.optional(),
 });
 

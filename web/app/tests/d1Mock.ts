@@ -10,6 +10,7 @@ const MIGRATION_PATHS = [
   "0005_mcp_oauth.sql",
   "0006_ingest_efficiency.sql",
   "0007_perf_indexes.sql",
+  "0008_r2_descriptions.sql",
 ].map((name) =>
   fileURLToPath(new URL(`../../migrations/${name}`, import.meta.url)),
 );
@@ -25,7 +26,7 @@ export interface D1Mock {
 class MockPreparedStatement {
   constructor(
     private readonly db: DatabaseSync,
-    private readonly sql: string,
+    readonly sql: string,
     private readonly params: unknown[] = [],
     private readonly counter: { value: number },
   ) {}
@@ -107,7 +108,25 @@ export function createD1Mock(): D1Mock {
       batchSizes.push(statements.length);
       const results = [];
       for (const statement of statements) {
-        results.push(await statement.all());
+        if (/^\s*(SELECT|WITH)\b/i.test(statement.sql)) {
+          const { results: rows } = await statement.all();
+          results.push({
+            results: rows,
+            success: true,
+            meta: { rows_written: 0, changes: 0 },
+          });
+        } else {
+          const { meta } = await statement.run();
+          results.push({
+            results: [],
+            success: true,
+            meta: {
+              rows_written: meta.changes,
+              changes: meta.changes,
+              last_row_id: meta.last_row_id,
+            },
+          });
+        }
       }
       return results;
     },

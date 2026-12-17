@@ -8,6 +8,7 @@ export default [
   route("api/ingest/state", "routes/api.ingest.state.ts"),
   route("api/ingest", "routes/api.ingest.ts"),
   route("api/jobs", "routes/api.jobs.ts"),
+  route("api/job-description", "routes/api.job-description.ts"),
   route("api/account/sync", "routes/api.account.sync.ts"),
   route("api/oauth/pending-info", "routes/api.oauth.pending-info.ts"),
   route("api/oauth/approve", "routes/api.oauth.approve.ts"),

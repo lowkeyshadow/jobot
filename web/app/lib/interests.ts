@@ -294,6 +294,7 @@ function slimJobColumns() {
     applyUrl: jobs.applyUrl,
     sourceUrl: jobs.sourceUrl,
     descriptionSnippet: jobs.descriptionSnippet,
+    descriptionKey: jobs.descriptionKey,
     postedAt: jobs.postedAt,
     firstSeenAt: jobs.firstSeenAt,
     lastSeenAt: jobs.lastSeenAt,

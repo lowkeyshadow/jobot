@@ -42,10 +42,8 @@ const REQUIRED_INDEXES = [
   "idx_jobs_source_active",
   "idx_jobs_last_seen",
   "idx_jobs_active_first_seen",
-  "idx_jobs_company_first_seen",
   "idx_jobs_active_remote_first",
   "idx_jobs_company_lower_first_seen",
-  "idx_jobs_active_company_lower",
   "idx_jobs_active_company_slug_lower",
   "idx_ingest_runs_started",
   "idx_oauth_accounts_user",
@@ -121,10 +119,14 @@ function extractTables(sql) {
 function extractIndexes(sql) {
   const indexes = new Set();
   const re =
-    /CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?(\w+)/gi;
+    /(CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?|DROP\s+INDEX\s+(?:IF\s+EXISTS\s+)?)(\w+)/gi;
   let match;
   while ((match = re.exec(stripComments(sql))) !== null) {
-    indexes.add(match[1]);
+    if (match[1].toUpperCase().startsWith("DROP")) {
+      indexes.delete(match[2]);
+    } else {
+      indexes.add(match[2]);
+    }
   }
   return indexes;
 }

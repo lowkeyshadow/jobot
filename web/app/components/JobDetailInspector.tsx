@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { JobRow } from "../db/schema";
 import {
   formatExperienceLabel,
@@ -18,6 +18,8 @@ interface JobDetailInspectorProps {
   onToggleHide: (id: string) => void;
 }
 
+const descriptionCache = new Map<string, string>();
+
 export function JobDetailInspector({
   job,
   open,
@@ -31,6 +33,59 @@ export function JobDetailInspector({
     () => (job ? sanitizeHtml(job.descriptionHtml) : ""),
     [job],
   );
+
+  const [r2Description, setR2Description] = useState<string | null>(null);
+
+  const r2DescriptionHtml = useMemo(
+    () => (r2Description ? sanitizeHtml(r2Description) : ""),
+    [r2Description],
+  );
+  const effectiveDescription = safeDescription || r2DescriptionHtml;
+
+  const descriptionFetchId =
+    job && !job.descriptionHtml && job.descriptionKey
+      ? job.id
+      : null;
+
+  useEffect(() => {
+    if (!descriptionFetchId) {
+      setR2Description(null);
+      return;
+    }
+    let cancelled = false;
+    const cached = descriptionCache.get(descriptionFetchId);
+    if (cached !== undefined) {
+      setR2Description(cached);
+      return;
+    }
+    setR2Description(null);
+    fetch(
+      `/api/job-description?id=${encodeURIComponent(descriptionFetchId)}`,
+    )
+      .then(async (response) => {
+        if (!response.ok) {
+          throw new Error(`description fetch failed: ${response.status}`);
+        }
+        const data = (await response.json()) as {
+          description_html?: unknown;
+        };
+        if (cancelled || typeof data.description_html !== "string") {
+          return;
+        }
+        const descriptionHtml = data.description_html;
+        descriptionCache.set(descriptionFetchId, descriptionHtml);
+        setR2Description(descriptionHtml);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setR2Description(null);
+        }
+      })
+    return () => {
+      cancelled = true;
+    };
+  }, [descriptionFetchId]);
+
   const attributionUrl = job
     ? job.sourceUrl || job.applyUrl
     : undefined;
@@ -178,10 +233,10 @@ export function JobDetailInspector({
               <h3 className="font-mono text-[10px] uppercase tracking-[0.2em] text-muted">
                 Description
               </h3>
-              {safeDescription ? (
+              {effectiveDescription ? (
                 <div
                   className="mt-2 space-y-2 text-sm leading-relaxed text-body [&_a]:text-accent [&_a]:underline [&_a]:underline-offset-2 [&_blockquote]:border-l [&_blockquote]:border-hairline-strong [&_blockquote]:pl-3 [&_blockquote]:text-muted [&_code]:rounded [&_code]:bg-surface-2 [&_code]:px-1 [&_code]:font-mono [&_h1]:text-base [&_h1]:font-semibold [&_h1]:text-heading [&_h2]:text-sm [&_h2]:font-semibold [&_h2]:text-heading [&_h3]:text-sm [&_h3]:font-semibold [&_h3]:text-heading [&_li]:mb-1 [&_ol]:list-decimal [&_ol]:pl-4 [&_p]:mb-2 [&_pre]:overflow-x-auto [&_pre]:rounded [&_pre]:bg-surface-2 [&_pre]:p-2 [&_pre]:font-mono [&_ul]:list-disc [&_ul]:pl-4"
-                  dangerouslySetInnerHTML={{ __html: safeDescription }}
+                  dangerouslySetInnerHTML={{ __html: effectiveDescription }}
                 />
               ) : (
                 <p className="mt-2 text-sm leading-relaxed text-body">

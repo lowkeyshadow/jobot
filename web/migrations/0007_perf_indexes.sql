@@ -13,10 +13,7 @@ CREATE INDEX IF NOT EXISTS idx_jobs_company_lower_first_seen ON jobs (
   first_seen_at
 );
 
-CREATE INDEX IF NOT EXISTS idx_jobs_active_company_lower ON jobs (
-  is_active,
-  lower(company)
-);
+DROP INDEX IF EXISTS idx_jobs_company_first_seen;
 
 CREATE INDEX IF NOT EXISTS idx_jobs_active_company_slug_lower ON jobs (
   is_active,

@@ -1,5 +1,11 @@
 import { createRequestHandler } from "react-router";
 import { handleMcpOrOAuthRequest } from "../app/lib/mcp/handler";
+import {
+  EDGE_CACHE_CONTROL,
+  isEdgeCacheableRequest,
+  matchEdgeCache,
+  putEdgeCache,
+} from "../app/lib/edgeCache";
 
 declare module "react-router" {
   export interface AppLoadContext {
@@ -52,15 +58,46 @@ async function dispatchScrapeWorkflow(env: Env): Promise<void> {
   }
 }
 
+async function handleRequest(
+  request: Request,
+  env: Env,
+  ctx: ExecutionContext,
+) {
+  const mcpResponse = await handleMcpOrOAuthRequest(request, env, ctx);
+  if (mcpResponse) {
+    return mcpResponse;
+  }
+  return requestHandler(request, {
+    cloudflare: { env, ctx },
+  });
+}
+
 export default {
   async fetch(request, env, ctx) {
-    const mcpResponse = await handleMcpOrOAuthRequest(request, env, ctx);
-    if (mcpResponse) {
-      return mcpResponse;
+    if (isEdgeCacheableRequest(request)) {
+      const cached = await matchEdgeCache(request);
+      if (cached) {
+        return cached;
+      }
     }
-    return requestHandler(request, {
-      cloudflare: { env, ctx },
-    });
+    const response = await handleRequest(request, env, ctx);
+    if (
+      isEdgeCacheableRequest(request) &&
+      response &&
+      response.status === 200 &&
+      !response.headers.has("set-cookie")
+    ) {
+      const headers = new Headers(response.headers);
+      headers.set("cache-control", EDGE_CACHE_CONTROL);
+      const cacheable = new Response(response.body, {
+        status: response.status,
+        statusText: response.statusText,
+        headers,
+      });
+      ctx.waitUntil(putEdgeCache(request, cacheable.clone()));
+      return cacheable;
+    }
+    return response;
   },
   async scheduled(_controller, env, ctx) {
     ctx.waitUntil(dispatchScrapeWorkflow(env));

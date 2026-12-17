@@ -23,12 +23,13 @@ CREATE TABLE IF NOT EXISTS jobs (
   apply_url TEXT NOT NULL,
   source_url TEXT NOT NULL DEFAULT '',              -- Attribution URL (required by RemoteOK/WWR)
   description_snippet TEXT NOT NULL DEFAULT '',     -- Clean plain-text excerpt (<= 360 chars)
-  description_html TEXT NOT NULL DEFAULT '',        -- Sanitized HTML/text for Inspector drawer
+  description_html TEXT NOT NULL DEFAULT '',        -- Sanitized HTML/text for Inspector drawer (inline fallback)
   posted_at TEXT NOT NULL,                          -- ISO-8601 UTC timestamp
   first_seen_at TEXT NOT NULL,                      -- ISO-8601 UTC timestamp
   last_seen_at TEXT NOT NULL,                       -- ISO-8601 UTC timestamp
   is_active INTEGER NOT NULL DEFAULT 1,             -- 1 = active, 0 = expired (>14d unseen)
-  experience_level TEXT NOT NULL DEFAULT 'unspecified' -- internship | entry | junior_mid | mid | senior | unspecified
+  experience_level TEXT NOT NULL DEFAULT 'unspecified', -- internship | entry | junior_mid | mid | senior | unspecified
+  description_key TEXT NOT NULL DEFAULT ''          -- Optional R2 object key (e.g. jobs/<content_hash>.html)
 );
 
 CREATE INDEX IF NOT EXISTS idx_jobs_active_posted ON jobs (is_active, posted_at DESC);
@@ -39,7 +40,6 @@ CREATE INDEX IF NOT EXISTS idx_jobs_active_exp_posted ON jobs (is_active, experi
 CREATE INDEX IF NOT EXISTS idx_jobs_source_active ON jobs (source, is_active);
 CREATE INDEX IF NOT EXISTS idx_jobs_last_seen ON jobs (is_active, last_seen_at);
 CREATE INDEX IF NOT EXISTS idx_jobs_active_first_seen ON jobs (is_active, first_seen_at DESC);
-CREATE INDEX IF NOT EXISTS idx_jobs_company_first_seen ON jobs (company, first_seen_at);
 CREATE INDEX IF NOT EXISTS idx_jobs_active_remote_first ON jobs (
   is_active,
   (CASE work_mode WHEN 'remote' THEN 0 WHEN 'hybrid' THEN 1 WHEN 'unknown' THEN 2 ELSE 3 END),
@@ -47,7 +47,6 @@ CREATE INDEX IF NOT EXISTS idx_jobs_active_remote_first ON jobs (
   id DESC
 );
 CREATE INDEX IF NOT EXISTS idx_jobs_company_lower_first_seen ON jobs (lower(company), first_seen_at);
-CREATE INDEX IF NOT EXISTS idx_jobs_active_company_lower ON jobs (is_active, lower(company));
 CREATE INDEX IF NOT EXISTS idx_jobs_active_company_slug_lower ON jobs (is_active, lower(company_slug));
 
 -- External-content FTS5 index synced via triggers (avoids full-table LIKE scans)

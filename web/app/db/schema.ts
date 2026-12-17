@@ -1,4 +1,4 @@
-import { desc } from "drizzle-orm";
+import { desc, sql } from "drizzle-orm";
 import {
   index,
   integer,
@@ -32,6 +32,7 @@ export const jobs = sqliteTable(
     sourceUrl: text("source_url").notNull().default(""),
     descriptionSnippet: text("description_snippet").notNull().default(""),
     descriptionHtml: text("description_html").notNull().default(""),
+    descriptionKey: text("description_key").notNull().default(""),
     postedAt: text("posted_at").notNull(),
     firstSeenAt: text("first_seen_at").notNull(),
     lastSeenAt: text("last_seen_at").notNull(),
@@ -65,7 +66,20 @@ export const jobs = sqliteTable(
       table.isActive,
       desc(table.firstSeenAt),
     ),
-    index("idx_jobs_company_first_seen").on(table.company, table.firstSeenAt),
+    index("idx_jobs_active_remote_first").on(
+      table.isActive,
+      sql`(CASE ${table.workMode} WHEN 'remote' THEN 0 WHEN 'hybrid' THEN 1 WHEN 'unknown' THEN 2 ELSE 3 END)`,
+      desc(table.postedAt),
+      desc(table.id),
+    ),
+    index("idx_jobs_company_lower_first_seen").on(
+      sql`lower(${table.company})`,
+      table.firstSeenAt,
+    ),
+    index("idx_jobs_active_company_slug_lower").on(
+      table.isActive,
+      sql`lower(${table.companySlug})`,
+    ),
   ],
 );
 

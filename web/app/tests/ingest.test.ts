@@ -489,6 +489,8 @@ describe("api.ingest action", () => {
       jobs_expired: 0,
       sources_updated: 0,
       run_recorded: false,
+      rows_written: 1,
+      jobs_pruned: 0,
     });
 
     const ftsMatches = mock.raw
