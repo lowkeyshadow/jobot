@@ -3,11 +3,11 @@ import { getDb } from "../db/queries";
 import { jobs } from "../db/schema";
 import type { Route } from "./+types/api.job-description";
 
-interface JobDescriptionEnv extends Env {
+type JobDescriptionEnv = Omit<Env, "R2_PUBLIC_BASE_URL"> & {
   JOB_BUCKET?: R2Bucket;
   JOBS_BUCKET?: R2Bucket;
   R2_PUBLIC_BASE_URL?: string;
-}
+};
 
 const DESCRIPTION_KEY_PATTERN = /^jobs\/[A-Za-z0-9._-]+$/;
 const R2_CACHE_CONTROL = "public, max-age=3600, s-maxage=86400";

@@ -18,7 +18,8 @@
     "GITHUB_OWNER": "lowky-shadow",
     "GITHUB_REPO": "jobot",
     "GITHUB_WORKFLOW": "scrape.yml",
-    "GITHUB_REF": "main"
+    "GITHUB_REF": "main",
+    "R2_PUBLIC_BASE_URL": "https://pub-3dc6392a5bfa4b80928734403d57364e.r2.dev"
   },
   "d1_databases": [
     {
