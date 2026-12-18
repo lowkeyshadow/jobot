@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { getDb, getRadarTelemetry } from "../db/queries";
+import { getDb, getRadarTelemetry, queryJobs, jobMatchesQueryFilter } from "../db/queries";
 import { formatSalary } from "../lib/format";
 import {
   emptyUserInterests,
@@ -10,6 +10,7 @@ import {
 import { profileFromInterests } from "../lib/matching";
 import { emptyRadarFilters, type Radar } from "../lib/radars";
 import { loadUserSyncState } from "../lib/session";
+import { parseJobsQuery, type JobsQueryInput } from "../lib/validation";
 import { createD1Mock, type D1Mock } from "./d1Mock";
 
 const HOUR_MS = 60 * 60 * 1000;
@@ -309,6 +310,141 @@ describe("DB & backend performance optimizations", () => {
         salaryMax: 90_000,
         salaryCurrency: "ZZZ",
       }),
-    ).toBe("up to ZZZ 90K");
+    ).toBe("up to ZZZ 90K");
+  });
+});
+
+describe("jobMatchesQueryFilter consistency & dedupe", () => {
+  let mock: D1Mock;
+  let env: Env;
+
+  beforeEach(() => {
+    mock = createD1Mock();
+    env = { DB: mock.d1 } as unknown as Env;
+  });
+
+  afterEach(() => {
+    mock.close();
+  });
+
+  function insertJob(
+    mock: D1Mock,
+    seed: { id: string; company: string; title?: string; region?: string; intelligenceJson?: string; firstSeenAt: string },
+  ): void {
+    mock.raw
+      .prepare(
+        `INSERT INTO jobs (
+          id, content_hash, source, external_id, company, company_slug, title,
+          location, work_mode, region, role_category, experience_level,
+          tags_json, tags_text, salary_min, salary_max, salary_currency,
+          apply_url, source_url, description_snippet, description_html,
+          posted_at, first_seen_at, last_seen_at, is_active, intelligence_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        seed.id,
+        `hash-${seed.id}`,
+        "greenhouse",
+        "",
+        seed.company,
+        seed.company.toLowerCase().replace(/\s+/g, "-"),
+        seed.title ?? `${seed.company} Role`,
+        "Remote",
+        "remote",
+        seed.region ?? "global",
+        "backend",
+        "mid",
+        "[]",
+        "",
+        null,
+        null,
+        null,
+        `https://example.com/apply/${seed.id}`,
+        "",
+        "",
+        "",
+        seed.firstSeenAt,
+        seed.firstSeenAt,
+        seed.firstSeenAt,
+        1,
+        seed.intelligenceJson ?? "{}",
+      );
+  }
+
+  it("jobMatchesQueryFilter matches queryJobs results for eligibleCountry IN", async () => {
+    const now = new Date().toISOString();
+    insertJob(mock, {
+      id: "j-india",
+      company: "IndiaCo",
+      region: "india",
+      firstSeenAt: now,
+    });
+    insertJob(mock, {
+      id: "j-uncertain-global",
+      company: "GlobalCo",
+      region: "global",
+      firstSeenAt: now,
+    });
+    insertJob(mock, {
+      id: "j-worldwide",
+      company: "WorldCo",
+      region: "global",
+      intelligenceJson: JSON.stringify({ geoScope: "remote_worldwide" }),
+      firstSeenAt: now,
+    });
+
+    const db = getDb(env.DB);
+    const input: JobsQueryInput = {
+      tags: [],
+      tagMode: "any",
+      eligibleCountry: "IN",
+      geoMode: "confirmed",
+      roles: ["backend"],
+      salaryOnly: false,
+      sort: "best_match",
+      page: 1,
+      pageSize: 20,
+      q: undefined,
+      modes: undefined,
+      region: undefined,
+      regions: undefined,
+      exp: undefined,
+      exps: undefined,
+      source: undefined,
+      sources: undefined,
+      excludeTags: undefined,
+      excludeTerms: undefined,
+      days: undefined,
+      minSalary: undefined,
+      queries: undefined,
+      locations: undefined,
+      nl: undefined,
+      scored: undefined,
+    };
+    const result = await queryJobs(db, input);
+    const dbIds = new Set(result.jobs.map((j) => j.id));
+    expect(dbIds).toContain("j-india");
+    expect(dbIds).toContain("j-worldwide");
+    expect(dbIds).not.toContain("j-uncertain-global");
+
+    for (const job of result.jobs) {
+      expect(jobMatchesQueryFilter(job, input, Date.now())).toBe(true);
+    }
+  });
+
+  it("jobDedupeKey strips careers/jobs/hiring/team suffixes", async () => {
+    const now = new Date().toISOString();
+    insertJob(mock, { id: "j1", company: "Acme Careers", title: "Backend Engineer", firstSeenAt: now });
+    insertJob(mock, { id: "j2", company: "Acme Jobs", title: "Backend Engineer", firstSeenAt: now });
+    insertJob(mock, { id: "j3", company: "Acme Hiring", title: "Backend Engineer", firstSeenAt: now });
+    insertJob(mock, { id: "j4", company: "Acme Team", title: "Backend Engineer", firstSeenAt: now });
+    insertJob(mock, { id: "j5", company: "Acme", title: "Backend Engineer", firstSeenAt: now });
+
+    const db = getDb(env.DB);
+    const input = parseJobsQuery(new URLSearchParams("role=backend"));
+    const result = await queryJobs(db, input);
+    const ids = result.jobs.map((j) => j.id).sort();
+    // All five companies dedupe to the same key "acme:backend engineer", so only one survives.
+    expect(ids).toHaveLength(1);
   });
 });

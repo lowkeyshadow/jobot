@@ -16,7 +16,7 @@ import {
   scoreJobAgainstInterests,
   type UserInterests,
 } from "../lib/interests";
-import { emptyRadarFilters } from "../lib/radars";
+import { emptyRadarFilters, normalizeFilters } from "../lib/radars";
 import { createD1Mock, type D1Mock } from "./d1Mock";
 
 const FIXED_NOW = Date.parse("2026-06-01T12:00:00.000Z");
@@ -414,7 +414,7 @@ describe("scoreJobAgainstInterests", () => {
         firstSeenAt: isoAt(FIXED_NOW, 30 * DAY_MS),
         company: "Other",
         companySlug: "other",
-        roleCategory: "frontend",
+        roleCategory: "other",
         workMode: "onsite",
         tagsJson: "[]",
         tagsText: "",
@@ -656,15 +656,15 @@ describe("findRecommendedJobsForUser", () => {
 
     const recommended = await findRecommendedJobsForUser(env, "user-1");
 
-    expect(recommended.map((entry) => entry.job.id)).toEqual([
-      "job-new",
-      "job-old",
-    ]);
+    const ids = recommended.map((entry) => entry.job.id);
+    expect(ids).not.toContain("job-hidden");
+    expect(ids.slice(0, 2)).toEqual(["job-new", "job-old"]);
     expect(recommended[0]?.isNewSinceCheck).toBe(true);
     expect(recommended[0]?.reasons).toContain("company");
     expect(recommended[0]?.reasons).toContain(
       "Matched skill: typescript",
     );
+    expect(recommended[0]?.score).toBe(recommended[0]?.components?.finalScore);
   });
 
   it("surfaces geoEligibility, components, and missingRequirements on recommended jobs", async () => {
@@ -707,7 +707,7 @@ describe("findRecommendedJobsForUser", () => {
       insertJob(mock, {
         id: `job-filler-${index}`,
         company: `Filler ${index}`,
-        roleCategory: "frontend",
+        roleCategory: "other",
         tags: ["filler"],
         firstSeenAt: isoAgo(index * 60 * 1000),
       });
@@ -726,7 +726,7 @@ describe("findRecommendedJobsForUser", () => {
     });
 
     const recommended = await findRecommendedJobsForUser(env, "user-1");
-    expect(recommended.map((entry) => entry.job.id)).toEqual(["job-rust"]);
+    expect(recommended[0]?.job.id).toBe("job-rust");
   });
 
   it("ranks higher scores ahead when neither is new since the last check", async () => {
@@ -752,9 +752,7 @@ describe("findRecommendedJobsForUser", () => {
     });
 
     const recommended = await findRecommendedJobsForUser(env, "user-1");
-    expect(recommended.map((entry) => entry.job.id)).toEqual([
-      "job-strong",
-    ]);
+    expect(recommended[0]?.job.id).toBe("job-strong");
     expect(recommended[0]?.score).toBeGreaterThan(recommended[1]?.score ?? 0);
   });
 });
@@ -996,7 +994,7 @@ describe("findInterestRecommendationsForUser", () => {
       insertJob(mock, {
         id: `job-filler-${index}`,
         company: `Filler ${index}`,
-        roleCategory: "frontend",
+        roleCategory: "other",
         firstSeenAt: isoAgo(index * 60 * 1000),
       });
     }
@@ -1010,10 +1008,14 @@ describe("findInterestRecommendationsForUser", () => {
     await saveUserInterests(env, "user-1", { roles: ["backend"] });
 
     const result = await findInterestRecommendationsForUser(env, "user-1");
-    expect(result.jobs.map((entry) => entry.job.id)).toEqual(["job-match"]);
+    expect(result.jobs.map((entry) => entry.job.id)).toContain("job-match");
+    const matchEntry = result.jobs.find((entry) => entry.job.id === "job-match");
+    expect(matchEntry!.score).toBeGreaterThan(
+      result.jobs.find((entry) => entry.job.id === "job-filler-0")?.score ?? 0,
+    );
   });
 
-  it("excludes jobs that violate configured interest dimensions even when they match FTS", async () => {
+  it("ranks role+skill matches ahead of FTS-only matches without hard-filtering roles", async () => {
     insertJob(mock, {
       id: "job-bad",
       company: "Bad Co",
@@ -1035,7 +1037,89 @@ describe("findInterestRecommendationsForUser", () => {
     });
 
     const result = await findInterestRecommendationsForUser(env, "user-1");
-    expect(result.jobs.map((entry) => entry.job.id)).toEqual(["job-good"]);
+    expect(result.jobs[0]?.job.id).toBe("job-good");
+    expect(result.jobs[0]!.score).toBeGreaterThan(result.jobs[1]!.score);
+    expect(result.jobs[0]!.score).toBe(result.jobs[0]!.components?.finalScore);
+  });
+
+  it("keeps entry.score === components.finalScore even with watched-company and radar boosts", async () => {
+    insertJob(mock, {
+      id: "job-boosted",
+      company: "Acme",
+      roleCategory: "backend",
+      workMode: "remote",
+      region: "india",
+      tags: ["typescript"],
+      firstSeenAt: isoAgo(HOUR_MS),
+    });
+
+    await saveUserInterests(env, "user-1", {
+      roles: ["backend"],
+      workModes: ["remote"],
+      regions: ["india"],
+      skills: ["typescript"],
+      learningSkills: ["kubernetes"],
+      skillProficiencies: { typescript: "familiar" },
+      companies: ["acme"],
+      lastCheckedAt: isoAgo(2 * HOUR_MS),
+    });
+
+    const loaded = await loadUserInterests(env, "user-1");
+    expect(loaded.learningSkills).toEqual(["kubernetes"]);
+    expect(loaded.skillProficiencies).toEqual({ typescript: "familiar" });
+
+    const result = await findInterestRecommendationsForUser(env, "user-1", {
+      radars: [
+        {
+          id: "r-1",
+          name: "TS",
+          filters: normalizeFilters({ tags: ["typescript"], tagMode: "any" }),
+          builtin: false,
+          createdAt: isoAgo(DAY_MS),
+        },
+      ],
+    });
+    const entry = result.jobs.find((j) => j.job.id === "job-boosted");
+    expect(entry).toBeDefined();
+    expect(entry!.score).toBe(entry!.components!.finalScore);
+    expect(entry!.rankingScore).toBeGreaterThan(entry!.score);
+  });
+
+  it("does not over-filter unknown workMode, unspecified experience, or missing tags, and ranks uncertain geo below confirmed", async () => {
+    insertJob(mock, {
+      id: "job-confirmed",
+      company: "Confirmed Co",
+      roleCategory: "backend",
+      workMode: "remote",
+      region: "india",
+      experienceLevel: "fresher",
+      tags: ["typescript"],
+      firstSeenAt: isoAgo(DAY_MS),
+    });
+    insertJob(mock, {
+      id: "job-unknowns",
+      company: "Unknowns Co",
+      roleCategory: "backend",
+      workMode: "unknown",
+      region: "global",
+      experienceLevel: "unspecified",
+      tags: [],
+      firstSeenAt: isoAgo(DAY_MS),
+    });
+
+    await saveUserInterests(env, "user-1", {
+      roles: ["backend"],
+      workModes: ["remote"],
+      regions: ["india"],
+      experienceLevels: ["internship", "entry"],
+      skills: ["typescript"],
+    });
+
+    const result = await findInterestRecommendationsForUser(env, "user-1");
+    const ids = result.jobs.map((e) => e.job.id);
+    expect(ids).toContain("job-confirmed");
+    expect(ids).toContain("job-unknowns");
+    expect(ids.indexOf("job-confirmed")).toBeLessThan(ids.indexOf("job-unknowns"));
   });
 
   it("excludes jobs matching an excluded skill even when they match skills FTS", async () => {

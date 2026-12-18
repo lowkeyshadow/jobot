@@ -24,6 +24,7 @@ import {
   type RadarFilters,
   type StorageLike,
 } from "../lib/radars";
+import { normalizeTagAlias } from "../lib/tagTaxonomy";
 
 class MemoryStorage implements StorageLike {
   private readonly store = new Map<string, string>();
@@ -232,5 +233,132 @@ describe("filter helpers", () => {
     expect(formatRadarSummary(sampleFilters)).toBe(
       '"react" · remote · backend · india · junior_mid · typescript · rust · 7d · salary',
     );
+  });
+});
+
+describe("starter radar geo fields", () => {
+  const byId = (id: string) => {
+    const found = STARTER_RADARS.find((r) => r.id === id);
+    if (!found) {
+      throw new Error(`Missing starter radar: ${id}`);
+    }
+    return found.filters;
+  };
+
+  it("starter-remote-ts-rust: IN confirmed with global+india regions", () => {
+    const f = byId("starter-remote-ts-rust");
+    expect(f.tags).toEqual(["typescript", "rust"]);
+    expect(f.tagMode).toBe("any");
+    expect(f.mode).toBe("remote");
+    expect(f.roles).toEqual([
+      "backend",
+      "frontend",
+      "fullstack",
+      "swe",
+      "mobile",
+      "devops",
+    ]);
+    expect(f.exps).toEqual(["internship", "fresher", "entry", "junior_mid"]);
+    expect(f.regions).toEqual(["global", "india"]);
+    expect(f.eligibleCountry).toBe("IN");
+    expect(f.geoMode).toBe("confirmed");
+  });
+
+  it("starter-india-backend: confirmed India-only", () => {
+    const f = byId("starter-india-backend");
+    expect(f.roles).toEqual(["backend", "swe", "fullstack"]);
+    expect(f.eligibleCountry).toBe("IN");
+    expect(f.geoMode).toBe("confirmed");
+    expect(f.days).toBe(14);
+  });
+
+  it("starter-fresh-ai-ml: excludes annotation/rater/evaluator terms", () => {
+    const f = byId("starter-fresh-ai-ml");
+    expect(f.mode).toBe("remote");
+    expect(f.role).toBe("ai_ml");
+    expect(f.exps).toEqual(["fresher", "entry", "junior_mid", "mid", "unspecified"]);
+    expect(f.days).toBe(7);
+    expect(f.excludeTags).toContain("annotation");
+    expect(f.excludeTerms).toContain("annotator");
+    expect(f.excludeTerms).toContain("data rater");
+    expect(f.excludeTerms).toContain("rater");
+    expect(f.excludeTerms).toContain("evaluator");
+    expect(f.excludeTerms).toContain("lyrics");
+    expect(f.excludeTerms).toContain("translation");
+    expect(f.excludeTerms).toContain("translator");
+    expect(f.excludeTerms).toContain("labeling");
+    expect(f.excludeTerms).toContain("labelling");
+    expect(f.excludeTerms).toContain("ai trainer");
+  });
+
+  it("starter-india-internships: hard India, no global, no other", () => {
+    const f = byId("starter-india-internships");
+    expect(f.regions).toEqual(["india"]);
+    expect(f.roles).not.toContain("other");
+    expect(f.roles).toEqual([
+      "swe", "backend", "frontend", "fullstack", "mobile", "ai_ml", "data", "devops", "security",
+    ]);
+    expect(f.exps).toEqual(["internship", "fresher"]);
+    expect(f.days).toBe(14);
+    expect(f.eligibleCountry).toBe("IN");
+    expect(f.geoMode).toBe("confirmed");
+    expect((f.queries ?? []).length).toBeGreaterThan(0);
+  });
+});
+
+describe("new filter fields", () => {
+  const base: RadarFilters = {
+    q: "",
+    mode: "remote",
+    role: "",
+    region: "",
+    exp: "",
+    tags: ["typescript"],
+    days: 7,
+    salaryOnly: false,
+    eligibleCountry: "IN",
+    geoMode: "confirmed",
+    excludeTerms: ["annotator"],
+  };
+
+  it("round-trips eligibleCountry, geoMode, excludeTerms through search params", () => {
+    const params = radarFiltersToSearchParams(base);
+    const restored = searchParamsToRadarFilters(params);
+    expect(restored.eligibleCountry).toBe("IN");
+    expect(restored.geoMode).toBe("confirmed");
+    expect(restored.excludeTerms).toEqual(["annotator"]);
+  });
+
+  it("sameFilters detects new field differences", () => {
+    expect(sameFilters(base, { ...base })).toBe(true);
+    expect(
+      sameFilters(base, { ...base, eligibleCountry: "US" }),
+    ).toBe(false);
+    expect(sameFilters(base, { ...base, geoMode: "include_uncertain" })).toBe(
+      false,
+    );
+    expect(
+      sameFilters(base, { ...base, excludeTerms: ["evaluator"] }),
+    ).toBe(false);
+  });
+
+  it("countActiveFilters counts new fields", () => {
+    expect(countActiveFilters(base)).toBeGreaterThan(
+      countActiveFilters({ ...base, eligibleCountry: undefined, geoMode: undefined, excludeTerms: undefined }),
+    );
+  });
+
+  it("formatRadarSummary includes new fields", () => {
+    const summary = formatRadarSummary(base);
+    expect(summary).toContain("country:IN");
+    expect(summary).toContain("geo:confirmed");
+    expect(summary).toContain("!term:annotator");
+  });
+
+  it("normalizeTagAlias is applied to radar tags", () => {
+    expect(normalizeTagAlias("node.js")).toBe("nodejs");
+    expect(normalizeTagAlias("next.js")).toBe("nextjs");
+    expect(normalizeTagAlias("express.js")).toBe("express");
+    expect(normalizeTagAlias("postgres")).toBe("postgresql");
   });
 });

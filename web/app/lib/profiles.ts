@@ -40,6 +40,7 @@ const MAX_LIST_ITEMS = 50;
 const MAX_STRING_LENGTH = 200;
 const SKILL_LEVELS: readonly SkillLevel[] = [
   "beginner",
+  "familiar",
   "intermediate",
   "advanced",
 ];
@@ -384,6 +385,11 @@ function sanitizeProfileBody(
     degree: has("degree") ? cleanString(record.degree, 120) : base.degree,
     graduationYear,
     skills: has("skills") ? normalizeSkills(record.skills) : base.skills,
+    learningSkills: has("learningSkills")
+      ? cleanStringArray(record.learningSkills, 50, 64).filter(
+          (token) => !isNonSkillToken(token.toLowerCase()),
+        )
+      : base.learningSkills,
     excludedSkills: has("excludedSkills")
       ? cleanStringArray(record.excludedSkills, 50, 64).filter(
           (token) => !isNonSkillToken(token.toLowerCase()),
@@ -447,6 +453,7 @@ function rowToProfile(row: CandidateProfileRow): CandidateProfile {
       degree: row.degree,
       graduationYear: row.graduationYear,
       skills: parseJsonArray(row.skillsJson),
+      learningSkills: parseJsonArray(row.learningSkillsJson),
       excludedSkills: parseJsonArray(row.excludedSkillsJson),
       projects: parseJsonArray(row.projectsJson),
       experience: parseJsonArray(row.experienceJson),
@@ -590,6 +597,7 @@ export async function upsertCandidateProfile(
     degree: next.degree,
     graduationYear: next.graduationYear,
     skillsJson: JSON.stringify(next.skills),
+    learningSkillsJson: JSON.stringify(next.learningSkills),
     excludedSkillsJson: JSON.stringify(next.excludedSkills),
     projectsJson: JSON.stringify(next.projects),
     experienceJson: JSON.stringify(next.experience),
@@ -622,6 +630,7 @@ export async function upsertCandidateProfile(
         degree: values.degree,
         graduationYear: values.graduationYear,
         skillsJson: values.skillsJson,
+        learningSkillsJson: values.learningSkillsJson,
         excludedSkillsJson: values.excludedSkillsJson,
         projectsJson: values.projectsJson,
         experienceJson: values.experienceJson,

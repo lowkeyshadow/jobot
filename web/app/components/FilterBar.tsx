@@ -56,6 +56,7 @@ export const ROLE_LABELS: Record<string, string> = {
   security: "Security",
   data: "Data",
   product: "Product",
+  uncertain: "Uncertain",
   other: "Other",
 };
 
@@ -154,6 +155,9 @@ export function FilterBar({
     (filters.queries ?? []).join(","),
     (filters.locations ?? []).join(","),
     String(filters.minMatchScore ?? ""),
+    filters.eligibleCountry ?? "",
+    filters.geoMode ?? "",
+    (filters.excludeTerms ?? []).join(","),
     nl ? "1" : "0",
     sort,
     useInterests ? "1" : "0",
@@ -706,6 +710,27 @@ export function FilterBar({
             type="hidden"
             name="min_match_score"
             value={String(filters.minMatchScore)}
+          />
+        )}
+        {filters.eligibleCountry && (
+          <input
+            type="hidden"
+            name="country"
+            value={filters.eligibleCountry}
+          />
+        )}
+        {filters.geoMode && (
+          <input
+            type="hidden"
+            name="geo_mode"
+            value={filters.geoMode}
+          />
+        )}
+        {filters.excludeTerms && filters.excludeTerms.length > 0 && (
+          <input
+            type="hidden"
+            name="exclude_terms"
+            value={filters.excludeTerms.join(",")}
           />
         )}
 

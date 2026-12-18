@@ -1,4 +1,5 @@
 import { stripControlCharacters } from "./format";
+import { normalizeTagAlias } from "./tagTaxonomy";
 import {
   EXP_FILTERS,
   FRESHNESS_DAYS,
@@ -40,6 +41,9 @@ export interface RadarFilters {
   minMatchScore?: number;
   notifyNewMatches?: boolean;
   lastScannedAt?: string;
+  eligibleCountry?: string;
+  geoMode?: "confirmed" | "include_uncertain";
+  excludeTerms?: string[];
 }
 
 export interface Radar {
@@ -86,9 +90,11 @@ export const STARTER_RADARS: readonly Radar[] = [
       region: "",
       regions: ["global", "india"],
       exp: "",
-      exps: ["fresher", "entry", "junior_mid", "mid", "unspecified"],
+      exps: ["internship", "fresher", "entry", "junior_mid"],
       tags: ["typescript", "rust"],
       tagMode: "any",
+      eligibleCountry: "IN",
+      geoMode: "confirmed",
       days: 14,
       salaryOnly: false,
     },
@@ -102,9 +108,13 @@ export const STARTER_RADARS: readonly Radar[] = [
       q: "",
       mode: "",
       role: "backend",
-      region: "india",
+      roles: ["backend", "swe", "fullstack"],
+      region: "",
+      regions: [],
       exp: "",
       tags: [],
+      eligibleCountry: "IN",
+      geoMode: "confirmed",
       days: 14,
       salaryOnly: false,
     },
@@ -119,8 +129,29 @@ export const STARTER_RADARS: readonly Radar[] = [
       mode: "remote",
       role: "ai_ml",
       region: "",
+      regions: [],
       exp: "",
+      exps: ["fresher", "entry", "junior_mid", "mid", "unspecified"],
       tags: [],
+      excludeTags: [
+        "annotation",
+        "data-labeling",
+        "translation",
+        "evaluator",
+      ],
+      excludeTerms: [
+        "annotator",
+        "annotation",
+        "data rater",
+        "rater",
+        "evaluator",
+        "lyrics",
+        "translation",
+        "translator",
+        "labeling",
+        "labelling",
+        "ai trainer",
+      ],
       days: 7,
       salaryOnly: false,
     },
@@ -144,12 +175,14 @@ export const STARTER_RADARS: readonly Radar[] = [
         "data",
         "devops",
         "security",
-        "other",
       ],
       region: "",
-      regions: ["india", "global"],
+      regions: ["india"],
       exp: "beginner",
+      exps: ["internship", "fresher"],
       tags: [],
+      eligibleCountry: "IN",
+      geoMode: "confirmed",
       days: 14,
       salaryOnly: false,
       queries: [
@@ -219,6 +252,13 @@ export function cloneFilters(filters: RadarFilters): RadarFilters {
       : {}),
     ...(filters.lastScannedAt
       ? { lastScannedAt: filters.lastScannedAt }
+      : {}),
+    ...(typeof filters.eligibleCountry === "string" && filters.eligibleCountry.trim()
+      ? { eligibleCountry: filters.eligibleCountry.trim() }
+      : {}),
+    ...(filters.geoMode ? { geoMode: filters.geoMode } : {}),
+    ...(filters.excludeTerms && filters.excludeTerms.length > 0
+      ? { excludeTerms: [...filters.excludeTerms] }
       : {}),
   };
 }
@@ -474,6 +514,15 @@ export function radarFiltersToSearchParams(
   if (normalized.locations && normalized.locations.length > 0) {
     params.set("locations", normalized.locations.join(","));
   }
+  if (normalized.eligibleCountry) {
+    params.set("country", normalized.eligibleCountry);
+  }
+  if (normalized.geoMode) {
+    params.set("geo_mode", normalized.geoMode);
+  }
+  if (normalized.excludeTerms && normalized.excludeTerms.length > 0) {
+    params.set("exclude_terms", normalized.excludeTerms.join(","));
+  }
   if (normalized.minMatchScore != null && normalized.minMatchScore > 0) {
     params.set("min_match_score", String(normalized.minMatchScore));
   }
@@ -498,6 +547,9 @@ export function searchParamsToRadarFilters(
   const hasExcludeTags = params.has("exclude_tags") || params.has("not_tags");
   const hasTagMode = params.has("tag_mode") || params.has("tagMode");
   const hasMinSalary = params.has("min_salary") || params.has("minSalary");
+  const hasEligibleCountry = params.has("country") || params.has("eligible_country");
+  const hasGeoMode = params.has("geo_mode") || params.has("geoMode");
+  const hasExcludeTerms = params.has("exclude_terms") || params.has("excludeTerms");
   const queries = normalizeStringList(
     params.get("queries") ?? params.get("query"),
     120,
@@ -541,6 +593,11 @@ export function searchParamsToRadarFilters(
     salaryOnly: parsed.salaryOnly,
     ...(queries.length > 0 ? { queries } : {}),
     ...(locations.length > 0 ? { locations } : {}),
+    ...(hasEligibleCountry
+      ? { eligibleCountry: params.get("country") ?? params.get("eligible_country") ?? undefined }
+      : {}),
+    ...(hasGeoMode ? { geoMode: parsed.geoMode } : {}),
+    ...(hasExcludeTerms ? { excludeTerms: parsed.excludeTerms } : {}),
     ...(minMatchScore != null ? { minMatchScore } : {}),
     ...(notifyNewMatches !== undefined ? { notifyNewMatches } : {}),
     ...(lastScannedAt ? { lastScannedAt: lastScannedAt.slice(0, 64) } : {}),
@@ -555,7 +612,7 @@ export function parseTagList(value: string | null | undefined): string[] {
     new Set(
       value
         .split(",")
-        .map((tag) => tag.trim().toLowerCase())
+        .map((tag) => normalizeTagAlias(tag.trim()))
         .filter((tag) => TAG_PATTERN.test(tag)),
     ),
   ).slice(0, MAX_TAGS);
@@ -584,6 +641,9 @@ export function sameFilters(a: RadarFilters, b: RadarFilters): boolean {
     left.minSalary === right.minSalary &&
     arraysEqual(left.queries, right.queries) &&
     arraysEqual(left.locations, right.locations) &&
+    left.eligibleCountry === right.eligibleCountry &&
+    left.geoMode === right.geoMode &&
+    arraysEqual(left.excludeTerms, right.excludeTerms) &&
     left.minMatchScore === right.minMatchScore &&
     left.notifyNewMatches === right.notifyNewMatches &&
     left.lastScannedAt === right.lastScannedAt
@@ -626,6 +686,11 @@ export function countActiveFilters(filters: RadarFilters): number {
     normalized.locations && normalized.locations.length > 0 ? "locations" : "",
     normalized.minMatchScore != null && normalized.minMatchScore > 0
       ? "minMatchScore"
+      : "",
+    normalized.eligibleCountry ? "eligibleCountry" : "",
+    normalized.geoMode ? "geoMode" : "",
+    normalized.excludeTerms && normalized.excludeTerms.length > 0
+      ? "excludeTerms"
       : "",
   ].filter(Boolean).length;
 }
@@ -671,6 +736,13 @@ export function formatRadarSummary(filters: RadarFilters): string {
       : "",
     normalized.minMatchScore != null && normalized.minMatchScore > 0
       ? `match≥${normalized.minMatchScore}%`
+      : "",
+    normalized.eligibleCountry
+      ? `country:${normalized.eligibleCountry}`
+      : "",
+    normalized.geoMode ? `geo:${normalized.geoMode}` : "",
+    normalized.excludeTerms && normalized.excludeTerms.length > 0
+      ? normalized.excludeTerms.map((t) => `!term:${t}`).join(",")
       : "",
   ].filter(Boolean);
 
@@ -741,6 +813,21 @@ export function normalizeFilters(input: unknown): RadarFilters {
       : {}),
     ...(typeof record.lastScannedAt === "string" && record.lastScannedAt.trim()
       ? { lastScannedAt: record.lastScannedAt.trim().slice(0, 64) }
+      : {}),
+    ...(typeof record.eligibleCountry === "string" && record.eligibleCountry.trim()
+      ? { eligibleCountry: record.eligibleCountry.trim() }
+      : {}),
+    ...(record.geoMode === "confirmed" || record.geoMode === "include_uncertain"
+      ? { geoMode: record.geoMode }
+      : {}),
+    ...(Array.isArray(record.excludeTerms)
+      ? {
+          excludeTerms: record.excludeTerms
+            .filter((entry): entry is string => typeof entry === "string")
+            .map((entry) => entry.trim().slice(0, 120))
+            .filter((entry) => entry.length > 0)
+            .slice(0, 20),
+        }
       : {}),
   };
 }
@@ -876,7 +963,7 @@ function normalizeTags(value: unknown, optional = false): string[] | undefined {
     if (typeof entry !== "string") {
       continue;
     }
-    const tag = entry.trim().toLowerCase();
+    const tag = normalizeTagAlias(entry.trim());
     if (TAG_PATTERN.test(tag) && !tags.includes(tag)) {
       tags.push(tag);
     }

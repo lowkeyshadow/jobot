@@ -1293,12 +1293,24 @@ describe("MCP tools", () => {
     await insertJob(env, {
       id: "job-radar",
       title: "TypeScript Backend Engineer",
+      experienceLevel: "entry",
+      intelligenceJson: JSON.stringify({ geoScope: "remote_worldwide" }),
+      tagsJson: JSON.stringify(["typescript"]),
+      tagsText: "typescript",
+    });
+    await insertJob(env, {
+      id: "job-radar-mid-restricted",
+      title: "TypeScript Backend Engineer (US Only)",
+      experienceLevel: "mid",
+      intelligenceJson: JSON.stringify({ geoScope: "remote_us_only", eligibleCountries: ["US"] }),
       tagsJson: JSON.stringify(["typescript"]),
       tagsText: "typescript",
     });
     await insertJob(env, {
       id: "job-hidden-radar",
       title: "Hidden TypeScript Backend Engineer",
+      experienceLevel: "entry",
+      intelligenceJson: JSON.stringify({ geoScope: "remote_worldwide" }),
       tagsJson: JSON.stringify(["typescript"]),
       tagsText: "typescript",
     });
@@ -1347,7 +1359,10 @@ describe("MCP tools", () => {
       auth,
       env,
     )) as { jobs: Array<{ id: string }> };
-    expect(run.jobs.map((job) => job.id)).toEqual(["job-radar"]);
+    expect(run.jobs.map((job) => job.id).sort()).toEqual([
+      "job-radar",
+      "job-radar-mid-restricted",
+    ]);
 
     const starter = (await executeToolCall(
       "run_radar",
@@ -1369,7 +1384,7 @@ describe("MCP tools", () => {
       budget_exhausted: boolean;
       user: { hidden_jobs: number; radars: number };
     };
-    expect(stats.activeJobs).toBe(2);
+    expect(stats.activeJobs).toBe(3);
     expect(stats.user.hidden_jobs).toBe(1);
     expect(stats.user.radars).toBe(1);
     expect(stats).toHaveProperty("last_completed_ingest_at");

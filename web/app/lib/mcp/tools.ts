@@ -18,6 +18,7 @@ import {
   saveUserInterests,
 } from "../interests";
 import { applyNaturalLanguageQuery } from "../nlQuery";
+import { evaluateJobGeoEligibility, type JobLike } from "../geo";
 import {
   normalizeFilters,
   STARTER_RADARS,
@@ -183,6 +184,13 @@ const RADAR_FILTERS_SCHEMA: Record<string, unknown> = {
     min_match_score: { type: "integer", minimum: 0, maximum: 100 },
     notify_new_matches: { type: "boolean" },
     last_scanned_at: { type: "string", maxLength: 64 },
+    eligible_country: { type: "string", maxLength: 10 },
+    geo_mode: { type: "string", enum: ["confirmed", "include_uncertain"] },
+    exclude_terms: {
+      type: "array",
+      maxItems: 20,
+      items: { type: "string", maxLength: 120 },
+    },
     days: { type: "integer", enum: [1, 3, 7, 14] },
     salaryOnly: { type: "boolean" },
   },
@@ -248,6 +256,13 @@ export const MCP_TOOLS: readonly McpTool[] = [
         locations: {
           type: "array",
           maxItems: 10,
+          items: { type: "string", maxLength: 120 },
+        },
+        eligible_country: { type: "string", maxLength: 10 },
+        geo_mode: { type: "string", enum: ["confirmed", "include_uncertain"] },
+        exclude_terms: {
+          type: "array",
+          maxItems: 20,
           items: { type: "string", maxLength: 120 },
         },
         days: { type: "integer", enum: [1, 3, 7, 14] },
@@ -319,6 +334,30 @@ export const MCP_TOOLS: readonly McpTool[] = [
               type: "array",
               maxItems: 50,
               items: { type: "string", maxLength: 64 },
+            },
+            learningSkills: {
+              type: "array",
+              maxItems: 50,
+              items: { type: "string", maxLength: 64 },
+            },
+            learning_skills: {
+              type: "array",
+              maxItems: 50,
+              items: { type: "string", maxLength: 64 },
+            },
+            skillProficiencies: {
+              type: "object",
+              additionalProperties: {
+                type: "string",
+                enum: ["beginner", "familiar", "intermediate", "advanced"],
+              },
+            },
+            skill_proficiencies: {
+              type: "object",
+              additionalProperties: {
+                type: "string",
+                enum: ["beginner", "familiar", "intermediate", "advanced"],
+              },
             },
             excludedSkills: {
               type: "array",
@@ -518,7 +557,7 @@ export const MCP_TOOLS: readonly McpTool[] = [
                   name: { type: "string", maxLength: 64 },
                   level: {
                     type: "string",
-                    enum: ["beginner", "intermediate", "advanced"],
+                    enum: ["beginner", "familiar", "intermediate", "advanced"],
                   },
                   years: { type: "number", minimum: 0, maximum: 60 },
                 },
@@ -529,6 +568,11 @@ export const MCP_TOOLS: readonly McpTool[] = [
           },
         },
         excluded_skills: {
+          type: "array",
+          maxItems: 50,
+          items: { type: "string", maxLength: 64 },
+        },
+        learning_skills: {
           type: "array",
           maxItems: 50,
           items: { type: "string", maxLength: 64 },
@@ -737,6 +781,14 @@ function parseFiltersJson(value: string): RadarFilters {
 
 function serializeJob(job: JobRow): Record<string, unknown> {
   const intelligence = parseJobIntelligence(job);
+  const geo = evaluateJobGeoEligibility(job as unknown as JobLike);
+  const raw = intelligence.raw;
+  const roleReason =
+    typeof raw.roleReason === "string" && raw.roleReason.trim()
+      ? raw.roleReason.trim()
+      : typeof raw.role_reason === "string" && raw.role_reason.trim()
+        ? raw.role_reason.trim()
+        : null;
   return {
     id: job.id,
     title: job.title,
@@ -764,10 +816,13 @@ function serializeJob(job: JobRow): Record<string, unknown> {
     quality_score: job.qualityScore,
     geo_scope: intelligence.geoScope,
     eligible_countries: intelligence.eligibleCountries,
+    excluded_countries: geo.excludedCountries,
     functional_area: intelligence.functionalArea,
     role_confidence: intelligence.roleConfidence,
     exp_confidence: intelligence.expConfidence,
     geo_confidence: intelligence.geoConfidence,
+    geo_reason: geo.geoReason,
+    role_reason: roleReason,
     required_skills: intelligence.requiredSkills,
     optional_skills: intelligence.optionalSkills,
   };
@@ -1192,6 +1247,9 @@ function filtersToQueryInput(
     salaryOnly: filters.salaryOnly,
     queries: filters.queries,
     locations: filters.locations,
+    eligibleCountry: filters.eligibleCountry,
+    geoMode: filters.geoMode,
+    excludeTerms: filters.excludeTerms,
     sort: "remote_first",
     page,
     pageSize,
@@ -1208,6 +1266,9 @@ function normalizeRadarFiltersArgs(value: unknown): RadarFilters {
     minMatchScore: raw.minMatchScore ?? raw.min_match_score,
     notifyNewMatches: raw.notifyNewMatches ?? raw.notify_new_matches,
     lastScannedAt: raw.lastScannedAt ?? raw.last_scanned_at,
+    eligibleCountry: raw.eligibleCountry ?? raw.eligible_country,
+    geoMode: raw.geoMode ?? raw.geo_mode,
+    excludeTerms: raw.excludeTerms ?? raw.exclude_terms,
   });
 }
 
@@ -1225,6 +1286,7 @@ function profileInputFromToolArgs(
     education_level: "educationLevel",
     graduation_year: "graduationYear",
     excluded_skills: "excludedSkills",
+    learning_skills: "learningSkills",
     resume_text: "resumeText",
     salary_min: "salaryMin",
     salary_currency: "salaryCurrency",
@@ -1373,6 +1435,9 @@ export async function executeToolCall(
         salaryOnly: input.salaryOnly,
         queries: input.queries ?? input.query,
         locations: input.locations ?? input.location,
+        eligible_country: input.eligible_country ?? input.eligibleCountry,
+        geo_mode: input.geo_mode ?? input.geoMode,
+        exclude_terms: input.exclude_terms ?? input.excludeTerms,
       });
       const page = clampInt(input.page, 1, 1, 100);
       const pageSize = clampInt(
@@ -1425,9 +1490,23 @@ export async function executeToolCall(
     }
     case "update_my_interests": {
       requireScope(auth, "profile:write");
-      const payload = isRecord(input.interests) ? input.interests : input;
+      const rawPayload = isRecord(input.interests) ? input.interests : input;
+      const normalizedPayload: Record<string, unknown> = { ...rawPayload };
+      if (
+        normalizedPayload.learningSkills === undefined &&
+        normalizedPayload.learning_skills !== undefined
+      ) {
+        normalizedPayload.learningSkills = normalizedPayload.learning_skills;
+      }
+      if (
+        normalizedPayload.skillProficiencies === undefined &&
+        normalizedPayload.skill_proficiencies !== undefined
+      ) {
+        normalizedPayload.skillProficiencies =
+          normalizedPayload.skill_proficiencies;
+      }
       const { payload: migratedPayload, normalizedChanges, warnings } =
-        migrateNonSkillInterestTokens({ ...payload });
+        migrateNonSkillInterestTokens(normalizedPayload);
       const interests = await saveUserInterests(
         env,
         auth.userId,
@@ -1494,8 +1573,15 @@ export async function executeToolCall(
                   ? "uncertain"
                   : "eligible";
           const scoreComponents = extractScoreComponents(sources);
+          const normalizedScoreComponents = scoreComponents
+            ? { ...scoreComponents, finalScore: entry.score }
+            : undefined;
+          const serializedJob = serializeJob(entry.job);
+          const learningAlignedSkills = entry.learningAlignedSkills ?? [];
+          const scoreBreakdown = entry.scoreBreakdown ?? null;
+          const eligibilityReason = entry.eligibilityReason ?? null;
           return {
-            ...serializeJob(entry.job),
+            ...serializedJob,
             score: entry.score,
             reasons,
             is_new_discovery: entry.isNewDiscovery,
@@ -1503,14 +1589,24 @@ export async function executeToolCall(
             is_new_since_check: entry.isNewSinceCheck,
             eligibility_status: eligibilityStatusValue,
             eligibilityStatus: eligibilityStatusValue,
+            eligibility_reason: eligibilityReason,
+            eligibilityReason,
             geo_eligibility: geoEligibility,
             geoEligibility,
             missing_requirements: missingRequirements,
             missingRequirements,
-            ...(scoreComponents
+            learning_aligned_skills: learningAlignedSkills,
+            learningAlignedSkills,
+            ...(scoreBreakdown
               ? {
-                  score_components: scoreComponents,
-                  scoreComponents,
+                  score_breakdown: scoreBreakdown,
+                  scoreBreakdown,
+                }
+              : {}),
+            ...(normalizedScoreComponents
+              ? {
+                  score_components: normalizedScoreComponents,
+                  scoreComponents: normalizedScoreComponents,
                 }
               : {}),
             ...(skillsMatch !== undefined
@@ -1912,39 +2008,67 @@ export async function executeToolCall(
         matchRecord,
         analysisRecord,
       ]);
+      const normalizedScoreComponents = scoreComponents
+        ? { ...scoreComponents, finalScore: match.overallMatch }
+        : undefined;
+      const serializedJob = serializeJob(job);
       const eligibilityStatus = match.eligibilityStatus;
+      const eligibilityReason = match.eligibilityReason;
+      const learningAlignedSkills = match.learningAlignedSkills ?? [];
+      const scoreBreakdown = match.scoreBreakdown ?? null;
       const enrichedMatch = {
         ...match,
+        score: match.overallMatch,
         eligibility_status: eligibilityStatus,
+        eligibility_reason: eligibilityReason,
         geo_eligibility: geoEligibility,
         geoEligibility,
         missing_requirements: missingRequirements,
         missingRequirements,
+        learning_aligned_skills: learningAlignedSkills,
         reasons,
-        ...(scoreComponents
+        ...(scoreBreakdown
           ? {
-              score_components: scoreComponents,
-              scoreComponents,
+              score_breakdown: scoreBreakdown,
+              scoreBreakdown,
+            }
+          : {}),
+        ...(normalizedScoreComponents
+          ? {
+              score_components: normalizedScoreComponents,
+              scoreComponents: normalizedScoreComponents,
             }
           : {}),
       };
       return {
-        job: serializeJob(job),
+        job: serializedJob,
         job_id: jobId,
         profile_id: profile.id,
+        score: match.overallMatch,
         analysis,
         match: enrichedMatch,
         eligibility_status: eligibilityStatus,
         eligibilityStatus,
+        eligibility_reason: eligibilityReason,
+        eligibilityReason,
         geo_eligibility: geoEligibility,
         geoEligibility,
+        excluded_countries: serializedJob.excluded_countries,
         missing_requirements: missingRequirements,
         missingRequirements,
+        learning_aligned_skills: learningAlignedSkills,
+        learningAlignedSkills,
         reasons,
-        ...(scoreComponents
+        ...(scoreBreakdown
           ? {
-              score_components: scoreComponents,
-              scoreComponents,
+              score_breakdown: scoreBreakdown,
+              scoreBreakdown,
+            }
+          : {}),
+        ...(normalizedScoreComponents
+          ? {
+              score_components: normalizedScoreComponents,
+              scoreComponents: normalizedScoreComponents,
             }
           : {}),
       };

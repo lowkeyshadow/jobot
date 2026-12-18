@@ -489,8 +489,9 @@ describe("Phase 3A radars, multi-query search, NL, and IC guard", () => {
     const starter = STARTER_RADARS.find((radar) => radar.id === "starter-india-internships");
     expect(starter).toBeDefined();
     expect(starter?.filters.exp).toBe("beginner");
-    expect(starter?.filters.regions).toEqual(["india", "global"]);
-    expect(starter?.filters.roles).toContain("other");
+    expect(starter?.filters.regions).toEqual(["india"]);
+    expect(starter?.filters.eligibleCountry).toBe("IN");
+    expect(starter?.filters.roles).not.toContain("other");
     expect(starter?.filters.queries?.length).toBeGreaterThan(1);
     expect(starter?.filters.locations).toBeUndefined();
 
@@ -742,5 +743,25 @@ describe("Phase 3A MCP tools", () => {
     )) as { feedback: { job_id: string; signal: string }; adjustments: { perJobFeedback: Record<string, string> } };
     expect(feedback.feedback.signal).toBe("relevant");
     expect(feedback.adjustments.perJobFeedback["job-tool-1"]).toBe("relevant");
+  });
+
+  it("supports irrelevant/wrong_experience feedback aliases and familiar/learningSkills in candidate profiles", async () => {
+    expect(normalizeFeedbackSignal("irrelevant")).toBe("not_relevant");
+    expect(normalizeFeedbackSignal("wrong_experience")).toBe("too_experienced");
+
+    const { user } = await createUser(env, "familiar");
+    const saved = await upsertCandidateProfile(env, user.id, {
+      id: "prof-familiar",
+      name: "Familiar Profile",
+      skills: [{ name: "Docker", level: "familiar" }],
+      learningSkills: ["kubernetes", "rust"],
+    });
+    expect(saved.skills).toEqual([{ name: "Docker", level: "familiar" }]);
+    expect(saved.learningSkills).toEqual(["kubernetes", "rust"]);
+
+    const loaded = await listCandidateProfiles(env, user.id);
+    const found = loaded.find((p) => p.id === "prof-familiar");
+    expect(found?.skills).toEqual([{ name: "Docker", level: "familiar" }]);
+    expect(found?.learningSkills).toEqual(["kubernetes", "rust"]);
   });
 });

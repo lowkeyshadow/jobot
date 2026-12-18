@@ -151,6 +151,7 @@ const ROLE_LABELS: Record<RoleCategory, string> = {
   security: "Security",
   data: "Data",
   product: "Product",
+  uncertain: "Uncertain",
   other: "Other",
 };
 
@@ -668,6 +669,9 @@ export default function Profile({ loaderData }: Route.ComponentProps) {
     interests.experienceLevels,
   );
   const [draftSkills, setDraftSkills] = useState<string[]>(interests.skills);
+  const [draftLearningSkills, setDraftLearningSkills] = useState<string[]>(
+    interests.learningSkills ?? [],
+  );
   const [draftExcludedSkills, setDraftExcludedSkills] = useState<string[]>(
     interests.excludedSkills,
   );
@@ -1256,6 +1260,19 @@ export default function Profile({ loaderData }: Route.ComponentProps) {
                   />
                 ) : null}
 
+                <label className="flex flex-col gap-1 font-mono text-[10px] uppercase tracking-wide text-muted">
+                  Learning skills (comma-separated)
+                  <input
+                    type="text"
+                    value={draftLearningSkills.join(", ")}
+                    onChange={(event) =>
+                      setDraftLearningSkills(splitList(event.target.value))
+                    }
+                    placeholder="kubernetes, rust"
+                    className={fieldClass}
+                  />
+                </label>
+
                 <button type="submit" className={accentButtonClass}>
                   Save interests
                 </button>
@@ -1265,6 +1282,7 @@ export default function Profile({ loaderData }: Route.ComponentProps) {
                 <input type="hidden" name="regions" value={draftRegions.join(",")} />
                 <input type="hidden" name="experienceLevels" value={draftExps.join(",")} />
                 <input type="hidden" name="skills" value={draftSkills.join(",")} />
+                <input type="hidden" name="learningSkills" value={draftLearningSkills.join(",")} />
                 <input type="hidden" name="excludedSkills" value={draftExcludedSkills.join(",")} />
               </Form>
 
@@ -1732,7 +1750,27 @@ function RecommendationRow({
                 ? "needs verification"
                 : matchScore.eligibilityStatus}
             </span>
+            {matchScore.geoEligibility ? (
+              <span className="text-muted">
+                Geo: {matchScore.geoEligibility}
+              </span>
+            ) : null}
           </div>
+          {matchScore.eligibilityReason ? (
+            <p className="mt-1 font-mono text-[10px] text-muted">
+              {matchScore.eligibilityReason}
+            </p>
+          ) : null}
+          {matchScore.scoreBreakdown ? (
+            <p className="mt-1 font-mono text-[10px] tabular-nums text-muted">
+              Role {matchScore.scoreBreakdown.role.points}/{matchScore.scoreBreakdown.role.maxPoints}
+              {" · "}Skills {matchScore.scoreBreakdown.skills.points}/{matchScore.scoreBreakdown.skills.maxPoints}
+              {" · "}Exp {matchScore.scoreBreakdown.experience.points}/{matchScore.scoreBreakdown.experience.maxPoints}
+              {" · "}Geo {matchScore.scoreBreakdown.location.points}/{matchScore.scoreBreakdown.location.maxPoints}
+              {" · "}Mode {matchScore.scoreBreakdown.workMode.points}/{matchScore.scoreBreakdown.workMode.maxPoints}
+              {" · "}Fresh {matchScore.scoreBreakdown.freshness.points}/{matchScore.scoreBreakdown.freshness.maxPoints}
+            </p>
+          ) : null}
           <p className="mt-1 text-xs text-body">
             Missing required:{" "}
             {matchScore.missingRequiredSkills.length > 0
@@ -1745,6 +1783,11 @@ function RecommendationRow({
               ? matchScore.missingOptionalSkills.join(", ")
               : "none"}
           </p>
+          {matchScore.learningAlignedSkills && matchScore.learningAlignedSkills.length > 0 ? (
+            <p className="text-xs text-accent">
+              Learning goals: {matchScore.learningAlignedSkills.join(", ")}
+            </p>
+          ) : null}
           {matchScore.missingRequirements.length > 0 ? (
             <p className="text-xs text-warn">
               {matchScore.missingRequirements.join(" · ")}
@@ -1991,6 +2034,7 @@ function readInterestsFromForm(formData: FormData): UserInterests {
     regions: formList(formData, "regions"),
     experienceLevels: formList(formData, "experienceLevels"),
     skills: splitList(formData.getAll("skills").join(",")),
+    learningSkills: splitList(formData.getAll("learningSkills").join(",")),
     excludedSkills: splitList(formData.getAll("excludedSkills").join(",")),
     companies: splitList(formData.getAll("companies").join(",")),
     salaryOnly: formData.get("salaryOnly") === "1",

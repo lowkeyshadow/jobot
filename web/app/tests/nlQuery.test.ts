@@ -132,6 +132,21 @@ describe("parseNaturalLanguageQuery", () => {
     expect(result.filters.region).toBe("india");
   });
 
+  it("maps India queries to confirmed India eligibility", () => {
+    const result = parseNaturalLanguageQuery(
+      "remote backend internships in India",
+    );
+    expect(result.filters.region).toBe("india");
+    expect(result.filters.eligibleCountry).toBe("IN");
+    expect(result.filters.geoMode).toBe("confirmed");
+  });
+
+  it("excludes nothing when descriptions or skills are missing", () => {
+    const result = parseNaturalLanguageQuery("react developer");
+    expect(result.filters.tags).toEqual(expect.arrayContaining(["react"]));
+    expect(result.filters.tagMode).toBe("any");
+  });
+
   it("handles empty or meaningless input deterministically", () => {
     const empty = parseNaturalLanguageQuery("");
     expect(empty.filters).toEqual({});

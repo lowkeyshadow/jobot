@@ -251,6 +251,10 @@ export function parseNaturalLanguageQuery(
   if (region) {
     filters.region = region;
   }
+  if (region === "india") {
+    filters.eligibleCountry = "IN";
+    filters.geoMode = "confirmed";
+  }
 
   const days = detectDays(lower);
   if (days) {

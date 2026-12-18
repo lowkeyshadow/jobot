@@ -15,6 +15,7 @@ export const ROLE_CATEGORIES = [
   "data",
   "product",
   "other",
+  "uncertain",
 ] as const;
 export const EXPERIENCE_LEVELS = [
   "internship",
@@ -208,6 +209,7 @@ export type Region = (typeof REGIONS)[number];
 export type RoleCategory = (typeof ROLE_CATEGORIES)[number];
 export type ExperienceLevel = (typeof EXPERIENCE_LEVELS)[number];
 export type FreshnessDays = (typeof FRESHNESS_DAYS)[number];
+export type GeoMode = "confirmed" | "include_uncertain";
 
 export interface JobsQueryInput {
   q?: string;
@@ -235,6 +237,9 @@ export interface JobsQueryInput {
   locations?: string[];
   nl?: boolean;
   scored?: boolean;
+  eligibleCountry?: string;
+  geoMode?: GeoMode;
+  excludeTerms?: string[];
 }
 
 function clampInt(
@@ -449,6 +454,23 @@ export function parseJobsQuery(params: URLSearchParams): JobsQueryInput {
     })(),
     nl: parseBooleanFlag(params.get("nl")),
     scored: parseBooleanFlag(params.get("scored")),
+    eligibleCountry:
+      params.get("eligible_country") ?? params.get("country") ?? undefined,
+    geoMode:
+      (() => {
+        const raw = params.get("geo_mode") ?? params.get("geoMode");
+        if (!raw) {
+          return undefined;
+        }
+        const normalized = raw.trim().toLowerCase();
+        return normalized === "confirmed" ||
+          normalized === "include_uncertain"
+          ? normalized
+          : undefined;
+      })(),
+    excludeTerms: parseFreeTextList(
+      params.get("exclude_terms") ?? params.get("excludeTerms"),
+    ),
     sort: (() => {
       const raw = params.get("sort");
       if (

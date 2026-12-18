@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { getDb, countJobs, getJobFacets, buildJobsWhereConditions, queryJobs } from "../db/queries";
+import { getDb, countJobs, getJobFacets, buildJobsWhereConditions, queryJobs, jobMatchesQueryFilter } from "../db/queries";
 import { parseJobsQuery, type JobsQueryInput } from "../lib/validation";
+import { evaluateJobGeoEligibility } from "../lib/geo";
 import { sanitizeTagFtsQuery, combineFtsQueries } from "../lib/fts";
 import { normalizeTagAlias, validateTags, searchTagCatalog, getTagCategory } from "../lib/tagTaxonomy";
+import { STARTER_RADARS, radarFiltersToSearchParams } from "../lib/radars";
 import { createD1Mock, type D1Mock } from "./d1Mock";
 
 function makeEnv(mock: D1Mock): Env {
@@ -800,5 +802,542 @@ describe("advanced filters integration", () => {
       expect(ids).not.toContain("job-social-media-intern");
       expect(ids).not.toContain("job-us-intern");
     });
+  });
+});
+
+describe("validation geo & exclude terms parsing", () => {
+  it("parses eligible_country, geo_mode and exclude_terms", () => {
+    const params = new URLSearchParams(
+      "eligible_country=IN&geo_mode=confirmed&exclude_terms=annotator,evaluator",
+    );
+    const parsed = parseJobsQuery(params);
+    expect(parsed.eligibleCountry).toBe("IN");
+    expect(parsed.geoMode).toBe("confirmed");
+    expect(parsed.excludeTerms).toEqual(["annotator", "evaluator"]);
+
+    const params2 = new URLSearchParams("country=US&geo_mode=include_uncertain&excludeTerms=translation");
+    const parsed2 = parseJobsQuery(params2);
+    expect(parsed2.eligibleCountry).toBe("US");
+    expect(parsed2.geoMode).toBe("include_uncertain");
+    expect(parsed2.excludeTerms).toEqual(["translation"]);
+  });
+
+  it("normalizes tag aliases in parseTags and parseExcludeTags", () => {
+    const parsed = parseJobsQuery(
+      new URLSearchParams("tags=node.js,next.js,express.js,postgres&exclude_tags=k8s,c%2B%2B"),
+    );
+    expect(parsed.tags).toEqual(["nodejs", "nextjs", "express", "postgresql"]);
+    expect(parsed.excludeTags).toEqual(["kubernetes", "cpp"]);
+  });
+});
+
+describe("evaluateJobGeoEligibility", () => {
+  const job = (overrides: Partial<import("../lib/geo").JobLike> = {}) => ({
+    region: "global",
+    location: "Remote",
+    title: "Backend Engineer",
+    descriptionSnippet: "",
+    descriptionHtml: "",
+    intelligenceJson: "{}",
+    workMode: "remote",
+    ...overrides,
+  } as import("../lib/geo").JobLike);
+
+  it("returns uncertain for bare remote/global with no confirmation (India)", () => {
+    const result = evaluateJobGeoEligibility(job({ region: "global" }), {
+      country: "IN",
+    });
+    expect(result.geoCategory).toBe("uncertain");
+    expect(result.eligibilityStatus).toBe("uncertain");
+  });
+
+  it("treats region=india as India-eligible", () => {
+    const result = evaluateJobGeoEligibility(
+      job({ region: "india" }),
+      { country: "IN" },
+    );
+    expect(result.geoCategory).toBe("india_remote");
+    expect(result.eligibilityStatus).toBe("eligible");
+  });
+
+  it("treats remote_worldwide as worldwide eligible", () => {
+    const result = evaluateJobGeoEligibility(
+      job({ region: "global", intelligenceJson: JSON.stringify({ geoScope: "remote_worldwide" }) }),
+      { country: "IN" },
+    );
+    expect(result.geoCategory).toBe("worldwide_remote");
+    expect(result.eligibilityStatus).toBe("eligible");
+  });
+
+  it("treats country-restricted Mexico tagged global as ineligible for India/Worldwide", () => {
+    const mx = job({
+      region: "global",
+      intelligenceJson: JSON.stringify({ geoScope: "remote_latam_only", eligibleCountries: ["MX"] }),
+      title: "Backend Engineer (Mexico)",
+    });
+    const inResult = evaluateJobGeoEligibility(mx, { country: "IN" });
+    expect(inResult.geoCategory).toBe("country_restricted");
+    expect(inResult.eligibilityStatus).toBe("ineligible");
+
+    const usResult = evaluateJobGeoEligibility(mx, { country: "US" });
+    expect(usResult.eligibilityStatus).toBe("ineligible");
+  });
+
+  it("detects US-only via text and excludes from India", () => {
+    const result = evaluateJobGeoEligibility(
+      job({
+        region: "global",
+        location: "Remote - US only",
+        intelligenceJson: "{}",
+      }),
+      { country: "IN" },
+    );
+    expect(result.eligibilityStatus).toBe("ineligible");
+    expect(result.excludedCountries).toContain("US");
+  });
+
+  it("detects Turkey, Chile, Argentina, Australia, Canada via text", () => {
+    for (const [country, text] of [
+      ["TR", "Remote | Turkey"],
+      ["CL", "Remote (Chile)"],
+      ["AR", "Argentina only"],
+      ["AU", "AUS only"],
+      ["CA", "Remote - Canada"],
+    ]) {
+      const result = evaluateJobGeoEligibility(
+        job({ region: "global", location: text }),
+        { country: "IN" },
+      );
+      expect(result.eligibilityStatus).toBe("ineligible");
+      expect(result.excludedCountries).toContain(country);
+    }
+  });
+
+  it("detects EU/UK and LATAM/APAC region restrictions", () => {
+    const eu = evaluateJobGeoEligibility(job({ location: "EU only" }), {
+      country: "IN",
+    });
+    expect(eu.eligibilityStatus).toBe("ineligible");
+
+    const latam = evaluateJobGeoEligibility(
+      job({ location: "Remote - Latam only" }),
+      { country: "IN" },
+    );
+    expect(latam.eligibilityStatus).toBe("ineligible");
+
+    const apac = evaluateJobGeoEligibility(
+      job({ location: "Remote (APAC)" }),
+      { country: "SG" },
+    );
+    expect(apac.eligibilityStatus).toBe("eligible");
+  });
+
+  it("geoMode=confirmed excludes uncertain jobs", () => {
+    const result = evaluateJobGeoEligibility(
+      job({ region: "global" }),
+      { country: "IN", geoMode: "confirmed" },
+    );
+    expect(result.eligibilityStatus).toBe("ineligible");
+  });
+
+  it("parses eligibleCountries and geoConfidence from intelligence_json", () => {
+    const result = evaluateJobGeoEligibility(
+      job({
+        region: "global",
+        intelligenceJson: JSON.stringify({
+          geoScope: "remote_india",
+          eligibleCountries: ["IN"],
+          excludedCountries: ["US"],
+          geoConfidence: 95,
+          geoReason: "India hiring",
+        }),
+      }),
+      { country: "IN" },
+    );
+    expect(result.eligibleCountries).toContain("IN");
+    expect(result.excludedCountries).toContain("US");
+    expect(result.geoConfidence).toBe(95);
+    expect(result.geoReason).toBe("India hiring");
+    expect(result.eligibilityStatus).toBe("eligible");
+  });
+});
+
+describe("jobMatchesQueryFilter", () => {
+  it("excludes excludeTerms matches in title/snippet", () => {
+    const job = {
+      id: "j1",
+      contentHash: "h",
+      source: "greenhouse",
+      externalId: "",
+      company: "Co",
+      companySlug: "co",
+      title: "Data Annotator",
+      location: "Remote",
+      workMode: "remote",
+      region: "global",
+      roleCategory: "ai_ml",
+      experienceLevel: "mid",
+      tagsJson: "[]",
+      tagsText: "",
+      applyUrl: "https://example.com/apply/j1",
+      sourceUrl: "",
+      descriptionSnippet: "",
+      descriptionHtml: "",
+      postedAt: new Date().toISOString(),
+      firstSeenAt: new Date().toISOString(),
+      lastSeenAt: new Date().toISOString(),
+      isActive: true,
+      intelligenceJson: "{}",
+    } as unknown as import("../db/queries").JobRow;
+
+    const input: JobsQueryInput = {
+      q: undefined,
+      modes: undefined,
+      role: undefined,
+      roles: ["ai_ml"],
+      region: undefined,
+      regions: undefined,
+      exp: undefined,
+      exps: undefined,
+      source: undefined,
+      sources: undefined,
+      tags: [],
+      excludeTags: undefined,
+      tagMode: "any",
+      days: undefined,
+      salaryOnly: false,
+      minSalary: undefined,
+      sort: "remote_first",
+      page: 1,
+      pageSize: 20,
+      queries: undefined,
+      locations: undefined,
+      nl: undefined,
+      scored: undefined,
+      excludeTerms: ["annotator"],
+    };
+    expect(jobMatchesQueryFilter(job, input)).toBe(false);
+
+    const input2 = { ...input, excludeTerms: ["translator"] };
+    expect(jobMatchesQueryFilter(job, input2)).toBe(true);
+  });
+
+  it("applies eligibleCountry India eligibility (confirmed excludes uncertain global)", () => {
+    const indiaJob = {
+      id: "j1",
+      contentHash: "h",
+      source: "greenhouse",
+      externalId: "",
+      company: "Co",
+      companySlug: "co",
+      title: "Backend Engineer",
+      location: "Remote",
+      workMode: "remote",
+      region: "india",
+      roleCategory: "backend",
+      experienceLevel: "mid",
+      tagsJson: "[]",
+      tagsText: "",
+      applyUrl: "https://example.com/apply/j1",
+      sourceUrl: "",
+      descriptionSnippet: "",
+      descriptionHtml: "",
+      postedAt: new Date().toISOString(),
+      firstSeenAt: new Date().toISOString(),
+      lastSeenAt: new Date().toISOString(),
+      isActive: true,
+      intelligenceJson: "{}",
+    } as unknown as import("../db/queries").JobRow;
+
+    const globalJob = {
+      ...indiaJob,
+      id: "j2",
+      region: "global",
+      company: "GlobalCo",
+      companySlug: "globalco",
+    };
+
+    const input: JobsQueryInput = {
+      modes: undefined,
+      role: undefined,
+      roles: ["backend"],
+      regions: undefined,
+      region: undefined,
+      exp: undefined,
+      exps: undefined,
+      tags: [],
+      tagMode: "any",
+      eligibleCountry: "IN",
+      geoMode: "confirmed",
+      salaryOnly: false,
+      sort: "remote_first",
+      page: 1,
+      pageSize: 20,
+      q: undefined,
+      queries: undefined,
+      locations: undefined,
+      source: undefined,
+      sources: undefined,
+      excludeTags: undefined,
+      excludeTerms: undefined,
+      days: undefined,
+      minSalary: undefined,
+      nl: undefined,
+      scored: undefined,
+    };
+    expect(jobMatchesQueryFilter(indiaJob, input)).toBe(true);
+    expect(jobMatchesQueryFilter(globalJob, input)).toBe(false);
+  });
+});
+
+describe("search vs radar consistency", () => {
+  let mock: D1Mock;
+  let env: Env;
+
+  beforeEach(() => {
+    mock = createD1Mock();
+    env = { DB: mock.d1 } as unknown as Env;
+  });
+
+  afterEach(() => {
+    mock.close();
+  });
+
+  function insertRadarJob(mock: D1Mock, seed: {
+    id: string;
+    company: string;
+    title?: string;
+    workMode?: string;
+    region?: string;
+    roleCategory?: string;
+    experienceLevel?: string;
+    tags?: string[];
+    intelligenceJson?: string;
+    postedAt?: string;
+    firstSeenAt: string;
+  }): void {
+    const tags = seed.tags ?? [];
+    mock.raw
+      .prepare(
+        `INSERT INTO jobs (
+          id, content_hash, source, external_id, company, company_slug, title,
+          location, work_mode, region, role_category, experience_level,
+          tags_json, tags_text, salary_min, salary_max, salary_currency,
+          apply_url, source_url, description_snippet, description_html,
+          posted_at, first_seen_at, last_seen_at, is_active, intelligence_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        seed.id,
+        `hash-${seed.id}`,
+        "greenhouse",
+        "",
+        seed.company,
+        seed.company.toLowerCase().replace(/\s+/g, "-"),
+        seed.title ?? `${seed.company} Role`,
+        "Remote",
+        seed.workMode ?? "remote",
+        seed.region ?? "global",
+        seed.roleCategory ?? "backend",
+        seed.experienceLevel ?? "mid",
+        JSON.stringify(tags),
+        tags.join(" "),
+        null,
+        null,
+        null,
+        `https://example.com/apply/${seed.id}`,
+        "",
+        "",
+        "",
+        seed.postedAt ?? seed.firstSeenAt,
+        seed.firstSeenAt,
+        seed.firstSeenAt,
+        1,
+        seed.intelligenceJson ?? "{}",
+      );
+  }
+
+  const now = new Date().toISOString();
+
+  function seedConsistencyJobs(mock: D1Mock): void {
+    insertRadarJob(mock, {
+      id: "good-india-backend",
+      company: "IndiaCo",
+      title: "Backend Engineer",
+      workMode: "remote",
+      region: "india",
+      roleCategory: "backend",
+      experienceLevel: "entry",
+      tags: ["typescript", "rust"],
+      firstSeenAt: now,
+    });
+    insertRadarJob(mock, {
+      id: "good-worldwide",
+      company: "WorldCo",
+      title: "Rust Engineer",
+      workMode: "remote",
+      region: "global",
+      roleCategory: "backend",
+      experienceLevel: "entry",
+      tags: ["typescript", "rust"],
+      intelligenceJson: JSON.stringify({ geoScope: "remote_worldwide" }),
+      firstSeenAt: now,
+    });
+    insertRadarJob(mock, {
+      id: "mx-global-restricted",
+      company: "MxCo",
+      title: "Backend Engineer",
+      workMode: "remote",
+      region: "global",
+      roleCategory: "backend",
+      experienceLevel: "entry",
+      tags: ["typescript", "rust"],
+      intelligenceJson: JSON.stringify({ geoScope: "remote_latam_only", eligibleCountries: ["MX"] }),
+      firstSeenAt: now,
+    });
+    insertRadarJob(mock, {
+      id: "us-only-global",
+      company: "USCo",
+      title: "Backend Engineer",
+      workMode: "remote",
+      region: "global",
+      roleCategory: "backend",
+      experienceLevel: "entry",
+      tags: ["typescript", "rust"],
+      intelligenceJson: JSON.stringify({ geoScope: "remote_us_only" }),
+      firstSeenAt: now,
+    });
+    insertRadarJob(mock, {
+      id: "uncertain-global",
+      company: "UncertainCo",
+      title: "Backend Engineer",
+      workMode: "remote",
+      region: "global",
+      roleCategory: "backend",
+      experienceLevel: "entry",
+      tags: ["typescript", "rust"],
+      firstSeenAt: now,
+    });
+    insertRadarJob(mock, {
+      id: "senior-rust",
+      company: "SeniorCo",
+      title: "Senior Rust Engineer",
+      workMode: "remote",
+      region: "india",
+      roleCategory: "backend",
+      experienceLevel: "senior",
+      tags: ["rust"],
+      firstSeenAt: now,
+    });
+    insertRadarJob(mock, {
+      id: "ai-annotator",
+      company: "AiCo",
+      title: "Data Annotator",
+      workMode: "remote",
+      region: "global",
+      roleCategory: "ai_ml",
+      experienceLevel: "fresher",
+      tags: ["python"],
+      firstSeenAt: now,
+    });
+  }
+
+  async function runStarter(radar: (typeof STARTER_RADARS)[number]) {
+    const db = getDb(env.DB);
+    const params = radarFiltersToSearchParams(radar.filters);
+    const input = parseJobsQuery(params);
+    const result = await queryJobs(db, input);
+    const dbIds = new Set(result.jobs.map((j) => j.id));
+    const filterIds = new Set(
+      result.jobs.filter((j) => jobMatchesQueryFilter(j, input, Date.now())).map((j) => j.id),
+    );
+    return { dbIds, filterIds, input, result };
+  }
+
+  it("queryJobs and jobMatchesQueryFilter agree on all starter radars", async () => {
+    seedConsistencyJobs(mock);
+    for (const radar of STARTER_RADARS) {
+      const { dbIds, filterIds } = await runStarter(radar);
+      // Every job returned by queryJobs must pass the shared JS filter.
+      for (const id of dbIds) {
+        expect(filterIds.has(id)).toBe(true);
+      }
+      // Starter-specific geo assertions.
+      if (radar.id === "starter-remote-ts-rust") {
+        expect(dbIds).toContain("good-india-backend");
+        expect(dbIds).toContain("good-worldwide");
+        expect(dbIds).not.toContain("mx-global-restricted");
+        expect(dbIds).not.toContain("us-only-global");
+        expect(dbIds).not.toContain("uncertain-global");
+        expect(dbIds).not.toContain("senior-rust");
+      }
+      if (radar.id === "starter-india-backend") {
+        expect(dbIds).toContain("good-india-backend");
+        expect(dbIds).toContain("good-worldwide");
+        expect(dbIds).not.toContain("mx-global-restricted");
+        expect(dbIds).not.toContain("us-only-global");
+        expect(dbIds).not.toContain("uncertain-global");
+      }
+      if (radar.id === "starter-india-internships") {
+        expect(dbIds).not.toContain("senior-rust");
+      }
+      if (radar.id === "starter-fresh-ai-ml") {
+        expect(dbIds).not.toContain("ai-annotator");
+        expect(dbIds).not.toContain("senior-rust");
+      }
+    }
+  });
+
+  it("geo/stack searches are consistent between queryJobs and jobMatchesQueryFilter", async () => {
+    seedConsistencyJobs(mock);
+    const db = getDb(env.DB);
+
+    const stackInput: JobsQueryInput = {
+      tags: ["typescript"],
+      tagMode: "any",
+      eligibleCountry: "IN",
+      geoMode: "confirmed",
+      roles: ["backend"],
+      salaryOnly: false,
+      sort: "best_match",
+      page: 1,
+      pageSize: 20,
+      q: undefined,
+      modes: undefined,
+      region: undefined,
+      regions: undefined,
+      exp: undefined,
+      exps: undefined,
+      source: undefined,
+      sources: undefined,
+      excludeTags: undefined,
+      excludeTerms: undefined,
+      days: undefined,
+      minSalary: undefined,
+      queries: undefined,
+      locations: undefined,
+      nl: undefined,
+      scored: undefined,
+    };
+    const result = await queryJobs(db, stackInput);
+    const ids = new Set(result.jobs.map((j) => j.id));
+    expect(ids).toContain("good-india-backend");
+    expect(ids).toContain("good-worldwide");
+    expect(ids).not.toContain("mx-global-restricted");
+    expect(ids).not.toContain("uncertain-global");
+    for (const id of ids) {
+      expect(jobMatchesQueryFilter(result.jobs.find((j) => j.id === id)!, stackInput, Date.now())).toBe(true);
+    }
+
+    const excludeInput: JobsQueryInput = {
+      ...stackInput,
+      excludeTerms: ["engineer"],
+      roles: undefined,
+      role: undefined,
+    };
+    const excludeResult = await queryJobs(db, excludeInput);
+    const excludeIds = new Set(excludeResult.jobs.map((j) => j.id));
+    expect(excludeIds).not.toContain("good-india-backend");
+    expect(excludeIds).not.toContain("good-worldwide");
   });
 });

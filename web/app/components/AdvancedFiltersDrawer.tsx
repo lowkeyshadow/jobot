@@ -95,6 +95,7 @@ const ROLE_LABELS: Record<string, string> = {
   security: "Security",
   data: "Data",
   product: "Product",
+  uncertain: "Uncertain",
   other: "Other",
 };
 

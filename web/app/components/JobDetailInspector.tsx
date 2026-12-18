@@ -670,6 +670,55 @@ export function JobDetailInspector({
                 </div>
 
                 <div className="mt-2 space-y-2 font-mono text-[11px]">
+                  {matchScore.eligibilityReason ? (
+                    <div className="rounded border border-hairline bg-surface-2 px-2 py-1 text-[10px] text-muted">
+                      Geo ({matchScore.geoEligibility}): {matchScore.eligibilityReason}
+                    </div>
+                  ) : null}
+                  {matchScore.scoreBreakdown ? (
+                    <div className="rounded border border-hairline bg-surface-2 px-2 py-1 text-[10px] tabular-nums text-muted">
+                      Role {matchScore.scoreBreakdown.role.points}/{matchScore.scoreBreakdown.role.maxPoints}
+                      {" · "}Skills {matchScore.scoreBreakdown.skills.points}/{matchScore.scoreBreakdown.skills.maxPoints}
+                      {" · "}Exp {matchScore.scoreBreakdown.experience.points}/{matchScore.scoreBreakdown.experience.maxPoints}
+                      {" · "}Geo {matchScore.scoreBreakdown.location.points}/{matchScore.scoreBreakdown.location.maxPoints}
+                      {" · "}Mode {matchScore.scoreBreakdown.workMode.points}/{matchScore.scoreBreakdown.workMode.maxPoints}
+                      {" · "}Fresh {matchScore.scoreBreakdown.freshness.points}/{matchScore.scoreBreakdown.freshness.maxPoints}
+                    </div>
+                  ) : null}
+                  {matchScore.matchedSkills.length > 0 ? (
+                    <div>
+                      <div className="text-[10px] uppercase tracking-wide text-muted">
+                        Matched Skills
+                      </div>
+                      <div className="mt-1 flex flex-wrap gap-1">
+                        {matchScore.matchedSkills.map((skill) => (
+                          <span
+                            key={skill}
+                            className="rounded border border-hairline bg-surface-2 px-1.5 py-0.5 text-body"
+                          >
+                            {skill}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  ) : null}
+                  {matchScore.learningAlignedSkills && matchScore.learningAlignedSkills.length > 0 ? (
+                    <div>
+                      <div className="text-[10px] uppercase tracking-wide text-muted">
+                        Learning Goal Alignment
+                      </div>
+                      <div className="mt-1 flex flex-wrap gap-1">
+                        {matchScore.learningAlignedSkills.map((skill) => (
+                          <span
+                            key={skill}
+                            className="rounded border border-accent bg-accent-soft px-1.5 py-0.5 text-accent"
+                          >
+                            {skill}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  ) : null}
                   {matchScore.missingRequiredSkills.length > 0 ? (
                     <div>
                       <div className="text-[10px] uppercase tracking-wide text-muted">

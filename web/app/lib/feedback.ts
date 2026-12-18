@@ -84,13 +84,19 @@ const COMPANY_PENALTY_SIGNALS = new Set<JobFeedbackSignal>([
   "already_applied",
 ]);
 
+const FEEDBACK_SIGNAL_ALIASES: Record<string, JobFeedbackSignal> = {
+  irrelevant: "not_relevant",
+  wrong_experience: "too_experienced",
+};
+
 export function normalizeFeedbackSignal(
   value: unknown,
 ): JobFeedbackSignal | null {
   if (typeof value !== "string") {
     return null;
   }
-  const normalized = value.trim().toLowerCase();
+  const raw = value.trim().toLowerCase();
+  const normalized = FEEDBACK_SIGNAL_ALIASES[raw] ?? raw;
   return (JOB_FEEDBACK_SIGNALS as readonly string[]).includes(normalized)
     ? (normalized as JobFeedbackSignal)
     : null;

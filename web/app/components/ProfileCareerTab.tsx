@@ -31,6 +31,7 @@ const ROLE_LABELS: Record<RoleCategory, string> = {
   security: "Security",
   data: "Data",
   product: "Product",
+  uncertain: "Uncertain",
   other: "Other",
 };
 
@@ -71,7 +72,7 @@ const EDUCATION_LEVELS = [
   "phd",
 ] as const;
 
-const SKILL_LEVELS: SkillLevel[] = ["beginner", "intermediate", "advanced"];
+const SKILL_LEVELS: SkillLevel[] = ["beginner", "familiar", "intermediate", "advanced"];
 
 const fieldClass =
   "h-8 rounded-md border border-hairline bg-surface px-2 text-xs text-heading outline-none focus:border-accent";
@@ -850,6 +851,21 @@ export function ProfileCareerTab({
             Add skill
           </button>
         </div>
+
+        <label className={labelClass}>
+          Learning skills (comma-separated, not counted as known skills)
+          <input
+            value={(draft.learningSkills ?? []).join(", ")}
+            onChange={(event) =>
+              setDraft((current) => ({
+                ...current,
+                learningSkills: splitCommaList(event.target.value),
+              }))
+            }
+            placeholder="kubernetes, rust, graphql"
+            className={fieldClass}
+          />
+        </label>
 
         <div>
           <p className={labelClass}>Projects</p>

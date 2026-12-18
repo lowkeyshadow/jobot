@@ -173,6 +173,9 @@ interface Filters {
   locations?: string[];
   nl: boolean;
   minMatchScore?: number;
+  eligibleCountry?: string;
+  geoMode?: "confirmed" | "include_uncertain";
+  excludeTerms?: string[];
 }
 
 export async function loader({ request, context }: Route.LoaderArgs) {
@@ -311,6 +314,9 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     locations: input.locations ?? [],
     nl: parsedQuery !== null,
     minMatchScore,
+    eligibleCountry: input.eligibleCountry,
+    geoMode: input.geoMode,
+    excludeTerms: input.excludeTerms,
   };
 
   return {
@@ -623,6 +629,9 @@ export default function Home({ loaderData }: Route.ComponentProps) {
       minMatchScore: filters.minMatchScore,
       days: filters.days,
       salaryOnly: filters.salaryOnly,
+      eligibleCountry: filters.eligibleCountry,
+      geoMode: filters.geoMode,
+      excludeTerms: filters.excludeTerms,
     }),
     [
       filters.q,
@@ -642,6 +651,9 @@ export default function Home({ loaderData }: Route.ComponentProps) {
       filters.minMatchScore,
       filters.days,
       filters.salaryOnly,
+      filters.eligibleCountry,
+      filters.geoMode,
+      filters.excludeTerms,
     ],
   );
 

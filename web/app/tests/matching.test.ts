@@ -87,6 +87,7 @@ function makeBenchmarkProfile(
       { name: "Node.js", level: "intermediate" },
       { name: "MongoDB", level: "intermediate" },
     ],
+    learningSkills: [],
     excludedSkills: [],
     projects: [
       {
@@ -586,5 +587,97 @@ describe("scoreJobForCandidate", () => {
     expect(result.components.skillsScore).toBe(result.skillsMatch);
     expect(result.components.experienceScore).toBe(result.experienceMatch);
     expect(result.components.locationScore).toBe(result.locationMatch);
+    expect(result.scoreBreakdown).toEqual({
+      role: { points: expect.any(Number), maxPoints: 25 },
+      skills: { points: expect.any(Number), maxPoints: 30 },
+      experience: { points: expect.any(Number), maxPoints: 20 },
+      location: { points: expect.any(Number), maxPoints: 15 },
+      workMode: { points: expect.any(Number), maxPoints: 5 },
+      freshness: { points: expect.any(Number), maxPoints: 5 },
+      penalties: { points: expect.any(Number), maxPoints: 0 },
+    });
+    expect(result.eligibilityReason).toBeTruthy();
+  });
+
+  it("applies proficiency weights and never credits learningSkills in skillsMatch", () => {
+    const advancedProfile = makeBenchmarkProfile({
+      skills: [{ name: "react", level: "advanced" }],
+      learningSkills: ["kubernetes", "rust"],
+    });
+    const familiarProfile = makeBenchmarkProfile({
+      skills: [{ name: "react", level: "familiar" }],
+      learningSkills: ["kubernetes"],
+    });
+    const beginnerProfile = makeBenchmarkProfile({
+      skills: [{ name: "react", level: "beginner" }],
+      learningSkills: ["kubernetes"],
+    });
+    const job = makeJob({
+      tagsJson: JSON.stringify(["react", "kubernetes"]),
+      intelligenceJson: JSON.stringify({
+        requiredSkills: ["react"],
+        optionalSkills: ["kubernetes"],
+      }),
+    });
+
+    const adv = scoreJobForCandidate(job, advancedProfile, { now: FIXED_NOW });
+    const fam = scoreJobForCandidate(job, familiarProfile, { now: FIXED_NOW });
+    const beg = scoreJobForCandidate(job, beginnerProfile, { now: FIXED_NOW });
+
+    expect(adv.skillsMatch).toBeGreaterThan(fam.skillsMatch);
+    expect(fam.skillsMatch).toBeGreaterThan(beg.skillsMatch);
+    expect(adv.matchedSkills).toEqual(["react"]);
+    expect(adv.matchedSkills).not.toContain("kubernetes");
+    expect(adv.learningAlignedSkills).toEqual(["kubernetes"]);
+    expect(adv.reasons).toContain("Learning goal match: kubernetes");
+  });
+
+  it("scores >=75% when all required skills are met even if optional skills are missing", () => {
+    const profile = makeBenchmarkProfile({
+      skills: [
+        { name: "react", level: "advanced" },
+        { name: "typescript", level: "advanced" },
+      ],
+    });
+    const job = makeJob({
+      tagsJson: JSON.stringify(["react", "typescript", "graphql", "redis", "terraform"]),
+      intelligenceJson: JSON.stringify({
+        requiredSkills: ["react", "typescript"],
+        optionalSkills: ["graphql", "redis", "terraform"],
+      }),
+    });
+    const result = scoreJobForCandidate(job, profile, { now: FIXED_NOW });
+    expect(result.skillsMatch).toBeGreaterThanOrEqual(75);
+  });
+
+  it("labels conservative adjacent transferable skills and penalizes low quality jobs", () => {
+    const profile = makeBenchmarkProfile({
+      skills: [{ name: "docker", level: "advanced" }],
+    });
+    const cleanJob = makeJob({
+      tagsJson: JSON.stringify(["kubernetes"]),
+      intelligenceJson: JSON.stringify({
+        requiredSkills: ["kubernetes"],
+        optionalSkills: [],
+      }),
+    });
+    const clean = scoreJobForCandidate(cleanJob, profile, { now: FIXED_NOW });
+    expect(clean.reasons).toContain("Transferable (adjacent): docker -> kubernetes");
+    expect(clean.skillsMatch).toBeLessThan(30);
+
+    const lowQualityJob = makeJob({
+      qualityScore: 30,
+      applyUrl: "",
+      intelligenceJson: JSON.stringify({
+        requiredSkills: ["react"],
+        optionalSkills: [],
+        suspicious_fee: true,
+      }),
+    });
+    const penalized = scoreJobForCandidate(lowQualityJob, makeBenchmarkProfile(), {
+      now: FIXED_NOW,
+    });
+    expect(penalized.overallMatch).toBeLessThan(clean.overallMatch + 40);
+    expect(penalized.reasons.some((r) => r.includes("Quality warning:"))).toBe(true);
   });
 });

@@ -3,18 +3,23 @@ import type { BatchItem } from "drizzle-orm/batch";
 import { drizzle, type DrizzleD1Database } from "drizzle-orm/d1";
 import * as schema from "./schema";
 import { ingestRuns, jobs, sources, type JobRow, type NewJobRow } from "./schema";
-import { sanitizeFtsQuery, sanitizeTagFtsQuery, combineFtsQueries } from "../lib/fts";
-import {
+import { sanitizeFtsQuery, sanitizeTagFtsQuery, combineFtsQueries } from "../lib/fts";import {
   buildInterestFilterConditions,
   buildOrFtsQuery,
   hasConfiguredInterests,
   type UserInterests,
 } from "../lib/interests";
+import { evaluateJobGeoEligibility, type GeoTarget, type JobLike } from "../lib/geo";
+export type { JobRow } from "./schema";
 import type {
+  ExperienceLevel,
   IngestJob,
   IngestPayload,
   JobsQueryInput,
+  Region,
+  RoleCategory,
   SourceStat,
+  WorkMode,
 } from "../lib/validation";
 
 const JOB_COLUMNS_PER_ROW = 31;
@@ -435,145 +440,212 @@ function getIndiaScopedRegions(
   return [...requested];
 }
 
-function normalizeGeoToken(value: string | null | undefined): string {
-  return (value ?? "").trim().toLowerCase().replace(/[\s-]+/g, "_");
+function isConfirmedIndiaEligibleGeo(job: JobRow): boolean {
+  const result = evaluateJobGeoEligibility(job, {
+    country: "IN",
+    geoMode: "confirmed",
+  });
+  return result.eligibilityStatus === "eligible";
 }
 
-const WORLDWIDE_GEO_SCOPES = new Set([
-  "remote_worldwide",
-  "worldwide",
-  "global",
-  "remote_global",
-  "remote_world",
-  "world",
-]);
-const US_ONLY_GEO_SCOPES = new Set([
-  "remote_us_only",
-  "us_only",
-  "remote_us",
-  "us_remote_only",
-  "united_states_only",
-  "remote_united_states_only",
-  "us",
-  "usa",
-  "united_states",
-]);
-const EU_ONLY_GEO_SCOPES = new Set([
-  "remote_eu_only",
-  "eu_only",
-  "remote_europe_only",
-  "europe_only",
-  "eu_remote_only",
-  "eu",
-  "europe",
-]);
-const LATAM_ONLY_GEO_SCOPES = new Set([
-  "remote_latam_only",
-  "latam_only",
-  "remote_latam",
-  "latin_america_only",
-  "latin america only",
-]);
-const APAC_ONLY_GEO_SCOPES = new Set([
-  "remote_apac_only",
-  "apac_only",
-  "remote_apac",
-  "asia_pacific_only",
-  "asia pacific only",
-]);
+export function jobMatchesQueryFilter(
+  job: JobRow,
+  input: JobsQueryInput,
+  nowMs: number = Date.now(),
+): boolean {
+  const workMode = (job.workMode ?? "").toLowerCase() as string;
+  const roleCategory = (job.roleCategory ?? "").toLowerCase() as string;
+  const region = (job.region ?? "").toLowerCase() as string;
+  const experienceLevel = (job.experienceLevel ?? "").toLowerCase() as string;
 
-function jobIsConfirmedIndiaEligible(job: JobRow): boolean {
-  if (job.region === "india") {
-    return true;
-  }
-  const intelligence = parseJobIntelligence(job);
-  const geoScope = normalizeGeoToken(intelligence.geoScope);
-  if (WORLDWIDE_GEO_SCOPES.has(geoScope)) {
-    return true;
-  }
-  return intelligence.eligibleCountries.some((country) =>
-    ["india", "in", "ind"].includes(country.trim().toLowerCase()),
-  );
-}
-
-const US_ONLY_TEXT_PATTERNS: readonly RegExp[] = [
-  /\bremote[_ -]us[_ -]only\b/,
-  /\bus only\b/,
-  /\bu\.s\. only\b/,
-  /\bunited states only\b/,
-  /\b(?:us|u\.s\.a?|united states)-based candidates? only\b/,
-  /\bonly (?:for |open to )?(?:us|u\.s\.a?|united states)-based\b/,
-  /\bmust (?:be|reside|live|be located|be based).{0,40}\b(?:in|within) (?:the )?(?:us|u\.s\.a?|united states)\b/,
-  /\b(?:based|located) in (?:the )?(?:us|u\.s\.a?|united states)\b.{0,30}\bonly\b/,
-  /\b(?:authorized|authorised|eligible) to work in (?:the )?(?:us|u\.s\.a?|united states)\b/,
-  /\bremote\s*[-–—,|]\s*(?:us|u\.s\.a?|united states)\b(?![^\n]{0,40}\b(?:india|worldwide|global)\b)/,
-  /\bremote\s*\(\s*(?:us|u\.s\.a?|united states)\s*\)/,
-  /\b(?:us|united states)\s+(?:remote only|only)\b/,
-  /\bopen to us\b.{0,20}\bonly\b/,
-];
-
-const EU_ONLY_TEXT_PATTERNS: readonly RegExp[] = [
-  /\bremote[_ -]eu[_ -]only\b/,
-  /\beu only\b/,
-  /\beurope only\b/,
-  /\beuropean union only\b/,
-  /\b(?:eu|europe)-based candidates? only\b/,
-  /\bmust (?:be|reside|live|be located|be based).{0,40}\b(?:in|within) (?:the )?(?:eu|europe|european union)\b/,
-  /\b(?:based|located) in (?:the )?(?:eu|europe|european union)\b.{0,30}\bonly\b/,
-  /\bremote\s*[-–—,|]\s*(?:eu|europe)\b(?![^\n]{0,40}\b(?:india|worldwide|global)\b)/,
-  /\bremote\s*\(\s*(?:eu|europe)\s*\)/,
-];
-
-const LATAM_OR_COUNTRY_ONLY_TEXT_PATTERNS: readonly RegExp[] = [
-  /\bremote[_ -](?:latam|apac)[_ -]only\b/,
-  /\b(?:latam|latin america)\s+only\b/,
-  /\bremote\s*[-–—,|]\s*(?:colombia|brazil|mexico|argentina|chile|canada|uk|united kingdom|latam|latin america)\b(?![^\n]{0,40}\b(?:india|worldwide|global)\b)/,
-  /\bremote\s*\(\s*(?:colombia|brazil|mexico|argentina|chile|canada|uk|united kingdom|latam|latin america)\s*\)/,
-  /\b(?:bogota|bogotá|medellin|medellín|colombia|brazil|são paulo|sao paulo|mexico city)\b/,
-];
-
-function jobIsRestrictedNonIndia(job: JobRow): boolean {
-  const intelligence = parseJobIntelligence(job);
-  const geoScope = normalizeGeoToken(intelligence.geoScope);
-  if (
-    US_ONLY_GEO_SCOPES.has(geoScope) ||
-    EU_ONLY_GEO_SCOPES.has(geoScope) ||
-    LATAM_ONLY_GEO_SCOPES.has(geoScope) ||
-    APAC_ONLY_GEO_SCOPES.has(geoScope)
-  ) {
-    return true;
-  }
-  if (WORLDWIDE_GEO_SCOPES.has(geoScope)) {
+  if (input.modes && input.modes.length > 0) {
+    if (!input.modes.includes(workMode as WorkMode)) {
+      return false;
+    }
+  } else if (input.mode && workMode !== input.mode) {
     return false;
   }
-  const eligible = intelligence.eligibleCountries.map((country) =>
-    country.trim().toLowerCase().replace(/[\s-]+/g, "_"),
-  );
-  if (
-    eligible.some((country) => ["india", "in", "ind"].includes(country))
-  ) {
+
+  if (input.roles && input.roles.length > 0) {
+    if (!input.roles.includes(roleCategory as RoleCategory)) {
+      return false;
+    }
+  } else if (input.role && roleCategory !== input.role) {
     return false;
   }
-  if (eligible.length > 0) {
-    const globalMarkers = new Set([
-      "global",
-      "worldwide",
-      "anywhere",
-      "apac",
-      "asia",
-      "asia_pacific",
-    ]);
-    if (!eligible.some((country) => globalMarkers.has(country))) {
-      return true;
+
+  if (input.regions && input.regions.length > 0) {
+    if (!input.regions.includes(region as Region)) {
+      return false;
+    }
+  } else if (input.region && region !== input.region) {
+    return false;
+  }
+
+  const requestedExps: string[] = [];
+  if (input.exps && input.exps.length > 0) {
+    requestedExps.push(...input.exps);
+  } else if (input.exp) {
+    requestedExps.push(input.exp);
+  }
+  if (requestedExps.length > 0) {
+    const expSet = new Set(
+      requestedExps.flatMap((exp) =>
+        exp === "beginner" ? ["internship", "fresher"] : [exp],
+      ),
+    );
+    if (!expSet.has(experienceLevel as ExperienceLevel)) {
+      return false;
     }
   }
-  const text =
-    `${job.location ?? ""} ${job.title ?? ""} ${job.descriptionSnippet ?? ""}`.toLowerCase();
-  return (
-    US_ONLY_TEXT_PATTERNS.some((pattern) => pattern.test(text)) ||
-    EU_ONLY_TEXT_PATTERNS.some((pattern) => pattern.test(text)) ||
-    LATAM_OR_COUNTRY_ONLY_TEXT_PATTERNS.some((pattern) => pattern.test(text))
-  );
+
+  if (input.days) {
+    const cutoff = nowMs - input.days * 24 * 60 * 60 * 1000;
+    if (new Date(job.postedAt).getTime() < cutoff) {
+      return false;
+    }
+  }
+
+  const jobTags = toStringList(job.tagsJson ? safeParseJson(job.tagsJson) : []);
+  if (input.tags.length > 0) {
+    const matched =
+      input.tagMode === "all"
+        ? input.tags.every((tag) => jobTags.includes(tag))
+        : input.tags.some((tag) => jobTags.includes(tag));
+    if (!matched) {
+      return false;
+    }
+  }
+  if (input.excludeTags && input.excludeTags.length > 0) {
+    if (input.excludeTags.some((tag) => jobTags.includes(tag))) {
+      return false;
+    }
+  }
+
+  if (input.excludeTerms && input.excludeTerms.length > 0) {
+    const haystack = [job.title, job.descriptionSnippet, job.descriptionHtml]
+      .filter((value): value is string => typeof value === "string")
+      .join(" ")
+      .toLowerCase();
+    if (
+      input.excludeTerms.some((term) =>
+        haystack.includes(term.trim().toLowerCase()),
+      )
+    ) {
+      return false;
+    }
+  }
+
+  const requestedRoles: string[] =
+    input.roles && input.roles.length > 0
+      ? input.roles
+      : input.role
+        ? [input.role]
+        : [];
+  if (
+    requestedRoles.length > 0 &&
+    requestedRoles.every((role) => IC_ENGINEERING_QUERY_ROLES.has(role)) &&
+    !requestsManagementTitle(input.q, input.queries)
+  ) {
+    const managementTokens = [
+      "counsel",
+      "attorney",
+      "marketing",
+      "influencer",
+      "assistant",
+      "collections",
+      "recruiter",
+      "director",
+      "vp",
+      "manager",
+      "designer",
+      "sales",
+      "head",
+      "talent",
+      "chief",
+      "cto",
+      "ceo",
+      "founder",
+      "strategist",
+      "support",
+      "consultant",
+      "consulting",
+      "compliance",
+      "investigations",
+      "finops",
+      "policy",
+      "economics",
+      "veeva",
+    ];
+    const titleText = (job.title ?? "").toLowerCase();
+    if (managementTokens.some((token) => titleText.includes(token))) {
+      return false;
+    }
+  }
+
+  if (requestedExps.length > 0) {
+    const expSet = new Set(requestedExps);
+    const hasSenior = expSet.has("senior");
+    const hasInternship =
+      expSet.has("internship") || expSet.has("beginner");
+    const searchText = [input.q ?? "", ...(input.queries ?? [])].join(" ");
+    const explicitlyRequestsSenior = /\b(senior|sr\.?|staff|principal)\b/i.test(
+      searchText,
+    );
+    const explicitlyRequestsIntern = /\b(intern|internship)\b/i.test(
+      searchText,
+    );
+    const titleText = (job.title ?? "").toLowerCase();
+    if (!hasSenior && !explicitlyRequestsSenior) {
+      if (
+        ["senior", "sr", "staff", "principal"].some((kw) =>
+          titleText.includes(kw),
+        )
+      ) {
+        return false;
+      }
+    }
+    if (!hasInternship && !explicitlyRequestsIntern) {
+      if (["intern", "internship"].some((kw) => titleText.includes(kw))) {
+        return false;
+      }
+    }
+  }
+
+  if (
+    input.eligibleCountry ||
+    input.geoMode ||
+    getIndiaScopedRegions(input)
+  ) {
+    const target: GeoTarget = {
+      regions:
+        input.regions && input.regions.length > 0
+          ? input.regions
+          : input.region
+            ? [input.region]
+            : [],
+      country: input.eligibleCountry,
+      workModes:
+        input.modes && input.modes.length > 0
+          ? input.modes
+          : input.mode
+            ? [input.mode]
+            : [],
+      geoMode: input.geoMode,
+    };
+    const result = evaluateJobGeoEligibility(job as unknown as JobLike, target);
+    if (result.eligibilityStatus === "ineligible") {
+      return false;
+    }
+    if (
+      result.eligibilityStatus === "uncertain" &&
+      input.geoMode === "confirmed"
+    ) {
+      return false;
+    }
+  }
+
+  return true;
 }
 
 function normalizeDedupeTitle(title: string): string {
@@ -606,6 +678,7 @@ function jobDedupeKey(job: JobRow): string {
     (job.companySlug ?? "").trim() || (job.company ?? "").trim();
   const companyKey = companySource
     .toLowerCase()
+    .replace(/\b(careers|jobs|hiring|team)\b\s*$/, "")
     .replace(/[^a-z0-9]+/g, "")
     .trim();
   return `${companyKey}:${normalizeDedupeTitle(job.title ?? "")}`;
@@ -774,7 +847,7 @@ export function buildJobsWhereConditions(
     }
   }
 
-  if (getIndiaScopedRegions(input, options)) {
+  if (getIndiaScopedRegions(input, options) || input.eligibleCountry === "IN") {
     conditions.push(
       sql`NOT (
         lower(coalesce(jobs.intelligence_json, '')) LIKE '%remote_us_only%'
@@ -850,7 +923,10 @@ export function buildJobsWhereConditions(
     !input.sources?.length &&
     !options.excludeHiddenForUserId &&
     !useInterests &&
-    (!input.excludeTags || input.excludeTags.length === 0);
+    (!input.excludeTags || input.excludeTags.length === 0) &&
+    !input.eligibleCountry &&
+    !input.geoMode &&
+    (!input.excludeTerms || input.excludeTerms.length === 0);
 
   return { conditions, ftsQuery, isCompletelyUnfiltered };
 }
@@ -864,7 +940,8 @@ export async function queryJobs(
 
   const where = and(...conditions);
   const offset = (input.page - 1) * input.pageSize;
-  const indiaScoped = Boolean(getIndiaScopedRegions(input, options));
+  const indiaScoped =
+    Boolean(getIndiaScopedRegions(input, options)) || input.eligibleCountry === "IN";
   const indiaOrderClause: SQL[] = indiaScoped
     ? [
         asc(
@@ -907,10 +984,13 @@ export async function queryJobs(
 
   // Fetch an extra window from the start so duplicates (and restricted
   // non-India rows) removed in JS do not shrink the requested page.
-  const fetchLimit = Math.max(
+  let fetchLimit = Math.max(
     input.pageSize,
     input.page === 1 ? input.pageSize * 3 : offset + input.pageSize * 2,
   );
+  if (indiaScoped) {
+    fetchLimit = Math.max(fetchLimit, 300);
+  }
   const rowsQuery = db
     .select()
     .from(jobs)
@@ -955,16 +1035,27 @@ export async function queryJobs(
     total = Number(countRow?.count ?? 0);
   }
 
-  let processedRows = indiaScoped
-    ? rows.filter((job) => !jobIsRestrictedNonIndia(job))
-    : rows;
+  let processedRows = rows;
   processedRows = dedupeJobs(processedRows);
+
+  const needsJsFilter =
+    Boolean(input.eligibleCountry) ||
+    Boolean(input.geoMode) ||
+    Boolean(input.excludeTerms?.length) ||
+    Boolean(getIndiaScopedRegions(input));
+
+  if (needsJsFilter) {
+    processedRows = processedRows.filter((job) =>
+      jobMatchesQueryFilter(job, input, Date.now()),
+    );
+  }
+
   if (indiaScoped) {
     processedRows = processedRows
       .map((job, index) => ({ job, index }))
       .sort((a, b) => {
-        const tierA = jobIsConfirmedIndiaEligible(a.job) ? 0 : 1;
-        const tierB = jobIsConfirmedIndiaEligible(b.job) ? 0 : 1;
+        const tierA = isConfirmedIndiaEligibleGeo(a.job) ? 0 : 1;
+        const tierB = isConfirmedIndiaEligibleGeo(b.job) ? 0 : 1;
         return tierA !== tierB ? tierA - tierB : a.index - b.index;
       })
       .map((entry) => entry.job);

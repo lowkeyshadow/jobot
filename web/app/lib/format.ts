@@ -104,13 +104,16 @@ export function formatSalary(job: SalaryParts): string | null {
   const currency = normalizeCurrency(job.salaryCurrency);
   const formatter = getSalaryFormatter(currency);
 
+  const formatAmount = (amount: number): string =>
+    formatter.format(amount).replace(/\u00a0/g, " ");
+
   if (salaryMin != null && salaryMax != null) {
-    return `${formatter.format(salaryMin)}–${formatter.format(salaryMax)}`;
+    return `${formatAmount(salaryMin)}–${formatAmount(salaryMax)}`;
   }
   if (salaryMin != null) {
-    return `${formatter.format(salaryMin)}+`;
+    return `${formatAmount(salaryMin)}+`;
   }
-  return `up to ${formatter.format(salaryMax as number)}`;
+  return `up to ${formatAmount(salaryMax as number)}`;
 }
 
 function normalizeCurrency(value: string | null): string {
