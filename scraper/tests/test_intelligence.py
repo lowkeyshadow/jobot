@@ -276,7 +276,9 @@ def test_build_populates_intelligence_fields() -> None:
         "salaryStatus",
         "sourceReliability",
         "flags",
+        "classifierVersion",
     } <= set(data)
+    assert data["classifierVersion"] == "2.0"
     assert data["sourceReliability"] == 92
     assert data["edu"] in {"none", "enrolled_student", "bachelors", "masters"}
     assert data["salaryStatus"] in {"listed", "unpaid", "unknown"}

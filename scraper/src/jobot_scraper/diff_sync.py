@@ -53,7 +53,9 @@ class Delta:
 
     @property
     def changed(self) -> list[NormalizedJob]:
-        return [*self.new, *self.updated]
+        # Existing rows (updates) must be pushed before new rows so changed
+        # D1 rows are synced before the much larger new-row insert.
+        return [*self.updated, *self.new]
 
     @property
     def counts(self) -> dict[str, int]:
@@ -190,7 +192,7 @@ def compute_delta(
         if last_seen < cutoff:
             delta.expired.append(job_id)
     delta.expired.sort()
-    delta.new.sort(key=_sync_order)
+    delta.new.sort(key=_delta_new_priority)
     delta.updated.sort(key=_sync_order)
     return delta
 
@@ -204,6 +206,17 @@ def _sync_order(job: NormalizedJob) -> tuple[int, float]:
         mode_rank = 2
     posted = parse_timestamp(job.posted_at).timestamp()
     return (mode_rank, -posted)
+
+
+def _delta_new_priority(job: NormalizedJob) -> tuple[int, int, int, int, float]:
+    """Priority sort key for new rows: engineering roles, remote, regional
+    (india/global), then higher quality and newer postings first."""
+
+    role_rank = 0 if job.role_category != "other" else 1
+    mode_rank = 0 if job.work_mode == "remote" else 1
+    region_rank = 0 if job.region in ("india", "global") else 1
+    posted = parse_timestamp(job.posted_at).timestamp()
+    return (role_rank, mode_rank, region_rank, -job.quality_score, -posted)
 
 
 def chunked(items: Sequence[NormalizedJob], size: int = DEFAULT_CHUNK_SIZE) -> Iterator[list[NormalizedJob]]:
@@ -297,6 +310,24 @@ def _extract_non_negative_int(data: dict[str, Any], key: str) -> int | None:
     return value if value >= 0 else None
 
 
+_WRITE_BUDGET_STATUSES = frozenset({429, 500})
+_WRITE_BUDGET_MARKERS = ("quota", "rows_written", "exceeded")
+
+
+def _is_write_budget_error(exc: httpx.HTTPStatusError) -> bool:
+    """Return True for D1 daily write quota / 429 / 500 responses whose
+    message mentions quota/rows_written/exceeded."""
+
+    response = exc.response
+    status = response.status_code if response is not None else 0
+    message = (str(exc) or "").lower()
+    if status not in _WRITE_BUDGET_STATUSES and not any(
+        marker in message for marker in _WRITE_BUDGET_MARKERS
+    ):
+        return False
+    return any(marker in message for marker in _WRITE_BUDGET_MARKERS)
+
+
 def _finalize_run_summary(
     run_summary: dict[str, Any] | None,
     result: SyncResult,
@@ -311,6 +342,8 @@ def _finalize_run_summary(
             summary["inserted_count"] = result.inserted
         if "updated_count" in summary:
             summary["updated_count"] = result.updated
+        summary["budget_exhausted"] = True
+        summary["deferred_jobs"] = result.deferred_jobs
         note = (
             f"write budget exhausted ({result.rows_written} rows written); "
             f"deferred {result.deferred_jobs} jobs"
@@ -452,7 +485,19 @@ async def run_sync(
             batch_stats = stats_chunks[0] if is_last and stats_chunks else []
             run = run_summary if attach_final else None
             batch_prune = prune_before if attach_final else None
-            await deliver(batch, expired_for_batch, batch_stats, run, batch_prune)
+            try:
+                await deliver(batch, expired_for_batch, batch_stats, run, batch_prune)
+            except httpx.HTTPStatusError as exc:
+                if not _is_write_budget_error(exc):
+                    raise
+                remaining = sum(len(item) for item in batches[index:])
+                result.budget_exhausted = True
+                result.deferred_jobs = remaining
+                log_progress(
+                    f"write budget exhausted: rows_written={result.rows_written} "
+                    f"deferred={remaining}"
+                )
+                break
             if not dry_run:
                 sent_jobs_count += len(batch)
             remaining = sum(len(item) for item in batches[index + 1 :])

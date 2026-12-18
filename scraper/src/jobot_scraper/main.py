@@ -67,6 +67,9 @@ def _source_active_count(status: dict[str, Any], state: IngestState) -> int:
 def build_run_telemetry_notes(
     statuses: Sequence[dict[str, Any]],
     duplicate_count: int,
+    *,
+    budget_exhausted: bool = False,
+    deferred_jobs: int = 0,
 ) -> str:
     successful = sum(1 for status in statuses if status.get("status") == "ok")
     not_modified = sum(1 for status in statuses if status.get("status") == "not_modified")
@@ -86,6 +89,8 @@ def build_run_telemetry_notes(
         "total_sources": len(statuses),
         "duplicate_count": duplicate_count,
         "failed_source_details": details,
+        "budget_exhausted": budget_exhausted,
+        "deferred_jobs": deferred_jobs,
     }
     return json.dumps(payload, separators=(",", ":"), sort_keys=True)
 
@@ -498,6 +503,13 @@ async def run(args: argparse.Namespace) -> RunStats:
             max_sync_seconds=args.max_sync_seconds,
             r2_uploader=r2_uploader,
         )
+        if sync.budget_exhausted or sync.deferred_jobs:
+            run_summary_payload["notes"] = build_run_telemetry_notes(
+                statuses,
+                duplicate_count,
+                budget_exhausted=sync.budget_exhausted,
+                deferred_jobs=sync.deferred_jobs,
+            )
         if not args.dry_run:
             save_cache_file(str(cache_path), cache)
         stats.inserted = sync.inserted

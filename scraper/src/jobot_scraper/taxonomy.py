@@ -217,6 +217,38 @@ IMPLIED_TAGS: dict[str, list[str]] = {
     "rag": ["llm"],
 }
 
+# Generic job tags that are kept in ``tags`` but must not be treated as
+# technical skills (and therefore must not drive role classification).
+_NON_TECH_SKILL_TAGS = frozenset(
+    {
+        "equity",
+        "performance",
+        "systems",
+        "platform",
+        "async",
+        "visa-sponsorship",
+        "early-stage",
+        "founding-engineer",
+        "relocation",
+        "4-day-week",
+        "open-source",
+        "fintech",
+        "devtools",
+        "saas",
+        "healthtech",
+        "edtech",
+        "ecommerce",
+        "gaming",
+        "robotics",
+        "climate",
+        "compliance",
+        "b2b",
+        "early-career",
+        "new-grad",
+        "international",
+    }
+)
+
 # Short acronyms are matched case-sensitively (uppercase only) so common
 # English words (e.g. "rag", "sdk") do not false-positive.
 _ACRONYM_ITEMS: tuple[tuple[str, str], ...] = (
@@ -896,7 +928,8 @@ def _geo_info(
     if region == "eu":
         return ("remote_eu_only", ["EU"], 1.0)
     if region in ("apac", "latam", "other"):
-        return ("remote_country_restricted", [], 0.5)
+        restricted_countries = {"apac": ["APAC"], "latam": ["LATAM"]}.get(region, ["RESTRICTED"])
+        return ("remote_country_restricted", restricted_countries, 0.5)
     if region == "global":
         explicit_worldwide = bool(
             _GLOBAL_LOCATION_RE.search(location or "")
@@ -965,6 +998,9 @@ def detect_experience_level(title: str, description: str = "") -> str:
     if clean_title:
         if _EXP_INTERN_RE.search(clean_title):
             return "internship"
+        desc_years_min, _ = _extract_years_bounds(description) if description else (None, None)
+        if desc_years_min is not None and desc_years_min >= 5:
+            return "senior"
         if _EXP_SENIOR_RE.search(clean_title):
             return "senior"
         if _EXP_FRESHER_TITLE_RE.search(clean_title):
@@ -1030,7 +1066,7 @@ _NON_IC_TITLE_RE = re.compile(
 _GENERIC_MANAGER_RE = re.compile(r"\bmanager\b", re.I)
 _IC_GENERAL_TITLE_RE = re.compile(
     r"\b(?:software engineer|software developer|swe|sde|founding engineer|"
-    r"member of technical staff)\b",
+    r"member of technical staff|forward deployed)\b",
     re.I,
 )
 _DESIGN_TITLE_RE = re.compile(r"\b(?:designer|ui/ux|ui ux|brand|graphic)\b", re.I)
@@ -1061,6 +1097,68 @@ _FUNCTIONAL_AREA_RES: tuple[tuple[re.Pattern[str], str], ...] = (
         "support",
     ),
 )
+
+# Non-technical functional rules: consulting/advisory, finops/finance/policy,
+# compliance/investigations, and support roles must never classify into an
+# engineering role_category.
+_NON_TECH_FUNCTIONAL_RULES: list[tuple[re.Pattern[str], str]] = [
+    (
+        re.compile(
+            r"\b(?:consultant|consulting|advisor|strategist|solutions consultant|"
+            r"implementation specialist|deployment strategist)\b",
+            re.I,
+        ),
+        "other",
+    ),
+    (
+        re.compile(
+            r"\b(?:finops|economics|economist|policy|health policy|public policy|"
+            r"regulatory|risk|underwriter|treasury|actuary)\b",
+            re.I,
+        ),
+        "other",
+    ),
+    (
+        re.compile(
+            r"\b(?:compliance|investigations|investigative|aml|kyc|fraud|"
+            r"pharmacovigilance|veeva safety|clinical safety)\b",
+            re.I,
+        ),
+        "other",
+    ),
+    (
+        re.compile(
+            r"\b(?:technical support|client support|customer support|support analyst|"
+            r"support specialist|helpdesk|service desk)\b",
+            re.I,
+        ),
+        "support",
+    ),
+]
+
+# General non-engineering words that must classify as 'other' unless the
+# title also carries an engineering/data/security/AI/ML signal.
+_GENERAL_NON_TECH_WORDS_RE = re.compile(
+    r"\b(?:analyst|associate|specialist|coordinator|intern|fellow)\b", re.I
+)
+_ENGINEERING_TITLE_SIGNAL_RE = re.compile(
+    r"\b(?:engineer|developer|programmer|swe|sde|architect|sre|devops|scientist|"
+    r"data analyst|security analyst|ot security|bi analyst|qa|test)\b",
+    re.I,
+)
+
+
+def _has_engineering_title_signal(clean_title: str) -> bool:
+    if _ENGINEERING_TITLE_SIGNAL_RE.search(clean_title):
+        return True
+    return any(pattern.search(clean_title) for _, pattern in _ROLE_PATTERNS)
+
+
+def _is_general_non_engineering_title(clean_title: str) -> bool:
+    if not _GENERAL_NON_TECH_WORDS_RE.search(clean_title):
+        return False
+    return not _has_engineering_title_signal(clean_title)
+
 
 _ROLE_AREA_BY_ROLE: dict[str, str] = {
     "backend": "software_engineering",
@@ -1164,6 +1262,11 @@ def _detect_role(
     for pattern, area in _FUNCTIONAL_AREA_RES:
         if pattern.search(clean_title):
             return ("other", area, 0.9, "non_tech")
+    for pattern, area in _NON_TECH_FUNCTIONAL_RULES:
+        if pattern.search(clean_title):
+            return ("other", area, 0.9, "non_tech")
+    if _is_general_non_engineering_title(clean_title):
+        return ("other", "other", 0.9, "non_tech")
     if _is_management_title(clean_title):
         return ("other", "management", 1.0, "title")
     if _IC_GENERAL_TITLE_RE.search(clean_title) and stack is None:
@@ -1564,6 +1667,9 @@ def _detect_experience_meta(title: str, description: str) -> tuple[str, float]:
     if clean_title:
         if _EXP_INTERN_RE.search(clean_title):
             return ("title", 1.0)
+        desc_years_min, _ = _extract_years_bounds(description) if description else (None, None)
+        if desc_years_min is not None and desc_years_min >= 5:
+            return ("description", 0.5)
         if _EXP_SENIOR_RE.search(clean_title):
             return ("title", 1.0)
         if _EXP_FRESHER_TITLE_RE.search(clean_title):
@@ -1597,8 +1703,12 @@ def analyze(
     salary_min, salary_max, salary_currency = parse_salary(mode_text)
     years_min, years_max = _extract_years_bounds(description)
     required_lines, optional_lines = _split_jd_sections(description)
-    required_skills = extract_tags("\n".join(required_lines))
-    optional_skills = extract_tags("\n".join(optional_lines))
+    required_skills = [
+        tag for tag in extract_tags("\n".join(required_lines)) if tag not in _NON_TECH_SKILL_TAGS
+    ]
+    optional_skills = [
+        tag for tag in extract_tags("\n".join(optional_lines)) if tag not in _NON_TECH_SKILL_TAGS
+    ]
     education_req = _detect_education_req(mode_text)
     salary_status = _detect_salary_status(mode_text)
     quality_score, quality_flags = _compute_quality(

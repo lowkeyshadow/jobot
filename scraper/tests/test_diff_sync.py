@@ -460,8 +460,11 @@ async def test_run_sync_stops_cleanly_when_write_budget_exhausted() -> None:
 
     assert len(payloads) == 2
     assert len(payloads[0]["jobs"]) == 2
-    # new jobs must be sent before updated jobs
-    assert [job["id"] for job in payloads[0]["jobs"]] == [new_jobs[0].id, new_jobs[1].id]
+    # updated jobs must be synced before new jobs
+    assert [job["id"] for job in payloads[0]["jobs"]] == [
+        updated_job.id,
+        new_jobs[0].id,
+    ]
     assert payloads[1]["jobs"] == []
     assert payloads[1]["source_stats"] == stats
     assert payloads[1]["prune_before"] == to_iso(NOW - diff_sync.timedelta(days=14))
@@ -526,3 +529,86 @@ async def test_run_sync_uploads_only_synced_batches_to_r2() -> None:
     assert "prune_before" not in ingest_payloads[0]
     assert result.budget_exhausted is True
     assert result.deferred_jobs == 1
+
+
+def test_delta_updated_synced_before_new() -> None:
+    updated_job = _job("upd-1", title="Staff Engineer")
+    new_job = _job("new-1")
+    state = IngestState(
+        jobs={
+            updated_job.id: RemoteJobState(
+                id=updated_job.id,
+                content_hash="stale-hash",
+                last_seen_at="2026-12-14T00:00:00Z",
+                source="greenhouse",
+            )
+        }
+    )
+    delta = compute_delta([updated_job, new_job], state, now=NOW)
+    assert [job.id for job in delta.changed] == [updated_job.id, new_job.id]
+
+
+def test_delta_new_sorted_by_priority() -> None:
+    other_job = _job("other-1", title="Policy Analyst")
+    eng_job = _job("eng-1", title="Backend Engineer")
+    delta = compute_delta([other_job, eng_job], IngestState(), now=NOW)
+    assert [job.id for job in delta.new] == [eng_job.id, other_job.id]
+
+
+async def test_run_sync_handles_d1_write_quota_error_gracefully(
+    monkeypatch,
+) -> None:
+    async def fake_sleep(delay: float) -> None:
+        return None
+
+    monkeypatch.setattr(diff_sync.asyncio, "sleep", fake_sleep)
+    jobs = [_job("1"), _job("2"), _job("3")]
+    payloads: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        payloads.append(payload)
+        if not payload["jobs"]:
+            return httpx.Response(200, json={"ok": True, "rows_written": 0})
+        if len(payload["jobs"]) == 1:
+            return httpx.Response(
+                500, text="D1_ERROR: daily write quota exceeded (rows_written=100 exceeded)"
+            )
+        return httpx.Response(200, json={"ok": True, "rows_written": 2})
+
+    stats = [{"key": "greenhouse:acme", "adapter": "greenhouse", "label": "Acme"}]
+    run_summary = {
+        "started_at": "2026-12-15T20:15:00Z",
+        "status": "ok",
+        "fetched_count": 3,
+        "inserted_count": 3,
+        "updated_count": 0,
+        "expired_count": 0,
+        "duration_ms": 123,
+    }
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        result = await run_sync(
+            client,
+            base_url="https://jobot.example",
+            secret="s3cret",
+            local_jobs=jobs,
+            state=IngestState(),
+            now=NOW,
+            chunk_size=2,
+            source_stats=stats,
+            run_summary=run_summary,
+        )
+
+    assert result.budget_exhausted is True
+    assert result.deferred_jobs == 1
+    assert result.inserted == 2
+    # Batch 0 (2 jobs) succeeded; the 1-job batch failed (3 attempts due to
+    # retries); a 0-job summary batch with source_stats and run is flushed.
+    assert len(payloads) == 5
+    assert len(payloads[0]["jobs"]) == 2
+    assert all(len(payload["jobs"]) == 1 for payload in payloads[1:4])
+    assert payloads[4]["jobs"] == []
+    assert payloads[4]["source_stats"] == stats
+    assert payloads[4]["run"]["budget_exhausted"] is True
+    assert payloads[4]["run"]["deferred_jobs"] == 1

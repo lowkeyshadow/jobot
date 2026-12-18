@@ -471,6 +471,7 @@ class NormalizedJob(BaseModel):
             apply_url=resolved_apply,
         )
         intelligence = {
+            "classifierVersion": "2.0",
             "reqSkills": analysis.required_skills,
             "optSkills": analysis.optional_skills,
             "edu": analysis.education_req,

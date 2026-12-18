@@ -183,3 +183,99 @@ def test_intelligence_json_contains_new_keys() -> None:
     assert 0.0 <= data["geoConfidence"] <= 1.0
     assert "expConfidence" in data
     assert data["expSource"] in {"title", "description", "unspecified"}
+
+
+def test_live_production_role_examples() -> None:
+    expected = [
+        ("Cloud FinOps Consulting Intern", "other", "internship"),
+        ("Summer Intern in Health Policy/Economics", "other", "internship"),
+        ("Compliance Investigations Associate", "other", "unspecified"),
+        ("Deployment Strategist Lead", "other", "senior"),
+        ("Technical Support Analyst", "other", None),
+        ("Consultant, Veeva Safety", "other", None),
+        ("Client Support Analyst", "other", None),
+        ("Associate Data Engineer", "data", "entry"),
+        ("Associate OT Security Analyst", "security", None),
+        ("Machine Learning Engineer", "ai_ml", None),
+        ("Cloud Infrastructure Engineer", "devops", None),
+        ("Forward Deployed Engineer", "swe", None),
+    ]
+    for title, role, exp in expected:
+        result = _analyze(title)
+        assert result.role_category == role, (title, result.role_category)
+        if exp is not None:
+            assert result.experience_level == exp, (title, result.experience_level)
+
+
+def test_live_support_titles_have_support_functional_area() -> None:
+    for title in ("Technical Support Analyst", "Client Support Analyst", "Support Specialist"):
+        result = _analyze(title)
+        assert result.role_category == "other"
+        assert result.functional_area == "support"
+
+
+def test_live_ot_security_analyst_is_security_not_fullstack() -> None:
+    result = _analyze("Associate OT Security Analyst")
+    assert result.role_category == "security"
+    assert result.role_category != "fullstack"
+
+
+def test_live_forward_deployed_engineer_is_ic_engineering() -> None:
+    result = _analyze("Forward Deployed Engineer")
+    assert result.role_category in {"fullstack", "swe"}
+
+
+def test_non_tech_analyst_never_leaks_engineering_role_from_prose() -> None:
+    result = _analyze("Business Analyst", description="Requires Python, SQL, AWS experience.")
+    assert result.role_category == "other"
+
+
+def test_non_tech_consultant_never_leaks_engineering_role_from_tags() -> None:
+    result = _analyze(
+        "Consultant",
+        description="Required Skills: Python, SQL, AWS, compliance, react",
+    )
+    assert result.role_category == "other"
+
+
+def test_seven_to_eight_years_resolves_senior() -> None:
+    result = _analyze("Backend Engineer", description="We need 7-8 years of experience.")
+    assert result.experience_level == "senior"
+    assert taxonomy.detect_experience_level(
+        "Junior Backend Engineer", "We need 7-8 years of experience."
+    ) == "senior"
+
+
+def test_non_tech_skill_tags_excluded_from_required_and_optional_skills() -> None:
+    description = (
+        "Required Skills:\nPython, equity, performance, systems\n\n"
+        "Preferred:\nDocker, compliance, async"
+    )
+    result = taxonomy.analyze(
+        title="Backend Engineer", description=description, source="greenhouse"
+    )
+    assert "python" in result.required_skills
+    for tag in ("equity", "performance", "systems", "compliance", "async"):
+        assert tag not in result.required_skills
+        assert tag not in result.optional_skills
+        assert tag in result.tags
+
+
+def test_run_telemetry_notes_include_budget_fields() -> None:
+    statuses = [{"key": "greenhouse:1", "status": "ok", "count": 1}]
+    notes = build_run_telemetry_notes(
+        statuses, 0, budget_exhausted=True, deferred_jobs=2
+    )
+    data = json.loads(notes)
+    assert data["budget_exhausted"] is True
+    assert data["deferred_jobs"] == 2
+
+
+def test_restricted_geo_has_non_empty_eligible_countries() -> None:
+    result = _analyze("Backend Developer", location="Remote - Singapore")
+    assert result.geo_scope == "remote_country_restricted"
+    assert result.eligible_countries == ["APAC"]
+    result = _analyze("Backend Developer", location="Remote - Brazil")
+    assert result.eligible_countries == ["LATAM"]
+    result = _analyze("Backend Developer", location="Remote - Dubai")
+    assert result.eligible_countries == ["RESTRICTED"]
