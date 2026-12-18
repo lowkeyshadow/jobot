@@ -233,6 +233,10 @@ export const userInterests = sqliteTable("user_interests", {
   lastCheckedAt: text("last_checked_at"),
   updatedAt: text("updated_at").notNull(),
   excludedSkillsJson: text("excluded_skills_json").notNull().default("[]"),
+  learningSkillsJson: text("learning_skills_json").notNull().default("[]"),
+  skillProficienciesJson: text("skill_proficiencies_json")
+    .notNull()
+    .default("{}"),
 });
 
 export const userApiKeys = sqliteTable(
@@ -362,6 +366,7 @@ export const candidateProfiles = sqliteTable(
     graduationYear: integer("graduation_year"),
     skillsJson: text("skills_json").notNull().default("[]"),
     excludedSkillsJson: text("excluded_skills_json").notNull().default("[]"),
+    learningSkillsJson: text("learning_skills_json").notNull().default("[]"),
     projectsJson: text("projects_json").notNull().default("[]"),
     experienceJson: text("experience_json").notNull().default("[]"),
     linksJson: text("links_json").notNull().default("{}"),

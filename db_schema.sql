@@ -184,7 +184,9 @@ CREATE TABLE IF NOT EXISTS user_interests (
   salary_only INTEGER NOT NULL DEFAULT 0,
   last_checked_at TEXT,
   updated_at TEXT NOT NULL,
-  excluded_skills_json TEXT NOT NULL DEFAULT '[]'
+  excluded_skills_json TEXT NOT NULL DEFAULT '[]',
+  learning_skills_json TEXT NOT NULL DEFAULT '[]',
+  skill_proficiencies_json TEXT NOT NULL DEFAULT '{}'
 );
 
 CREATE TABLE IF NOT EXISTS user_api_keys (
@@ -289,7 +291,8 @@ CREATE TABLE IF NOT EXISTS candidate_profiles (
   companies_json TEXT NOT NULL DEFAULT '[]',
   completeness INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
+  updated_at TEXT NOT NULL,
+  learning_skills_json TEXT NOT NULL DEFAULT '[]'
 );
 
 CREATE INDEX IF NOT EXISTS idx_candidate_profiles_user ON candidate_profiles (user_id, is_default DESC, updated_at DESC);
