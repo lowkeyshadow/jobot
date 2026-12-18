@@ -57,7 +57,78 @@ export interface JobIntelligence {
   seniority: string | null;
   summary: string;
   qualitySignals: string[];
+  geoScope: string | null;
+  eligibleCountries: string[];
+  functionalArea: string | null;
+  roleConfidence: number | null;
+  expConfidence: number | null;
+  geoConfidence: number | null;
   raw: Record<string, unknown>;
+}
+
+function firstStringValue(
+  raw: Record<string, unknown>,
+  keys: readonly string[],
+): string | null {
+  for (const key of keys) {
+    const value = raw[key];
+    if (typeof value === "string" && value.trim()) {
+      return value.trim();
+    }
+  }
+  return null;
+}
+
+function firstNumberValue(
+  raw: Record<string, unknown>,
+  keys: readonly string[],
+): number | null {
+  for (const key of keys) {
+    const value = raw[key];
+    if (typeof value === "number" && Number.isFinite(value)) {
+      return value;
+    }
+    if (typeof value === "string" && value.trim()) {
+      const parsed = Number(value);
+      if (Number.isFinite(parsed)) {
+        return parsed;
+      }
+    }
+  }
+  return null;
+}
+
+function toStringListPreserveCase(value: unknown): string[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const entry of value) {
+    if (typeof entry !== "string") {
+      continue;
+    }
+    const normalized = entry.trim();
+    const dedupeKey = normalized.toLowerCase();
+    if (normalized && !seen.has(dedupeKey)) {
+      seen.add(dedupeKey);
+      result.push(normalized);
+    }
+  }
+  return result;
+}
+
+function firstStringListPreserveCase(
+  raw: Record<string, unknown>,
+  keys: readonly string[],
+): string[] {
+  for (const key of keys) {
+    const list = toStringListPreserveCase(raw[key]);
+    if (list.length > 0) {
+      return list;
+    }
+  }
+  return [];
 }
 
 function toStringList(value: unknown): string[] {
@@ -137,6 +208,28 @@ export function parseJobIntelligence(
     seniority,
     summary,
     qualitySignals,
+    geoScope: firstStringValue(raw, ["geoScope", "geo_scope", "scope"]),
+    eligibleCountries: firstStringListPreserveCase(raw, [
+      "eligibleCountries",
+      "eligible_countries",
+      "countries",
+      "eligibleRegions",
+      "eligible_regions",
+    ]),
+    functionalArea: firstStringValue(raw, [
+      "functionalArea",
+      "functional_area",
+      "function",
+      "department",
+    ]),
+    roleConfidence: firstNumberValue(raw, ["roleConfidence", "role_confidence"]),
+    expConfidence: firstNumberValue(raw, [
+      "expConfidence",
+      "exp_confidence",
+      "experienceConfidence",
+      "experience_confidence",
+    ]),
+    geoConfidence: firstNumberValue(raw, ["geoConfidence", "geo_confidence"]),
     raw,
   };
 }
@@ -185,6 +278,7 @@ const IC_ENGINEERING_QUERY_ROLES = new Set([
   "backend",
   "frontend",
   "fullstack",
+  "swe",
   "mobile",
   "devops",
   "ai_ml",
@@ -231,7 +325,7 @@ function buildLocationFtsQuery(
       clauses.push(wrapped);
     }
   }
-  return clauses.slice(0, 10).join(" OR ");
+  return clauses.slice(0, 20).join(" OR ");
 }
 
 function requestsManagementTitle(
@@ -239,26 +333,213 @@ function requestsManagementTitle(
   queries: readonly string[] | undefined,
 ): boolean {
   const text = [q ?? "", ...(queries ?? [])].join(" ");
-  return /\b(manager|management|director|vp|vice\s+president|head|lead|recruiter|talent|sales|chief|cto|ceo|founder|product)\b/i.test(
+  return /\b(manager|management|director|vp|vice\s+president|head|lead|recruiter|talent|sales|chief|cto|ceo|founder|product|counsel|attorney|marketing|influencer|assistant|collections|designer)\b/i.test(
     text,
   );
 }
 
 function buildIcTitleExclusionFts(): string {
   const tokens = [
-    "manager",
+    "counsel",
+    "attorney",
+    "marketing",
+    "influencer",
+    "assistant",
+    "collections",
+    "recruiter",
     "director",
     "vp",
-    "head",
-    "recruiter",
-    "talent",
+    "manager",
+    "designer",
     "sales",
+    "head",
+    "talent",
     "chief",
     "cto",
     "ceo",
     "founder",
   ];
   return tokens.map((token) => `title : "${token}"`).join(" OR ");
+}
+
+function getIndiaScopedRegions(
+  input: JobsQueryInput,
+  options: JobsQueryOptions = {},
+): string[] | null {
+  const requested: readonly string[] =
+    input.regions && input.regions.length > 0
+      ? input.regions
+      : input.region
+        ? [input.region]
+        : options.interests && options.interests.regions.length > 0
+          ? options.interests.regions
+          : [];
+  if (!requested.includes("india")) {
+    return null;
+  }
+  if (!requested.every((region) => region === "india" || region === "global")) {
+    return null;
+  }
+  return [...requested];
+}
+
+function normalizeGeoToken(value: string | null | undefined): string {
+  return (value ?? "").trim().toLowerCase().replace(/[\s-]+/g, "_");
+}
+
+const WORLDWIDE_GEO_SCOPES = new Set([
+  "remote_worldwide",
+  "worldwide",
+  "global",
+  "remote_global",
+  "remote_world",
+  "world",
+]);
+const US_ONLY_GEO_SCOPES = new Set([
+  "remote_us_only",
+  "us_only",
+  "remote_us",
+  "us_remote_only",
+  "united_states_only",
+  "remote_united_states_only",
+  "us",
+  "usa",
+  "united_states",
+]);
+const EU_ONLY_GEO_SCOPES = new Set([
+  "remote_eu_only",
+  "eu_only",
+  "remote_europe_only",
+  "europe_only",
+  "eu_remote_only",
+  "eu",
+  "europe",
+]);
+
+function jobIsConfirmedIndiaEligible(job: JobRow): boolean {
+  if (job.region === "india") {
+    return true;
+  }
+  const intelligence = parseJobIntelligence(job);
+  const geoScope = normalizeGeoToken(intelligence.geoScope);
+  if (WORLDWIDE_GEO_SCOPES.has(geoScope)) {
+    return true;
+  }
+  return intelligence.eligibleCountries.some((country) =>
+    ["india", "in", "ind"].includes(country.trim().toLowerCase()),
+  );
+}
+
+const US_ONLY_TEXT_PATTERNS: readonly RegExp[] = [
+  /\bremote[_ -]us[_ -]only\b/,
+  /\bus only\b/,
+  /\bu\.s\. only\b/,
+  /\bunited states only\b/,
+  /\b(?:us|u\.s\.a?|united states)-based candidates? only\b/,
+  /\bonly (?:for |open to )?(?:us|u\.s\.a?|united states)-based\b/,
+  /\bmust (?:be|reside|live|be located|be based).{0,40}\b(?:in|within) (?:the )?(?:us|u\.s\.a?|united states)\b/,
+  /\b(?:based|located) in (?:the )?(?:us|u\.s\.a?|united states)\b.{0,30}\bonly\b/,
+  /\b(?:authorized|authorised|eligible) to work in (?:the )?(?:us|u\.s\.a?|united states)\b/,
+  /\bremote\s*[-–—,|]\s*(?:us|u\.s\.a?|united states)\b(?![^\n]{0,40}\b(?:india|worldwide|global)\b)/,
+  /\bremote\s*\(\s*(?:us|u\.s\.a?|united states)\s*\)/,
+  /\b(?:us|united states)\s+(?:remote only|only)\b/,
+  /\bopen to us\b.{0,20}\bonly\b/,
+];
+
+const EU_ONLY_TEXT_PATTERNS: readonly RegExp[] = [
+  /\bremote[_ -]eu[_ -]only\b/,
+  /\beu only\b/,
+  /\beurope only\b/,
+  /\beuropean union only\b/,
+  /\b(?:eu|europe)-based candidates? only\b/,
+  /\bmust (?:be|reside|live|be located|be based).{0,40}\b(?:in|within) (?:the )?(?:eu|europe|european union)\b/,
+  /\b(?:based|located) in (?:the )?(?:eu|europe|european union)\b.{0,30}\bonly\b/,
+  /\bremote\s*[-–—,|]\s*(?:eu|europe)\b(?![^\n]{0,40}\b(?:india|worldwide|global)\b)/,
+  /\bremote\s*\(\s*(?:eu|europe)\s*\)/,
+];
+
+function jobIsRestrictedNonIndia(job: JobRow): boolean {
+  const intelligence = parseJobIntelligence(job);
+  const geoScope = normalizeGeoToken(intelligence.geoScope);
+  if (US_ONLY_GEO_SCOPES.has(geoScope) || EU_ONLY_GEO_SCOPES.has(geoScope)) {
+    return true;
+  }
+  if (WORLDWIDE_GEO_SCOPES.has(geoScope)) {
+    return false;
+  }
+  const eligible = intelligence.eligibleCountries.map((country) =>
+    country.trim().toLowerCase().replace(/[\s-]+/g, "_"),
+  );
+  if (
+    eligible.some((country) => ["india", "in", "ind"].includes(country))
+  ) {
+    return false;
+  }
+  if (eligible.length > 0) {
+    const usCountries = new Set(["us", "usa", "united_states", "unitedstatesofamerica"]);
+    const euCountries = new Set(["eu", "europe", "european_union"]);
+    if (eligible.every((country) => usCountries.has(country))) {
+      return true;
+    }
+    if (eligible.every((country) => euCountries.has(country))) {
+      return true;
+    }
+  }
+  const text =
+    `${job.location ?? ""} ${job.title ?? ""} ${job.descriptionSnippet ?? ""}`.toLowerCase();
+  return (
+    US_ONLY_TEXT_PATTERNS.some((pattern) => pattern.test(text)) ||
+    EU_ONLY_TEXT_PATTERNS.some((pattern) => pattern.test(text))
+  );
+}
+
+function normalizeDedupeTitle(title: string): string {
+  let normalized = (title ?? "").toLowerCase();
+  normalized = normalized.replace(
+    /\s*\(\s*(?:remote|us|u\.s\.a?\.?|united states|india|eu|europe|global|worldwide)\s*\)\s*/g,
+    " ",
+  );
+  for (let index = 0; index < 4; index += 1) {
+    const stripped = normalized.replace(
+      /[\s|:\-–—]+(?:remote|us|usa|u\.s\.a\.?|united states|india|eu|europe|global|worldwide)\s*$/,
+      "",
+    );
+    if (stripped === normalized) {
+      break;
+    }
+    normalized = stripped;
+  }
+  normalized = normalized.replace(/\s+remote\s*$/, "");
+  normalized = normalized.replace(/[^a-z0-9]+/g, " ");
+  return normalized.trim().replace(/\s+/g, " ");
+}
+
+function jobDedupeKey(job: JobRow): string {
+  const canonicalKey = (job.canonicalKey ?? "").trim();
+  if (canonicalKey) {
+    return `canonical:${canonicalKey.toLowerCase()}`;
+  }
+  const companySource =
+    (job.companySlug ?? "").trim() || (job.company ?? "").trim();
+  const companyKey = companySource
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "")
+    .trim();
+  return `${companyKey}:${normalizeDedupeTitle(job.title ?? "")}`;
+}
+
+function dedupeJobs(rows: JobRow[]): JobRow[] {
+  const seen = new Set<string>();
+  const result: JobRow[] = [];
+  for (const row of rows) {
+    const key = jobDedupeKey(row);
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    result.push(row);
+  }
+  return result;
 }
 
 export function buildJobsWhereConditions(
@@ -371,6 +652,29 @@ export function buildJobsWhereConditions(
     );
   }
 
+  if (getIndiaScopedRegions(input, options)) {
+    conditions.push(
+      sql`NOT (
+        lower(coalesce(jobs.intelligence_json, '')) LIKE '%remote_us_only%'
+        OR lower(coalesce(jobs.intelligence_json, '')) LIKE '%remote_eu_only%'
+        OR lower(coalesce(jobs.intelligence_json, '')) LIKE '%"geoscope":"remote_us_only"%'
+        OR lower(coalesce(jobs.intelligence_json, '')) LIKE '%"geo_scope":"remote_us_only"%'
+        OR lower(coalesce(jobs.location, '')) LIKE '%us only%'
+        OR lower(coalesce(jobs.location, '')) LIKE '%united states only%'
+        OR lower(coalesce(jobs.description_snippet, '')) LIKE '%us only%'
+        OR lower(coalesce(jobs.description_snippet, '')) LIKE '%united states only%'
+        OR lower(coalesce(jobs.description_snippet, '')) LIKE '%authorized to work in the united states%'
+        OR lower(coalesce(jobs.description_snippet, '')) LIKE '%must reside in the us%'
+        OR lower(coalesce(jobs.description_snippet, '')) LIKE '%must be located in the us%'
+        OR lower(coalesce(jobs.location, '')) LIKE '%eu only%'
+        OR lower(coalesce(jobs.location, '')) LIKE '%europe only%'
+        OR lower(coalesce(jobs.description_snippet, '')) LIKE '%eu only%'
+        OR lower(coalesce(jobs.description_snippet, '')) LIKE '%europe only%'
+        OR lower(coalesce(jobs.description_snippet, '')) LIKE '%must reside in europe%'
+      )`,
+    );
+  }
+
   if (input.sources && input.sources.length > 0) {
     conditions.push(inArray(jobs.source, input.sources));
   } else if (input.source) {
@@ -438,10 +742,19 @@ export async function queryJobs(
 
   const where = and(...conditions);
   const offset = (input.page - 1) * input.pageSize;
+  const indiaScoped = Boolean(getIndiaScopedRegions(input, options));
+  const indiaOrderClause: SQL[] = indiaScoped
+    ? [
+        asc(
+          sql`CASE WHEN jobs.region = 'india' THEN 0 WHEN lower(coalesce(jobs.intelligence_json, '')) LIKE '%remote_worldwide%' OR lower(coalesce(jobs.intelligence_json, '')) LIKE '%india%' OR lower(coalesce(jobs.intelligence_json, '')) LIKE '%"in"%' THEN 0 ELSE 1 END`,
+        ),
+      ]
+    : [];
 
   let orderByClause: SQL[];
   if (input.sort === "best_match") {
     orderByClause = [
+      ...indiaOrderClause,
       desc(jobs.qualityScore),
       asc(
         sql`CASE jobs.work_mode WHEN 'remote' THEN 0 WHEN 'hybrid' THEN 1 WHEN 'unknown' THEN 2 ELSE 3 END`,
@@ -450,9 +763,10 @@ export async function queryJobs(
       desc(jobs.id),
     ];
   } else if (input.sort === "newest") {
-    orderByClause = [desc(jobs.postedAt), desc(jobs.id)];
+    orderByClause = [...indiaOrderClause, desc(jobs.postedAt), desc(jobs.id)];
   } else if (input.sort === "salary_desc") {
     orderByClause = [
+      ...indiaOrderClause,
       sql`CASE WHEN COALESCE(jobs.salary_max, jobs.salary_min) IS NOT NULL THEN 0 ELSE 1 END`,
       desc(sql`(COALESCE(jobs.salary_max, jobs.salary_min) * (${SALARY_USD_MULTIPLIER}))`),
       desc(jobs.postedAt),
@@ -460,6 +774,7 @@ export async function queryJobs(
     ];
   } else {
     orderByClause = [
+      ...indiaOrderClause,
       asc(
         sql`CASE jobs.work_mode WHEN 'remote' THEN 0 WHEN 'hybrid' THEN 1 WHEN 'unknown' THEN 2 ELSE 3 END`,
       ),
@@ -468,13 +783,18 @@ export async function queryJobs(
     ];
   }
 
+  // Fetch an extra window from the start so duplicates (and restricted
+  // non-India rows) removed in JS do not shrink the requested page.
+  const fetchLimit = Math.max(
+    input.pageSize,
+    input.page === 1 ? input.pageSize * 3 : offset + input.pageSize * 2,
+  );
   const rowsQuery = db
     .select()
     .from(jobs)
     .where(where)
     .orderBy(...orderByClause)
-    .limit(input.pageSize)
-    .offset(offset);
+    .limit(fetchLimit);
 
   const countQuery = isCompletelyUnfiltered
     ? db
@@ -487,16 +807,19 @@ export async function queryJobs(
         .from(jobs)
         .where(where);
 
-  const [rows, countRows] = await Promise.all([rowsQuery, countQuery]);
+  const [rowsResult, countRows] = await Promise.all([rowsQuery, countQuery]);
+  const rows: JobRow[] = Array.isArray(rowsResult) ? rowsResult : [];
 
-  const countRow = countRows[0] as
+  const countRow = (Array.isArray(countRows) ? countRows[0] : undefined) as
     | { total?: number; count?: number }
     | undefined;
   let total: number;
+  let usedSummedTotal = false;
   if (isCompletelyUnfiltered) {
     const summedTotal = Number(countRow?.total ?? 0);
     if (summedTotal > 0) {
       total = summedTotal;
+      usedSummedTotal = true;
     } else if (rows.length > 0) {
       const fallbackRows = await db
         .select({ count: sql<number>`count(*)` })
@@ -509,10 +832,32 @@ export async function queryJobs(
   } else {
     total = Number(countRow?.count ?? 0);
   }
+
+  let processedRows = indiaScoped
+    ? rows.filter((job) => !jobIsRestrictedNonIndia(job))
+    : rows;
+  processedRows = dedupeJobs(processedRows);
+  if (indiaScoped) {
+    processedRows = processedRows
+      .map((job, index) => ({ job, index }))
+      .sort((a, b) => {
+        const tierA = jobIsConfirmedIndiaEligible(a.job) ? 0 : 1;
+        const tierB = jobIsConfirmedIndiaEligible(b.job) ? 0 : 1;
+        return tierA !== tierB ? tierA - tierB : a.index - b.index;
+      })
+      .map((entry) => entry.job);
+  }
+
+  const fetchedAllRows =
+    !usedSummedTotal && (rows.length < fetchLimit || rows.length >= total);
+  if (fetchedAllRows) {
+    total = processedRows.length;
+  }
   const totalPages = Math.max(1, Math.ceil(total / input.pageSize));
+  const pageRows = processedRows.slice(offset, offset + input.pageSize);
 
   return {
-    jobs: rows,
+    jobs: pageRows,
     page: input.page,
     pageSize: input.pageSize,
     total,
@@ -685,10 +1030,33 @@ function mergeInputIntoInterests(
 
 export interface RadarSourceSummary {
   key: string;
+  adapter: string;
   label: string;
   activeCount: number;
   lastStatus: string;
+  lastError: string | null;
   lastRunAt: string | null;
+}
+
+export interface RadarFailedSource {
+  key: string;
+  adapter: string;
+  label: string;
+  lastError: string | null;
+  lastRunAt: string | null;
+}
+
+export interface RadarLastRun {
+  startedAt: string;
+  finishedAt: string | null;
+  status: string;
+  fetchedCount: number;
+  insertedCount: number;
+  updatedCount: number;
+  expiredCount: number;
+  durationMs: number;
+  duplicateCount: number;
+  notes: unknown;
 }
 
 export interface RadarTelemetry {
@@ -698,6 +1066,51 @@ export interface RadarTelemetry {
   activeSources: number;
   totalSources: number;
   sources: RadarSourceSummary[];
+  healthySources: number;
+  failedSourcesCount: number;
+  pendingSourcesCount: number;
+  failedSources: RadarFailedSource[];
+  lastSuccessfulIngestAt: string | null;
+  lastRun: RadarLastRun | null;
+}
+
+function parseIngestRunNotes(notes: string | null | undefined): {
+  parsed: unknown;
+  duplicateCount: number;
+} {
+  if (notes == null || notes === "") {
+    return { parsed: notes ?? null, duplicateCount: 0 };
+  }
+  try {
+    const parsed: unknown = JSON.parse(notes);
+    let duplicateCount = 0;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      const record = parsed as Record<string, unknown>;
+      for (const key of [
+        "duplicateCount",
+        "duplicate_count",
+        "duplicates",
+        "duplicateJobs",
+        "duplicate_jobs",
+      ]) {
+        const value = record[key];
+        if (typeof value === "number" && Number.isFinite(value)) {
+          duplicateCount = Math.trunc(value);
+          break;
+        }
+        if (typeof value === "string" && value.trim()) {
+          const numeric = Number(value);
+          if (Number.isFinite(numeric)) {
+            duplicateCount = Math.trunc(numeric);
+            break;
+          }
+        }
+      }
+    }
+    return { parsed, duplicateCount };
+  } catch {
+    return { parsed: notes, duplicateCount: 0 };
+  }
 }
 
 export interface GetRadarTelemetryOptions {
@@ -708,6 +1121,9 @@ export interface GetRadarTelemetryOptions {
 interface SourceAggregateRow {
   totalSources: number;
   activeSources: number;
+  healthySources: number;
+  failedSourcesCount: number;
+  pendingSourcesCount: number;
 }
 
 export async function getRadarTelemetry(
@@ -731,9 +1147,11 @@ export async function getRadarTelemetry(
     ? db
         .select({
           key: sources.key,
+          adapter: sources.adapter,
           label: sources.label,
           activeCount: sources.activeCount,
           lastStatus: sources.lastStatus,
+          lastError: sources.lastError,
           lastRunAt: sources.lastRunAt,
         })
         .from(sources)
@@ -741,19 +1159,32 @@ export async function getRadarTelemetry(
     : db
         .select({
           totalSources: sql<number>`count(*)`,
-          activeSources: sql<number>`coalesce(sum(case when ${sources.activeCount} > 0 then 1 else 0 end), 0)`,
+          activeSources: sql<number>`coalesce(sum(case when ${sources.activeCount} > 0 and ${sources.lastStatus} != 'error' then 1 else 0 end), 0)`,
+          healthySources: sql<number>`coalesce(sum(case when ${sources.lastStatus} in ('ok', 'not_modified') then 1 else 0 end), 0)`,
+          failedSourcesCount: sql<number>`coalesce(sum(case when ${sources.lastStatus} = 'error' then 1 else 0 end), 0)`,
+          pendingSourcesCount: sql<number>`coalesce(sum(case when ${sources.lastStatus} = 'pending' then 1 else 0 end), 0)`,
         })
         .from(sources);
 
+  // One query returns both the latest run and the latest successful run
+  // (one or two rows), keeping the telemetry prepare budget unchanged.
   const runQuery = db
     .select({
       startedAt: ingestRuns.startedAt,
       finishedAt: ingestRuns.finishedAt,
       status: ingestRuns.status,
+      fetchedCount: ingestRuns.fetchedCount,
+      insertedCount: ingestRuns.insertedCount,
+      updatedCount: ingestRuns.updatedCount,
+      expiredCount: ingestRuns.expiredCount,
+      durationMs: ingestRuns.durationMs,
+      notes: ingestRuns.notes,
     })
     .from(ingestRuns)
-    .orderBy(desc(ingestRuns.startedAt))
-    .limit(1);
+    .where(
+      sql`${ingestRuns.id} IN (SELECT id FROM ingest_runs ORDER BY started_at DESC, id DESC LIMIT 1) OR ${ingestRuns.id} IN (SELECT id FROM ingest_runs WHERE status IN ('ok', 'success') ORDER BY started_at DESC, id DESC LIMIT 1)`,
+    )
+    .orderBy(desc(ingestRuns.startedAt), desc(ingestRuns.id));
 
   const [activeJobs, sourceResult, runResult] = await Promise.all([
     activeJobsPromise,
@@ -761,34 +1192,96 @@ export async function getRadarTelemetry(
     runQuery,
   ]);
 
-  const lastRun = runResult[0];
+  const runRows = Array.isArray(runResult) ? runResult : [];
+  const lastRunRow = runRows[0];
+  const successfulRunRow = runRows.find(
+    (row) => row.status === "ok" || row.status === "success",
+  );
+  const lastSuccessfulIngestAt =
+    successfulRunRow?.finishedAt ?? successfulRunRow?.startedAt ?? null;
 
-  if (includeSources) {
-    const sourceRows = sourceResult as unknown as RadarSourceSummary[];
-    return {
-      lastIngestAt: lastRun?.finishedAt ?? lastRun?.startedAt ?? null,
-      lastIngestStatus: lastRun?.status ?? null,
-      activeJobs,
-      activeSources: sourceRows.filter((source) => source.activeCount > 0)
-        .length,
-      totalSources: sourceRows.length,
-      sources: sourceRows,
+  let lastRun: RadarLastRun | null = null;
+  if (lastRunRow) {
+    const { parsed: parsedNotes, duplicateCount } = parseIngestRunNotes(
+      lastRunRow.notes,
+    );
+    lastRun = {
+      startedAt: lastRunRow.startedAt,
+      finishedAt: lastRunRow.finishedAt,
+      status: lastRunRow.status,
+      fetchedCount: Number(lastRunRow.fetchedCount ?? 0),
+      insertedCount: Number(lastRunRow.insertedCount ?? 0),
+      updatedCount: Number(lastRunRow.updatedCount ?? 0),
+      expiredCount: Number(lastRunRow.expiredCount ?? 0),
+      durationMs: Number(lastRunRow.durationMs ?? 0),
+      duplicateCount,
+      notes: parsedNotes,
     };
   }
 
-  const aggregateRows = sourceResult as unknown as SourceAggregateRow[];
+  if (includeSources) {
+    const sourceRows = Array.isArray(sourceResult)
+      ? (sourceResult as unknown as RadarSourceSummary[])
+      : [];
+    const failedSources: RadarFailedSource[] = sourceRows
+      .filter((source) => source.lastStatus === "error")
+      .slice(0, 50)
+      .map((source) => ({
+        key: source.key,
+        adapter: source.adapter ?? "",
+        label: source.label,
+        lastError: source.lastError ?? null,
+        lastRunAt: source.lastRunAt ?? null,
+      }));
+
+    return {
+      lastIngestAt: lastRunRow?.finishedAt ?? lastRunRow?.startedAt ?? null,
+      lastIngestStatus: lastRunRow?.status ?? null,
+      activeJobs,
+      activeSources: sourceRows.filter(
+        (source) => source.activeCount > 0 && source.lastStatus !== "error",
+      ).length,
+      totalSources: sourceRows.length,
+      sources: sourceRows,
+      healthySources: sourceRows.filter((source) =>
+        ["ok", "not_modified"].includes(source.lastStatus),
+      ).length,
+      failedSourcesCount: sourceRows.filter(
+        (source) => source.lastStatus === "error",
+      ).length,
+      pendingSourcesCount: sourceRows.filter(
+        (source) => source.lastStatus === "pending",
+      ).length,
+      failedSources,
+      lastSuccessfulIngestAt,
+      lastRun,
+    };
+  }
+
+  const aggregateRows = Array.isArray(sourceResult)
+    ? (sourceResult as unknown as SourceAggregateRow[])
+    : [];
   const aggregate = aggregateRows[0] ?? {
     totalSources: 0,
     activeSources: 0,
+    healthySources: 0,
+    failedSourcesCount: 0,
+    pendingSourcesCount: 0,
   };
 
   return {
-    lastIngestAt: lastRun?.finishedAt ?? lastRun?.startedAt ?? null,
-    lastIngestStatus: lastRun?.status ?? null,
+    lastIngestAt: lastRunRow?.finishedAt ?? lastRunRow?.startedAt ?? null,
+    lastIngestStatus: lastRunRow?.status ?? null,
     activeJobs,
     activeSources: Number(aggregate.activeSources ?? 0),
     totalSources: Number(aggregate.totalSources ?? 0),
     sources: [],
+    healthySources: Number(aggregate.healthySources ?? 0),
+    failedSourcesCount: Number(aggregate.failedSourcesCount ?? 0),
+    pendingSourcesCount: Number(aggregate.pendingSourcesCount ?? 0),
+    failedSources: [],
+    lastSuccessfulIngestAt,
+    lastRun,
   };
 }
 
@@ -970,7 +1463,7 @@ function upsertSource(db: Database, sourceStat: SourceStat) {
         OR excluded.etag IS NOT sources.etag
         OR excluded.last_status != sources.last_status
         OR excluded.last_error IS NOT sources.last_error
-        OR excluded.active_count != sources.active_count`,
+        OR (CASE WHEN excluded.last_status = 'not_modified' AND excluded.active_count = 0 THEN sources.active_count ELSE excluded.active_count END) != sources.active_count`,
       set: {
         adapter: sql`excluded.adapter`,
         label: sql`excluded.label`,
@@ -979,7 +1472,7 @@ function upsertSource(db: Database, sourceStat: SourceStat) {
         lastRunAt: sql`excluded.last_run_at`,
         lastStatus: sql`excluded.last_status`,
         lastError: sql`excluded.last_error`,
-        activeCount: sql`excluded.active_count`,
+        activeCount: sql`CASE WHEN excluded.last_status = 'not_modified' AND excluded.active_count = 0 THEN sources.active_count ELSE excluded.active_count END`,
       },
     });
 }

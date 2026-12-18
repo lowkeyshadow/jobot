@@ -660,7 +660,9 @@ describe("findRecommendedJobsForUser", () => {
     ]);
     expect(recommended[0]?.isNewSinceCheck).toBe(true);
     expect(recommended[0]?.reasons).toContain("company");
-    expect(recommended[0]?.reasons).toContain("skills");
+    expect(recommended[0]?.reasons).toContain(
+      "Matched skill: typescript",
+    );
   });
 
   it("uses the FTS index to reach matching jobs outside the recent window", async () => {

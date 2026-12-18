@@ -88,6 +88,7 @@ const ROLE_LABELS: Record<string, string> = {
   backend: "Backend",
   frontend: "Frontend",
   fullstack: "Fullstack",
+  swe: "Software Eng",
   mobile: "Mobile",
   devops: "DevOps",
   ai_ml: "AI / ML",

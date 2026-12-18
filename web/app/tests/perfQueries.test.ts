@@ -7,6 +7,7 @@ import {
   loadUserSavedJobs,
   type UserInterests,
 } from "../lib/interests";
+import { profileFromInterests } from "../lib/matching";
 import { emptyRadarFilters, type Radar } from "../lib/radars";
 import { loadUserSyncState } from "../lib/session";
 import { createD1Mock, type D1Mock } from "./d1Mock";
@@ -147,6 +148,23 @@ describe("DB & backend performance optimizations", () => {
       activeSources: 1,
       totalSources: 2,
       sources: [],
+      healthySources: 2,
+      failedSourcesCount: 0,
+      pendingSourcesCount: 0,
+      failedSources: [],
+      lastSuccessfulIngestAt: "2026-06-01T10:00:00.000Z",
+      lastRun: {
+        startedAt: "2026-06-01T09:55:00.000Z",
+        finishedAt: "2026-06-01T10:00:00.000Z",
+        status: "success",
+        fetchedCount: 10,
+        insertedCount: 2,
+        updatedCount: 1,
+        expiredCount: 0,
+        durationMs: 500,
+        duplicateCount: 0,
+        notes: null,
+      },
     });
 
     const fullBefore = mock.prepareCount();
@@ -218,6 +236,8 @@ describe("DB & backend performance optimizations", () => {
       includeDescriptionHtml: false,
       interests,
       radars,
+      profile: profileFromInterests(interests),
+      feedbackAdjustments: null,
     });
     const oldPrepares = mock.prepareCount() - beforeOld;
 
@@ -246,6 +266,8 @@ describe("DB & backend performance optimizations", () => {
       includeDescriptionHtml: false,
       interests: recentInterests,
       radars: [],
+      profile: profileFromInterests(recentInterests),
+      feedbackAdjustments: null,
     });
     const newPrepares = mock.prepareCount() - beforeNew;
 

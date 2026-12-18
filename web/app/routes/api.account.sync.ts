@@ -75,6 +75,7 @@ const interestsSchema = z.object({
   regions: z.array(z.enum(REGIONS)).max(20).optional(),
   experienceLevels: z.array(z.enum(EXPERIENCE_LEVELS)).max(20).optional(),
   skills: z.array(z.string().max(64)).max(50).optional(),
+  excludedSkills: z.array(z.string().max(64)).max(50).optional(),
   companies: z.array(z.string().max(256)).max(50).optional(),
   salaryOnly: z.boolean().optional(),
 });

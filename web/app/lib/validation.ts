@@ -7,6 +7,7 @@ export const ROLE_CATEGORIES = [
   "backend",
   "frontend",
   "fullstack",
+  "swe",
   "mobile",
   "devops",
   "ai_ml",

@@ -75,16 +75,18 @@ const STARTER_CREATED_AT = "2026-01-01T00:00:00.000Z";
 export const STARTER_RADARS: readonly Radar[] = [
   {
     id: "starter-remote-ts-rust",
-    name: "Remote TypeScript",
+    name: "Remote TypeScript & Rust",
     builtin: true,
     createdAt: STARTER_CREATED_AT,
     filters: {
       q: "",
       mode: "remote",
       role: "",
+      roles: ["backend", "frontend", "fullstack", "swe", "mobile", "devops"],
       region: "",
       exp: "",
-      tags: ["typescript"],
+      tags: ["typescript", "rust"],
+      tagMode: "any",
       days: 14,
       salaryOnly: false,
     },
@@ -130,6 +132,17 @@ export const STARTER_RADARS: readonly Radar[] = [
       q: "",
       mode: "",
       role: "",
+      roles: [
+        "swe",
+        "backend",
+        "frontend",
+        "fullstack",
+        "mobile",
+        "ai_ml",
+        "data",
+        "devops",
+        "security",
+      ],
       region: "",
       regions: ["india", "global"],
       exp: "beginner",
@@ -138,8 +151,11 @@ export const STARTER_RADARS: readonly Radar[] = [
       salaryOnly: false,
       queries: [
         "software engineer intern",
-        "intern",
-        "internship",
+        "backend intern",
+        "frontend intern",
+        "full stack intern",
+        "developer intern",
+        "sde intern",
         "graduate engineer trainee",
       ],
       locations: [
@@ -150,6 +166,9 @@ export const STARTER_RADARS: readonly Radar[] = [
         "pune",
         "chennai",
         "mumbai",
+        "noida",
+        "gurugram",
+        "gurgaon",
         "remote",
       ],
     },
@@ -483,12 +502,12 @@ export function searchParamsToRadarFilters(
   const queries = normalizeStringList(
     params.get("queries") ?? params.get("query"),
     120,
-    10,
+    20,
   );
   const locations = normalizeStringList(
     params.get("locations") ?? params.get("location"),
     120,
-    10,
+    20,
   );
   const minMatchScore = parseOptionalScore(
     params.get("min_match_score") ?? params.get("minMatchScore"),
@@ -701,11 +720,11 @@ export function normalizeFilters(input: unknown): RadarFilters {
     days: normalizeDays(record.days),
     salaryOnly: record.salaryOnly === true,
     ...(() => {
-      const queries = normalizeStringList(record.queries, 120, 10);
+      const queries = normalizeStringList(record.queries, 120, 20);
       return queries.length > 0 ? { queries } : {};
     })(),
     ...(() => {
-      const locations = normalizeStringList(record.locations, 120, 10);
+      const locations = normalizeStringList(record.locations, 120, 20);
       return locations.length > 0 ? { locations } : {};
     })(),
     ...(() => {

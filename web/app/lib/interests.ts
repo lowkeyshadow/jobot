@@ -11,6 +11,18 @@ import { stripControlCharacters } from "./format";
 import { sanitizeFtsQuery, sanitizeTagFtsQuery } from "./fts";
 import { normalizeFilters, type Radar, type RadarFilters } from "./radars";
 import {
+  isSeniorJobTitle,
+  profileFromInterests,
+  scoreJobForCandidate,
+  type CandidateProfile,
+  type EligibilityStatus,
+} from "./matching";
+import { listCandidateProfiles } from "./profiles";
+import {
+  loadFeedbackAdjustments,
+  type FeedbackProfileAdjustments,
+} from "./feedback";
+import {
   EXPERIENCE_LEVELS,
   REGIONS,
   ROLE_CATEGORIES,
@@ -28,7 +40,6 @@ const MAX_SKILL_LENGTH = 64;
 const MAX_COMPANY_LENGTH = 256;
 const MAX_RECOMMENDATIONS = 20;
 const MAX_COMPANY_FILTER = 35;
-const MAX_INTEREST_QUERY_LIMIT = 200;
 const MAX_SAMPLE_JOBS = 3;
 const COMPANY_LOOKUP_CHUNK_SIZE = 80;
 
@@ -39,6 +50,87 @@ const NEW_COMPANY_WINDOW_MS = 7 * DAY_MS;
 
 const TOKEN_SPLIT = /[^\p{L}\p{N}_+#.-]+/u;
 const SKILL_PATTERN = /^[\p{L}\p{N}_+#.-]{1,64}$/u;
+
+const WORK_MODE_TOKEN_ALIASES: Record<string, WorkMode> = {
+  remote: "remote",
+  hybrid: "hybrid",
+  onsite: "onsite",
+  "on-site": "onsite",
+  wfh: "remote",
+  "work-from-home": "remote",
+};
+
+const EXPERIENCE_TOKENS = new Set([
+  "internship",
+  "intern",
+  "fresher",
+  "entry",
+  "entry-level",
+  "junior",
+  "senior",
+]);
+
+const REGION_TOKENS = new Set([
+  "india",
+  "global",
+  "us",
+  "usa",
+  "eu",
+  "apac",
+  "latam",
+]);
+
+export function isWorkModeToken(token: string): token is WorkMode {
+  return token in WORK_MODE_TOKEN_ALIASES;
+}
+
+export function isNonSkillToken(token: string): boolean {
+  return (
+    token in WORK_MODE_TOKEN_ALIASES ||
+    EXPERIENCE_TOKENS.has(token) ||
+    REGION_TOKENS.has(token)
+  );
+}
+
+function extractWorkModesFromTokens(tokens: readonly string[]): WorkMode[] {
+  const result: WorkMode[] = [];
+  for (const token of tokens) {
+    const mode = WORK_MODE_TOKEN_ALIASES[token];
+    if (mode && !result.includes(mode)) {
+      result.push(mode);
+    }
+  }
+  return result;
+}
+
+export function extractWorkModesFromSkills(value: unknown): WorkMode[] {
+  return extractWorkModesFromTokens(cleanSkillTokens(value));
+}
+
+function cleanSkillTokens(value: unknown): string[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  const result: string[] = [];
+  for (const entry of value) {
+    if (typeof entry !== "string") {
+      continue;
+    }
+    const token = stripControlCharacters(entry).trim().toLowerCase();
+    if (
+      token.length > 0 &&
+      token.length <= MAX_SKILL_LENGTH &&
+      SKILL_PATTERN.test(token) &&
+      !result.includes(token)
+    ) {
+      result.push(token);
+    }
+    if (result.length >= MAX_SKILLS) {
+      break;
+    }
+  }
+  return result;
+}
 
 const SCORE_ROLE = 30;
 const SCORE_WORK_MODE = 15;
@@ -74,6 +166,8 @@ export interface RecommendationOptions {
   includeDescriptionHtml?: boolean;
   interests?: UserInterests;
   radars?: readonly Radar[];
+  profile?: CandidateProfile;
+  feedbackAdjustments?: FeedbackProfileAdjustments | null;
 }
 
 export interface SavedJobEntry {
@@ -88,6 +182,11 @@ export interface RecommendedJob {
   isNewDiscovery: boolean;
   isNewCompany: boolean;
   isNewSinceCheck: boolean;
+  eligibilityStatus?: EligibilityStatus;
+  skillsMatch?: number;
+  experienceMatch?: number;
+  locationMatch?: number;
+  missingRequirements?: string[];
 }
 
 export type InterestScore = Omit<RecommendedJob, "job">;
@@ -150,17 +249,27 @@ export function hasConfiguredInterests(interests: UserInterests): boolean {
 
 export function normalizeUserInterests(input: unknown): UserInterests {
   const record = isRecord(input) ? input : {};
+  const skillTokens = cleanSkillTokens(record.skills);
+  const workModeTokens = extractWorkModesFromTokens(skillTokens);
+  const skills = skillTokens.filter((token) => !isNonSkillToken(token));
+  const explicitWorkModes = normalizeEnumList<WorkMode>(
+    record.workModes,
+    WORK_MODES,
+    MAX_ENUM_VALUES,
+  );
+  const mergedWorkModes = [...explicitWorkModes];
+  for (const mode of workModeTokens) {
+    if (!mergedWorkModes.includes(mode)) {
+      mergedWorkModes.push(mode);
+    }
+  }
   return {
     roles: normalizeEnumList<RoleCategory>(
       record.roles,
       ROLE_CATEGORIES,
       MAX_ENUM_VALUES,
     ),
-    workModes: normalizeEnumList<WorkMode>(
-      record.workModes,
-      WORK_MODES,
-      MAX_ENUM_VALUES,
-    ),
+    workModes: mergedWorkModes,
     regions: normalizeEnumList<Region>(
       record.regions,
       REGIONS,
@@ -171,8 +280,10 @@ export function normalizeUserInterests(input: unknown): UserInterests {
       EXPERIENCE_LEVELS,
       MAX_ENUM_VALUES,
     ),
-    skills: normalizeSkillList(record.skills),
-    excludedSkills: normalizeSkillList(record.excludedSkills),
+    skills: skills.slice(0, MAX_SKILLS),
+    excludedSkills: normalizeSkillList(record.excludedSkills).filter(
+      (token) => !isNonSkillToken(token),
+    ),
     companies: normalizeCompanyList(record.companies),
     salaryOnly: record.salaryOnly === true,
     lastCheckedAt: normalizeTimestamp(record.lastCheckedAt),
@@ -546,8 +657,9 @@ export function scoreJobAgainstInterests(
     reasons.push("experience");
   }
 
+  const skillList = interests.skills.filter((skill) => !isNonSkillToken(skill));
   let skillMatches = 0;
-  for (const skill of interests.skills) {
+  for (const skill of skillList) {
     if (tags.includes(skill) || tokens.has(skill)) {
       skillMatches += 1;
     }
@@ -639,9 +751,10 @@ function interestDimensionsMatch(
   if (interests.salaryOnly && !hasSalary(job)) {
     return false;
   }
-  if (interests.skills.length > 0) {
+  const skillList = interests.skills.filter((skill) => !isNonSkillToken(skill));
+  if (skillList.length > 0) {
     let skillMatches = 0;
-    for (const skill of interests.skills) {
+    for (const skill of skillList) {
       if (tags.includes(skill) || tokens.has(skill)) {
         skillMatches += 1;
       }
@@ -696,12 +809,86 @@ export async function findInterestRecommendationsForUser(
   const db = getDb(env.DB);
   const nowMs = Date.now();
   const includeDescriptionHtml = options.includeDescriptionHtml ?? true;
-  const interests = options.interests ?? (await loadUserInterests(env, userId));
+
+  // Normalize interests first so work-mode tokens in skills migrate to
+  // workModes and never filter jobs via FTS.
+  const interests = options.interests
+    ? normalizeUserInterests(options.interests)
+    : await loadUserInterests(env, userId);
   if (!hasConfiguredInterests(interests)) {
     return { jobs: [], companies: [] };
   }
 
-  const interestConditions = buildInterestFilterConditions(interests);
+  const profilePromise: Promise<CandidateProfile> = options.profile
+    ? Promise.resolve(options.profile)
+    : listCandidateProfiles(env, userId).then((profiles) => {
+        const stored =
+          profiles.find((entry) => entry.isDefault) ?? profiles[0] ?? null;
+        if (!stored) {
+          return profileFromInterests(interests);
+        }
+        return {
+          ...stored,
+          roles: stored.roles.length > 0 ? stored.roles : interests.roles,
+          workModes:
+            stored.workModes.length > 0 ? stored.workModes : interests.workModes,
+          regions:
+            stored.regions.length > 0 ? stored.regions : interests.regions,
+          experienceLevels:
+            stored.experienceLevels.length > 0
+              ? stored.experienceLevels
+              : interests.experienceLevels,
+          skills:
+            stored.skills.length > 0
+              ? stored.skills
+              : interests.skills.map((name) => ({
+                  name,
+                  level: "intermediate" as const,
+                })),
+          excludedSkills:
+            stored.excludedSkills.length > 0
+              ? stored.excludedSkills
+              : interests.excludedSkills,
+          companies:
+            stored.companies.length > 0 ? stored.companies : interests.companies,
+          salaryOnly: stored.salaryOnly || interests.salaryOnly,
+        };
+      });
+
+  const feedbackPromise: Promise<FeedbackProfileAdjustments | null> =
+    options.feedbackAdjustments !== undefined
+      ? Promise.resolve(options.feedbackAdjustments)
+      : loadFeedbackAdjustments(env, userId);
+
+  const [profile, feedbackAdjustments] = await Promise.all([
+    profilePromise,
+    feedbackPromise,
+  ]);
+
+  const effectiveExpLevels =
+    interests.experienceLevels.length > 0
+      ? interests.experienceLevels
+      : profile.experienceLevels;
+  const targetsEntryOnly =
+    effectiveExpLevels.length > 0 &&
+    effectiveExpLevels.every(
+      (level) =>
+        level === "internship" || level === "fresher" || level === "entry",
+    );
+
+  const effectiveRoles = [...interests.roles];
+  if (
+    interests.roles.some(
+      (role) =>
+        role === "backend" || role === "frontend" || role === "fullstack",
+    ) &&
+    !effectiveRoles.includes("swe")
+  ) {
+    effectiveRoles.push("swe");
+  }
+
+  const filterInterests = { ...interests, roles: effectiveRoles };
+  const interestConditions = buildInterestFilterConditions(filterInterests);
   const where = and(
     eq(jobs.isActive, true),
     sql`NOT EXISTS (SELECT 1 FROM user_job_states WHERE user_id = ${userId} AND job_id = jobs.id AND state = 'hidden')`,
@@ -713,14 +900,14 @@ export async function findInterestRecommendationsForUser(
         .select()
         .from(jobs)
         .where(where)
-        .orderBy(desc(jobs.firstSeenAt), desc(jobs.postedAt))
-        .limit(MAX_INTEREST_QUERY_LIMIT)
+        .orderBy(desc(jobs.qualityScore), desc(jobs.postedAt))
+        .limit(300)
     : db
         .select(slimJobColumns())
         .from(jobs)
         .where(where)
-        .orderBy(desc(jobs.firstSeenAt), desc(jobs.postedAt))
-        .limit(MAX_INTEREST_QUERY_LIMIT)
+        .orderBy(desc(jobs.qualityScore), desc(jobs.postedAt))
+        .limit(300)
         .then((slimRows) => slimRows.map(withEmptyDescriptionHtml));
 
   const radarsPromise: Promise<readonly Radar[]> = options.radars
@@ -741,8 +928,41 @@ export async function findInterestRecommendationsForUser(
 
   const [rows, radars] = await Promise.all([rowsPromise, radarsPromise]);
 
-  const companyKeys = new Set<string>();
+  const seenKeys = new Set<string>();
+  const seenCrossSource = new Map<string, { source: string; applyUrl: string }>();
+  const uniqueRows: JobRow[] = [];
   for (const row of rows) {
+    const canonical = (row.canonicalKey ?? "").trim();
+    if (canonical) {
+      const key = `canonical:${canonical.toLowerCase()}`;
+      if (seenKeys.has(key)) {
+        continue;
+      }
+      seenKeys.add(key);
+      uniqueRows.push(row);
+      continue;
+    }
+    const fallbackTitle = row.title
+      .toLowerCase()
+      .replace(/\s*\([^)]*\)\s*/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    const fallbackKey = `${row.company.toLowerCase()}|${fallbackTitle}|${row.workMode}`;
+    const prev = seenCrossSource.get(fallbackKey);
+    if (prev && (prev.source !== row.source || prev.applyUrl === row.applyUrl)) {
+      continue;
+    }
+    if (!prev) {
+      seenCrossSource.set(fallbackKey, {
+        source: row.source,
+        applyUrl: row.applyUrl,
+      });
+    }
+    uniqueRows.push(row);
+  }
+
+  const companyKeys = new Set<string>();
+  for (const row of uniqueRows) {
     const firstSeenMs = Date.parse(row.firstSeenAt);
     if (
       !Number.isFinite(firstSeenMs) ||
@@ -766,9 +986,7 @@ export async function findInterestRecommendationsForUser(
       index < companyKeyList.length;
       index += COMPANY_LOOKUP_CHUNK_SIZE
     ) {
-      chunks.push(
-        companyKeyList.slice(index, index + COMPANY_LOOKUP_CHUNK_SIZE),
-      );
+      chunks.push(companyKeyList.slice(index, index + COMPANY_LOOKUP_CHUNK_SIZE));
     }
 
     const chunkRows = await Promise.all(
@@ -794,19 +1012,109 @@ export async function findInterestRecommendationsForUser(
     }
   }
 
+  const companySet = new Set(
+    interests.companies.map((company) => company.toLowerCase()),
+  );
   const recommended: RecommendedJob[] = [];
-  for (const row of rows) {
-    const score = scoreJobAgainstInterests(row, interests, {
-      radars,
+  for (const row of uniqueRows) {
+    const match = scoreJobForCandidate(row, profile, {
       now: nowMs,
-      companyFirstSeenAt:
-        companyFirstSeen.get(row.company.toLowerCase()) ?? null,
-      lastCheckedAt: interests.lastCheckedAt,
+      feedbackAdjustments,
     });
-    if (score.score <= 0) {
+    if (match.eligibilityStatus === "ineligible") {
       continue;
     }
-    recommended.push({ job: row, ...score });
+    if (
+      targetsEntryOnly &&
+      (row.experienceLevel === "senior" ||
+        isSeniorJobTitle(row.title) ||
+        (row.yearsMin != null && row.yearsMin >= 5))
+    ) {
+      continue;
+    }
+
+    const firstSeenMs = Date.parse(row.firstSeenAt);
+    const isNewDiscovery =
+      Number.isFinite(firstSeenMs) &&
+      nowMs - firstSeenMs >= 0 &&
+      nowMs - firstSeenMs <= NEW_DISCOVERY_WINDOW_MS;
+    const isNewCompany = companyFirstSeen.has(row.company.toLowerCase());
+    const lastCheckedMs = interests.lastCheckedAt
+      ? Date.parse(interests.lastCheckedAt)
+      : Number.NaN;
+    const isNewSinceCheck =
+      Number.isFinite(lastCheckedMs) &&
+      Number.isFinite(firstSeenMs) &&
+      firstSeenMs > lastCheckedMs;
+
+    let score = match.overallMatch;
+    const reasons: string[] = [...match.reasons];
+    if (profile.skills.length === 0 && interests.skills.length === 0) {
+      reasons.push("Add technical skills to improve match precision");
+    }
+
+    const companyKey = row.company.toLowerCase();
+    const slugKey = row.companySlug.toLowerCase();
+    const isWatched =
+      companySet.has(companyKey) || companySet.has(slugKey);
+    if (isWatched) {
+      score += 10;
+      reasons.push("company");
+    }
+
+    let radarMatches = 0;
+    for (const radar of radars) {
+      const radarTags = parseJobTagsInInterests(row.tagsJson);
+      const tokens = textTokens(
+        row.title,
+        row.tagsText,
+        row.descriptionSnippet,
+        ...radarTags,
+      );
+      if (
+        jobMatchesRadarFilters(row, radar.filters, nowMs, radarTags, tokens)
+      ) {
+        radarMatches += 1;
+        reasons.push(`radar:${radar.name}`);
+      }
+    }
+    if (radarMatches > 0) {
+      score += Math.min(radarMatches * SCORE_RADAR, MAX_RADAR_SCORE);
+    }
+
+    score += Math.round(computeRecencyInInterests(row.postedAt, nowMs));
+
+    if (isNewDiscovery) {
+      score += 3;
+      reasons.push("new_discovery");
+    }
+    if (isNewCompany) {
+      score += 2;
+      reasons.push("new_company");
+    }
+    if (isNewSinceCheck) {
+      score += 3;
+      reasons.push("new_since_check");
+    }
+
+    score = Math.max(0, Math.min(100, score));
+    if (score <= 0) {
+      continue;
+    }
+
+    recommended.push({
+      job: row,
+      score,
+      reasons: Array.from(new Set(reasons)),
+      isNewDiscovery,
+      isNewCompany,
+      isNewSinceCheck,
+      eligibilityStatus: match.eligibilityStatus,
+      skillsMatch: match.skillsMatch,
+      experienceMatch: match.experienceMatch,
+      locationMatch: match.locationMatch,
+      missingRequirements: match.missingRequirements,
+    });
   }
 
   recommended.sort(compareRecommendedJobs);
@@ -1070,6 +1378,30 @@ function textTokens(...values: readonly string[]): Set<string> {
     }
   }
   return tokens;
+}
+
+function parseJobTagsInInterests(value: string): string[] {
+  try {
+    const parsed: unknown = JSON.parse(value || "[]");
+    if (!Array.isArray(parsed)) {
+      return [];
+    }
+    return parsed
+      .filter((entry): entry is string => typeof entry === "string")
+      .map((entry) => entry.trim().toLowerCase())
+      .filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+function computeRecencyInInterests(postedAt: string, now: number): number {
+  const postedMs = Date.parse(postedAt);
+  if (!Number.isFinite(postedMs)) {
+    return 4;
+  }
+  const days = Math.max(0, (now - postedMs) / DAY_MS);
+  return 8 * Math.exp(-days / 14);
 }
 
 function normalizeEnumList<T extends string>(

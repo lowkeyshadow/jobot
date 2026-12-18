@@ -8,6 +8,8 @@ import {
 import {
   loadUserInterests,
   hasConfiguredInterests,
+  isNonSkillToken,
+  extractWorkModesFromSkills,
 } from "./interests";
 import {
   buildDefaultCandidateProfile,
@@ -168,6 +170,9 @@ function normalizeSkills(value: unknown): CandidateSkill[] {
     const cleaned = cleanString(name, 64);
     const normalized = normalizeSkill(cleaned);
     if (!cleaned || !normalized || seen.has(normalized)) {
+      continue;
+    }
+    if (isNonSkillToken(normalized)) {
       continue;
     }
     seen.add(normalized);
@@ -333,6 +338,18 @@ function sanitizeProfileBody(
       ? currencyRaw.trim().toUpperCase().slice(0, 3)
       : "USD";
 
+  const hasSkills = has("skills");
+  let workModes: WorkMode[];
+  if (has("workModes")) {
+    workModes = cleanEnumArray<WorkMode>(record.workModes, WORK_MODES);
+  } else if (base.workModes.length > 0) {
+    workModes = base.workModes;
+  } else if (hasSkills) {
+    workModes = extractWorkModesFromSkills(record.skills);
+  } else {
+    workModes = [];
+  }
+
   const next: CandidateProfile = {
     id: base.id,
     name: has("name")
@@ -347,9 +364,7 @@ function sanitizeProfileBody(
     roles: has("roles")
       ? cleanEnumArray<RoleCategory>(record.roles, ROLE_CATEGORIES)
       : base.roles,
-    workModes: has("workModes")
-      ? cleanEnumArray<WorkMode>(record.workModes, WORK_MODES)
-      : base.workModes,
+    workModes,
     regions: has("regions")
       ? cleanEnumArray<Region>(record.regions, REGIONS)
       : base.regions,
@@ -370,7 +385,9 @@ function sanitizeProfileBody(
     graduationYear,
     skills: has("skills") ? normalizeSkills(record.skills) : base.skills,
     excludedSkills: has("excludedSkills")
-      ? cleanStringArray(record.excludedSkills, 50, 64)
+      ? cleanStringArray(record.excludedSkills, 50, 64).filter(
+          (token) => !isNonSkillToken(token.toLowerCase()),
+        )
       : base.excludedSkills,
     projects: has("projects")
       ? normalizeProjects(record.projects)

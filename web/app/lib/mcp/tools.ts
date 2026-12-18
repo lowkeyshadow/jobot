@@ -1,5 +1,10 @@
 import { and, eq, sql } from "drizzle-orm";
-import { getRadarTelemetry, getDb, queryJobs } from "../../db/queries";
+import {
+  getRadarTelemetry,
+  getDb,
+  parseJobIntelligence,
+  queryJobs,
+} from "../../db/queries";
 import {
   jobs,
   userJobStates,
@@ -706,6 +711,7 @@ function parseFiltersJson(value: string): RadarFilters {
 }
 
 function serializeJob(job: JobRow): Record<string, unknown> {
+  const intelligence = parseJobIntelligence(job);
   return {
     id: job.id,
     title: job.title,
@@ -727,7 +733,171 @@ function serializeJob(job: JobRow): Record<string, unknown> {
     posted_at: job.postedAt,
     first_seen_at: job.firstSeenAt,
     last_seen_at: job.lastSeenAt,
+    canonical_key: job.canonicalKey,
+    years_min: job.yearsMin,
+    years_max: job.yearsMax,
+    quality_score: job.qualityScore,
+    geo_scope: intelligence.geoScope,
+    eligible_countries: intelligence.eligibleCountries,
+    functional_area: intelligence.functionalArea,
+    role_confidence: intelligence.roleConfidence,
+    exp_confidence: intelligence.expConfidence,
+    geo_confidence: intelligence.geoConfidence,
+    required_skills: intelligence.requiredSkills,
+    optional_skills: intelligence.optionalSkills,
   };
+}
+
+const NON_SKILL_WORK_MODE_TOKENS: Record<string, string> = {
+  remote: "remote",
+  hybrid: "hybrid",
+  onsite: "onsite",
+  "on-site": "onsite",
+  wfh: "remote",
+  "work-from-home": "remote",
+  "work from home": "remote",
+};
+
+const NON_SKILL_REGION_TOKENS: Record<string, string> = {
+  india: "india",
+  global: "global",
+  us: "us",
+  usa: "us",
+  "united states": "us",
+  eu: "eu",
+  europe: "eu",
+  apac: "apac",
+  latam: "latam",
+};
+
+const NON_SKILL_EXPERIENCE_TOKENS = new Set([
+  "internship",
+  "intern",
+  "fresher",
+  "entry",
+  "entry-level",
+  "junior",
+  "senior",
+]);
+
+function normalizeInterestToken(value: string): string {
+  return value.trim().toLowerCase().replace(/\s+/g, " ");
+}
+
+function isNonSkillToken(token: string): boolean {
+  return (
+    token in NON_SKILL_WORK_MODE_TOKENS ||
+    token in NON_SKILL_REGION_TOKENS ||
+    NON_SKILL_EXPERIENCE_TOKENS.has(token)
+  );
+}
+
+function computeProfileWarnings(interests: {
+  skills?: readonly string[];
+} | null | undefined): string[] {
+  const skills = (interests?.skills ?? []).map(normalizeInterestToken);
+  const nonSkillTokens = skills.filter(isNonSkillToken);
+  const technicalSkills = skills.filter((skill) => !isNonSkillToken(skill));
+  const warnings: string[] = [];
+  if (technicalSkills.length === 0) {
+    warnings.push(
+      "No technical skills configured: add technical skills (for example typescript, react, python) to improve personalized matching.",
+    );
+  }
+  if (nonSkillTokens.length > 0) {
+    warnings.push(
+      `Non-skill tokens were normalized from skills: ${nonSkillTokens.join(", ")}. Use workModes/regions for these values instead.`,
+    );
+  }
+  return warnings;
+}
+
+interface NormalizedInterestChange {
+  token: string;
+  from: "skills";
+  to: "workModes" | "regions" | "removed";
+  value: string | null;
+}
+
+function migrateNonSkillInterestTokens(payload: Record<string, unknown>): {
+  payload: Record<string, unknown>;
+  normalizedChanges: NormalizedInterestChange[];
+  warnings: string[];
+} {
+  const rawSkills = Array.isArray(payload.skills)
+    ? payload.skills.filter((entry): entry is string => typeof entry === "string")
+    : [];
+  if (rawSkills.length === 0) {
+    return { payload, normalizedChanges: [], warnings: [] };
+  }
+
+  const retainedSkills: string[] = [];
+  const workModes = Array.isArray(payload.workModes)
+    ? payload.workModes
+        .filter((entry): entry is string => typeof entry === "string")
+        .map((entry) => entry.trim().toLowerCase())
+    : [];
+  const normalizedChanges: NormalizedInterestChange[] = [];
+  const warnings: string[] = [];
+
+  for (const rawSkill of rawSkills) {
+    const token = normalizeInterestToken(rawSkill);
+    const workMode = NON_SKILL_WORK_MODE_TOKENS[token];
+    const region = NON_SKILL_REGION_TOKENS[token];
+    if (workMode) {
+      if (!workModes.includes(workMode)) {
+        workModes.push(workMode);
+      }
+      normalizedChanges.push({
+        token,
+        from: "skills",
+        to: "workModes",
+        value: workMode,
+      });
+      warnings.push(
+        `Moved non-skill token '${token}' from skills to workModes (${workMode}).`,
+      );
+    } else if (region || NON_SKILL_EXPERIENCE_TOKENS.has(token)) {
+      normalizedChanges.push({
+        token,
+        from: "skills",
+        to: "removed",
+        value: region ?? null,
+      });
+      warnings.push(
+        `Removed non-skill token '${token}' from skills.`,
+      );
+    } else {
+      retainedSkills.push(rawSkill);
+    }
+  }
+
+  if (normalizedChanges.length === 0) {
+    return { payload, normalizedChanges, warnings };
+  }
+
+  const migrated: Record<string, unknown> = { ...payload, skills: retainedSkills };
+  if (workModes.length > 0) {
+    migrated.workModes = workModes;
+  }
+  return { payload: migrated, normalizedChanges, warnings };
+}
+
+function firstPresentValue(
+  sources: Array<Record<string, unknown> | undefined>,
+  keys: readonly string[],
+): unknown {
+  for (const source of sources) {
+    if (!source) {
+      continue;
+    }
+    for (const key of keys) {
+      if (source[key] !== undefined) {
+        return source[key];
+      }
+    }
+  }
+  return undefined;
 }
 
 function filtersToQueryInput(
@@ -988,20 +1158,84 @@ export async function executeToolCall(
     case "update_my_interests": {
       requireScope(auth, "profile:write");
       const payload = isRecord(input.interests) ? input.interests : input;
-      return { interests: await saveUserInterests(env, auth.userId, payload) };
+      const { payload: migratedPayload, normalizedChanges, warnings } =
+        migrateNonSkillInterestTokens({ ...payload });
+      const interests = await saveUserInterests(
+        env,
+        auth.userId,
+        migratedPayload,
+      );
+      return {
+        interests,
+        normalized_changes: normalizedChanges,
+        normalizedChanges,
+        warnings,
+      };
     }
     case "get_personalized_jobs": {
       requireScope(auth, "profile:read");
       const recommended = await findRecommendedJobsForUser(env, auth.userId);
+      const interests = await loadUserInterests(env, auth.userId);
+      const profileWarnings = computeProfileWarnings(interests);
       return {
-        jobs: recommended.map((entry) => ({
-          ...serializeJob(entry.job),
-          score: entry.score,
-          reasons: entry.reasons,
-          is_new_discovery: entry.isNewDiscovery,
-          is_new_company: entry.isNewCompany,
-          is_new_since_check: entry.isNewSinceCheck,
-        })),
+        jobs: recommended.map((entry) => {
+          const entryRecord = entry as unknown as Record<string, unknown>;
+          const matchRecord = isRecord(entryRecord.match)
+            ? (entryRecord.match as Record<string, unknown>)
+            : undefined;
+          const sources = [entryRecord, matchRecord];
+          const eligibilityStatus = firstPresentValue(sources, [
+            "eligibilityStatus",
+            "eligibility_status",
+          ]);
+          const skillsMatch = firstPresentValue(sources, [
+            "skillsMatch",
+            "skills_match",
+          ]);
+          const experienceMatch = firstPresentValue(sources, [
+            "experienceMatch",
+            "experience_match",
+          ]);
+          const locationMatch = firstPresentValue(sources, [
+            "locationMatch",
+            "location_match",
+          ]);
+          const missingRequirements = firstPresentValue(sources, [
+            "missingRequirements",
+            "missing_requirements",
+          ]);
+          return {
+            ...serializeJob(entry.job),
+            score: entry.score,
+            reasons: entry.reasons,
+            is_new_discovery: entry.isNewDiscovery,
+            is_new_company: entry.isNewCompany,
+            is_new_since_check: entry.isNewSinceCheck,
+            ...(eligibilityStatus !== undefined
+              ? {
+                  eligibility_status: eligibilityStatus,
+                  eligibilityStatus,
+                }
+              : {}),
+            ...(skillsMatch !== undefined
+              ? { skills_match: skillsMatch, skillsMatch }
+              : {}),
+            ...(experienceMatch !== undefined
+              ? { experience_match: experienceMatch, experienceMatch }
+              : {}),
+            ...(locationMatch !== undefined
+              ? { location_match: locationMatch, locationMatch }
+              : {}),
+            ...(missingRequirements !== undefined
+              ? {
+                  missing_requirements: missingRequirements,
+                  missingRequirements,
+                }
+              : {}),
+          };
+        }),
+        profile_warnings: profileWarnings,
+        profileWarnings,
       };
     }
     case "list_my_radars": {
@@ -1194,8 +1428,36 @@ export async function executeToolCall(
           .where(eq(userRadars.userId, auth.userId)),
       ]);
 
+      const failedSources = (telemetry.failedSources ?? []).map((source) => ({
+        key: source.key,
+        adapter: source.adapter,
+        label: source.label,
+        last_error: source.lastError ?? null,
+        lastError: source.lastError ?? null,
+        last_run_at: source.lastRunAt ?? null,
+        lastRunAt: source.lastRunAt ?? null,
+      }));
+      const lastRun = telemetry.lastRun
+        ? {
+            ...telemetry.lastRun,
+            started_at: telemetry.lastRun.startedAt,
+            finished_at: telemetry.lastRun.finishedAt,
+            fetched_count: telemetry.lastRun.fetchedCount,
+            inserted_count: telemetry.lastRun.insertedCount,
+            updated_count: telemetry.lastRun.updatedCount,
+            expired_count: telemetry.lastRun.expiredCount,
+            duration_ms: telemetry.lastRun.durationMs,
+            duplicate_count: telemetry.lastRun.duplicateCount,
+          }
+        : null;
       return {
         ...telemetry,
+        healthy_sources: telemetry.healthySources ?? 0,
+        failed_sources_count: telemetry.failedSourcesCount ?? 0,
+        pending_sources_count: telemetry.pendingSourcesCount ?? 0,
+        failed_sources: failedSources,
+        last_successful_ingest_at: telemetry.lastSuccessfulIngestAt ?? null,
+        last_run: lastRun,
         user: {
           saved_jobs: Number(savedRows[0]?.count ?? 0),
           hidden_jobs: Number(hiddenRows[0]?.count ?? 0),

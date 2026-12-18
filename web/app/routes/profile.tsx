@@ -144,6 +144,7 @@ const ROLE_LABELS: Record<RoleCategory, string> = {
   backend: "Backend",
   frontend: "Frontend",
   fullstack: "Fullstack",
+  swe: "Software Eng",
   mobile: "Mobile",
   devops: "DevOps",
   ai_ml: "AI / ML",
@@ -191,6 +192,14 @@ const REASON_LABELS: Record<string, string> = {
   new_discovery: "New discovery",
   new_company: "New company",
   new_since_check: "New since check",
+  geo_uncertain: "Geo unconfirmed",
+  skills_missing: "Add technical skills",
+  skills_excluded: "Exclude skills",
+  region_mismatch: "Region mismatch",
+  work_mode_mismatch: "Work mode mismatch",
+  exp_missing: "Add experience",
+  role_mismatch: "Role mismatch",
+  company_mismatch: "Company mismatch",
 };
 
 const NO_STORE = { "cache-control": "no-store" } as const;
@@ -264,6 +273,8 @@ export async function loader({ request, context }: Route.LoaderArgs) {
         includeDescriptionHtml: false,
         interests,
         radars: syncState.radars,
+        profile: defaultProfile,
+        feedbackAdjustments,
       })
     : { jobs: [], companies: [] };
 
@@ -1586,6 +1597,7 @@ function RecommendationRow({
 }) {
   const { job } = entry;
   const salary = formatSalary(job);
+  const geoBadge = geoBadgeForJob(job);
   const reasons = Array.from(new Set(entry.reasons));
   const isNew = entry.isNewSinceCheck || entry.isNewDiscovery;
   const revalidator = useRevalidator();
@@ -1649,6 +1661,9 @@ function RecommendationRow({
           <span className="rounded border border-hairline bg-surface-2 px-1 py-0.5 font-mono text-[9px] uppercase tracking-wide text-remote">
             NEW COMPANY
           </span>
+        ) : null}
+        {geoBadge ? (
+          <span className={geoBadge.className}>{geoBadge.label}</span>
         ) : null}
       </div>
 
@@ -1726,7 +1741,7 @@ function RecommendationRow({
                     key={reason}
                     className="rounded-sm bg-accent-soft px-1.5 py-0.5 font-mono text-[10px] text-accent"
                   >
-                    {reason}
+                    {formatReason(reason)}
                   </span>
                 ))}
               </div>
@@ -1909,6 +1924,7 @@ function SavedJobRow({
   activeTab: ProfileTab;
 }) {
   const { job } = entry;
+  const geoBadge = geoBadgeForJob(job);
   return (
     <li className="flex flex-wrap items-center gap-2 border-b border-hairline px-3 py-2 last:border-b-0">
       <div className="min-w-0 flex-1">
@@ -1916,6 +1932,9 @@ function SavedJobRow({
         <p className="truncate font-mono text-[10px] text-muted">
           {job.company} · saved {formatRelativeTime(entry.savedAt)}
         </p>
+        {geoBadge ? (
+          <span className={geoBadge.className}>{geoBadge.label}</span>
+        ) : null}
       </div>
       <a
         href={job.applyUrl}
@@ -2062,11 +2081,63 @@ function userInitials(user: ProfileUser): string {
   return initials || "?";
 }
 
+const GEO_SCOPE_BADGE_LABELS: Record<string, string> = {
+  remote_worldwide: "Worldwide remote",
+  remote_india: "India remote",
+  remote_us_only: "US only",
+  remote_eu_only: "EU/UK only",
+  remote_country_restricted: "Country restricted",
+  remote_unknown: "Geo unconfirmed",
+};
+
+function geoBadgeForJob(
+  job: { intelligenceJson?: string | null } | null | undefined,
+): { label: string; className: string } | null {
+  if (!job || typeof job.intelligenceJson !== "string") {
+    return null;
+  }
+  let parsed: Record<string, unknown>;
+  try {
+    const value: unknown = JSON.parse(job.intelligenceJson);
+    if (!value || typeof value !== "object" || Array.isArray(value)) {
+      return null;
+    }
+    parsed = value as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+  const rawScope = parsed.geoScope ?? parsed.geo_scope;
+  if (typeof rawScope !== "string") {
+    return null;
+  }
+  const scope = rawScope.trim().toLowerCase();
+  const label = GEO_SCOPE_BADGE_LABELS[scope];
+  if (!label) {
+    return null;
+  }
+  const tone = scope === "remote_unknown" ? "text-warn" : "text-body";
+  return {
+    label,
+    className: `rounded border border-hairline bg-surface-2 px-1.5 py-0.5 font-mono text-[10px] ${tone}`,
+  };
+}
+
 function formatReason(reason: string): string {
   if (reason.startsWith("radar:")) {
     return `Radar: ${reason.slice("radar:".length)}`;
   }
-  return REASON_LABELS[reason] ?? reason;
+  const label = REASON_LABELS[reason];
+  if (label) {
+    return label;
+  }
+  if (!reason.includes("_")) {
+    return reason;
+  }
+  return reason
+    .split(/[_.\s]+/)
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(" ");
 }
 
 function authErrorMessage(code: string): string {

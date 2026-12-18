@@ -1,5 +1,5 @@
 import type { JobRow } from "../db/schema";
-import { parseJobIntelligence } from "../db/queries";
+import { parseJobIntelligence, type JobIntelligence } from "../db/queries";
 import type { FeedbackProfileAdjustments } from "./feedback";
 import type { UserInterests } from "./interests";
 import {
@@ -107,20 +107,28 @@ export interface JobMatchScore {
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const SENIOR_TITLE_PATTERN =
-  /\b(senior|sr\.?|staff|principal|lead|architect|manager|head)\b/i;
+  /\b(senior|sr\.?|staff|principal|lead|architect|manager|head|director|vp|vice\s+president|chief|general counsel|counsel)\b/i;
 const ENTRY_TITLE_PATTERN =
-  /\b(intern|internship|junior|jr\.?|entry|graduate|fresher|associate)\b/i;
+  /\b(intern|internship|junior|jr\.?|entry|graduate|fresher)\b|\bassociate\s+(?:software|backend|frontend|fullstack|data|ml)\s+(?:engineer|developer)\b|\bassociate\s+product\s+manager\b/i;
+const NON_TECHNICAL_TITLE_PATTERN =
+  /\b(counsel|general counsel|attorney|lawyer|paralegal|marketing|influencer|social media|sales|bdr|sdr|business development|account executive|account manager|operations|expansion|collections|finance|accounting|bookkeeper|hr|human resources|recruiter|recruitment|talent acquisition|support analyst|customer support|office assistant|executive assistant|administrative assistant|secretary|designer|graphic designer|product designer|ux|ui)\b/i;
 const MANAGEMENT_OR_NON_IC_TITLE_PATTERN =
-  /\b(engineering\s+manager|product\s+manager|program\s+manager|project\s+manager|manager|director|vp|vice\s+president|head\s+of|recruiter|talent\s+acquisition|sales|account\s+executive|chief|cto|ceo|founder)\b/i;
+  /\b(engineering\s+manager|product\s+manager|program\s+manager|project\s+manager|manager|director|vp|vice\s+president|head\s+of|recruiter|talent\s+acquisition|sales|account\s+executive|chief|cto|ceo|founder|counsel|general counsel|attorney|lawyer)\b/i;
 const IC_ENGINEERING_ROLES = new Set<RoleCategory>([
   "backend",
   "frontend",
   "fullstack",
+  "swe",
   "mobile",
   "devops",
   "ai_ml",
   "security",
   "data",
+]);
+const SWE_RELATED_ROLES = new Set<RoleCategory>([
+  "backend",
+  "frontend",
+  "fullstack",
 ]);
 
 export function isManagementOrNonIcTitle(title: string): boolean {
@@ -157,6 +165,7 @@ const ROLE_LABELS: Record<RoleCategory, string> = {
   backend: "Backend Developer",
   frontend: "Frontend Developer",
   fullstack: "Full Stack Developer",
+  swe: "Software Engineer",
   mobile: "Mobile Developer",
   devops: "DevOps Engineer",
   ai_ml: "AI/ML Engineer",
@@ -306,7 +315,7 @@ function jobHasSalary(job: JobRow): boolean {
   return job.salaryMin != null || job.salaryMax != null;
 }
 
-function candidateIsEarlyCareer(profile: CandidateProfile): boolean {
+export function candidateIsEarlyCareer(profile: CandidateProfile): boolean {
   if (
     profile.experienceLevels.some(
       (level) =>
@@ -398,7 +407,11 @@ function scoreSkills(
   }
 
   const score =
-    totalWeight > 0 ? clamp((gained / totalWeight) * 100) : 60;
+    profile.skills.length === 0
+      ? 0
+      : totalWeight === 0
+        ? 20
+        : clamp((gained / totalWeight) * 100);
 
   return { score: Math.round(score), coverage };
 }
@@ -638,6 +651,166 @@ function feedbackMatchDelta(
   return { delta, notes };
 }
 
+function areRolesRelated(a: RoleCategory, b: RoleCategory): boolean {
+  if (a === b) {
+    return true;
+  }
+  return (
+    (SWE_RELATED_ROLES.has(a) && SWE_RELATED_ROLES.has(b)) ||
+    (a === "fullstack" && (b === "frontend" || b === "backend")) ||
+    (b === "fullstack" && (a === "frontend" || a === "backend"))
+  );
+}
+
+export function isNonTechnicalTitle(title: string): boolean {
+  return NON_TECHNICAL_TITLE_PATTERN.test(title);
+}
+
+export function isSeniorJobTitle(title: string): boolean {
+  return SENIOR_TITLE_PATTERN.test(title);
+}
+
+export function isNonTechnicalFunctionalArea(area: string): boolean {
+  const a = area.trim().toLowerCase();
+  if (!a) {
+    return false;
+  }
+  const keywords = [
+    "legal",
+    "counsel",
+    "attorney",
+    "lawyer",
+    "paralegal",
+    "general counsel",
+    "marketing",
+    "influencer",
+    "social media",
+    "communications",
+    "public relations",
+    "sales",
+    "bdr",
+    "sdr",
+    "business development",
+    "account executive",
+    "account manager",
+    "operations",
+    "expansion",
+    "collections",
+    "business operations",
+    "finance",
+    "accounting",
+    "bookkeeping",
+    "financial",
+    "hr",
+    "human resources",
+    "recruiter",
+    "recruitment",
+    "talent acquisition",
+    "support",
+    "customer support",
+    "customer success",
+    "help desk",
+    "office assistant",
+    "executive assistant",
+    "administrative",
+    "secretary",
+    "designer",
+    "graphic design",
+    "ux",
+    "ui",
+    "product design",
+  ];
+  return keywords.some((kw) => a.includes(kw));
+}
+
+export interface JobGeoClassification {
+  restrictedTo: "us" | "eu" | "india" | null;
+  isRemoteUnknown: boolean;
+  eligibleCountries: string[];
+}
+
+const US_ONLY_PATTERNS = [
+  /\bus only\b/i,
+  /\bunited states only\b/i,
+  /\bmust be located in the us\b/i,
+  /\bus work authorization\b/i,
+  /\bauthorized to work in the us\b/i,
+  /\bw-?2\b/i,
+  /\bw2\b/i,
+];
+const EU_ONLY_PATTERNS = [
+  /\beu only\b/i,
+  /\beurope only\b/i,
+  /\bmust be located in the eu\b/i,
+];
+
+export function classifyJobGeo(
+  job: JobRow,
+  intelligence: JobIntelligence,
+): JobGeoClassification {
+  const raw = intelligence.raw;
+  let geoScope = "";
+  if (typeof raw.geoScope === "string") {
+    geoScope = raw.geoScope.trim().toLowerCase();
+  }
+  const eligibleCountries: string[] = [];
+  if (Array.isArray(raw.eligibleCountries)) {
+    for (const entry of raw.eligibleCountries) {
+      if (typeof entry === "string" && entry.trim()) {
+        eligibleCountries.push(entry.trim().toLowerCase());
+      }
+    }
+  }
+  const hasUs = eligibleCountries.includes("us");
+  const hasEu = eligibleCountries.some(
+    (c) => c === "eu" || c === "europe",
+  );
+  const hasIndia = eligibleCountries.includes("in");
+  const text = `${job.location} ${job.descriptionSnippet}`.toLowerCase();
+  const usOnly =
+    geoScope === "us_only" ||
+    geoScope === "remote_us_only" ||
+    hasUs ||
+    US_ONLY_PATTERNS.some((pattern) => pattern.test(text));
+  const euOnly =
+    geoScope === "eu_only" ||
+    geoScope === "remote_eu_only" ||
+    hasEu ||
+    EU_ONLY_PATTERNS.some((pattern) => pattern.test(text));
+  const indiaOnly =
+    geoScope === "india_only" ||
+    geoScope === "remote_india" ||
+    geoScope === "india" ||
+    hasIndia;
+  const worldwide =
+    geoScope === "remote_worldwide" ||
+    geoScope === "worldwide" ||
+    eligibleCountries.includes("worldwide") ||
+    eligibleCountries.includes("global");
+
+  let restrictedTo: "us" | "eu" | "india" | null = null;
+  if (usOnly) {
+    restrictedTo = "us";
+  } else if (euOnly) {
+    restrictedTo = "eu";
+  } else if (indiaOnly) {
+    restrictedTo = "india";
+  }
+  const hasOnlyUnknownCountry =
+    eligibleCountries.length === 0 ||
+    (eligibleCountries.length === 1 && eligibleCountries[0] === "unknown");
+  const isRemoteUnknown =
+    geoScope === "remote_unknown" ||
+    (geoScope === "global" && !worldwide && hasOnlyUnknownCountry) ||
+    (job.workMode === "remote" &&
+      job.region === "global" &&
+      !worldwide &&
+      restrictedTo === null &&
+      hasOnlyUnknownCountry);
+
+  return { restrictedTo, isRemoteUnknown, eligibleCountries };
+}
+
 export function scoreJobForCandidate(
   job: JobRow,
   profile: CandidateProfile,
@@ -701,10 +874,34 @@ export function scoreJobForCandidate(
   }
   const locationMatch = scoreLocation(job, profile);
 
+  const geo = classifyJobGeo(job, intelligence);
+  const icEngineering = isIcEngineeringProfile(profile);
+  const functionalArea =
+    typeof intelligence.raw.functionalArea === "string"
+      ? intelligence.raw.functionalArea
+      : "";
+  const nonTechnicalIc =
+    icEngineering &&
+    (isNonTechnicalTitle(job.title) ||
+      isNonTechnicalFunctionalArea(functionalArea));
+  const geoIneligibleIndia =
+    geo.restrictedTo !== null &&
+    geo.restrictedTo !== "india" &&
+    profile.regions.includes("india");
+
+  let adjustedLocationMatch = locationMatch;
+  if (geoIneligibleIndia) {
+    adjustedLocationMatch = Math.min(adjustedLocationMatch, 15);
+  }
+  if (geo.isRemoteUnknown) {
+    adjustedLocationMatch = Math.min(adjustedLocationMatch, 60);
+  }
+
   const missingRequirements: string[] = [];
   const reasons: string[] = [];
   let ineligible = false;
   let stretch = false;
+  let ineligibleCap = 45;
 
   const excludedNormalized = new Set(
     profile.excludedSkills.map(normalizeSkill).filter(Boolean),
@@ -774,12 +971,9 @@ export function scoreJobForCandidate(
     profile.roles.length > 0 &&
     !profile.roles.includes(job.roleCategory as RoleCategory)
   ) {
-    const related =
-      (profile.roles.includes("fullstack") &&
-        (job.roleCategory === "frontend" || job.roleCategory === "backend")) ||
-      (job.roleCategory === "fullstack" &&
-        (profile.roles.includes("frontend") ||
-          profile.roles.includes("backend")));
+    const related = profile.roles.some((role) =>
+      areRolesRelated(role, job.roleCategory as RoleCategory),
+    );
     if (!related) {
       stretch = true;
       reasons.push(`Role differs from target roles (${job.roleCategory})`);
@@ -793,6 +987,23 @@ export function scoreJobForCandidate(
     reasons.push(
       `Not a fit: ${job.title} is a management/non-IC role for an IC engineering profile`,
     );
+  }
+  if (nonTechnicalIc) {
+    ineligible = true;
+    ineligibleCap = Math.min(ineligibleCap, 25);
+    missingRequirements.push("Non-technical role for IC engineering profile");
+    reasons.push(
+      `Not a fit: ${job.title} is a non-technical role for an IC engineering profile`,
+    );
+  }
+  if (geoIneligibleIndia) {
+    ineligible = true;
+    ineligibleCap = Math.min(ineligibleCap, 35);
+    missingRequirements.push("Geographic restriction excludes candidate region");
+    reasons.push("Geographic restriction excludes candidate region");
+  }
+  if (geo.isRemoteUnknown) {
+    reasons.push("Geographic eligibility unconfirmed");
   }
 
   const eligibilityStatus: EligibilityStatus = ineligible
@@ -834,13 +1045,13 @@ export function scoreJobForCandidate(
     reasons.push(`Missing optional: ${coverage.missingOptionalSkills.join(", ")}`);
   }
 
-  if (locationMatch >= 80) {
+  if (adjustedLocationMatch >= 80) {
     if (job.workMode === "remote" && job.region === "india") {
       reasons.push("Remote India compatible");
     } else {
       reasons.push(`Location compatible (${job.location})`);
     }
-  } else if (locationMatch < 45) {
+  } else if (adjustedLocationMatch < 45) {
     reasons.push(`Location mismatch (${job.location})`);
   }
 
@@ -850,13 +1061,13 @@ export function scoreJobForCandidate(
   }
   let overallMatch = clamp(
     Math.round(
-      skillsMatch * 0.55 + experienceMatch * 0.25 + locationMatch * 0.2,
+      skillsMatch * 0.55 + experienceMatch * 0.25 + adjustedLocationMatch * 0.2,
     ) + feedback.delta,
   );
   if (eligibilityStatus === "stretch") {
     overallMatch = Math.min(overallMatch, 75);
   } else if (eligibilityStatus === "ineligible") {
-    overallMatch = Math.min(overallMatch, 45);
+    overallMatch = Math.min(overallMatch, ineligibleCap);
   }
   overallMatch = Math.max(0, overallMatch);
 
@@ -887,7 +1098,7 @@ export function scoreJobForCandidate(
     overallMatch,
     skillsMatch,
     experienceMatch,
-    locationMatch,
+    locationMatch: adjustedLocationMatch,
     eligibilityStatus,
     matchedSkills: coverage.matchedSkills,
     adjacentSkills: coverage.adjacentSkills,

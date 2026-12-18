@@ -73,6 +73,22 @@ const FEEDBACK_OPTIONS: ReadonlyArray<{
 
 const descriptionCache = new Map<string, string>();
 
+const GEO_SCOPE_PILL_LABELS: Record<string, string> = {
+  remote_worldwide: "Worldwide remote",
+  remote_india: "India remote",
+  remote_us_only: "US only",
+  remote_eu_only: "EU/UK only",
+  remote_country_restricted: "Country restricted",
+  remote_unknown: "Remote · Geo unconfirmed",
+};
+
+function geoScopePillLabel(geoScope: string | null): string | null {
+  if (!geoScope) {
+    return null;
+  }
+  return GEO_SCOPE_PILL_LABELS[geoScope.trim().toLowerCase()] ?? null;
+}
+
 function getQualityFlags(job: JobRow): string[] {
   const intelligence = parseJobIntelligence(job);
   const raw = intelligence.raw;
@@ -531,6 +547,39 @@ export function JobDetailInspector({
                 Signals: {intelligence.qualitySignals.join(" · ")}
               </p>
             ) : null}
+
+            {(() => {
+              const geoLabel = geoScopePillLabel(intelligence?.geoScope ?? null);
+              const details: string[] = [];
+              if (geoLabel) {
+                details.push(geoLabel);
+              }
+              if (intelligence?.functionalArea) {
+                details.push(intelligence.functionalArea);
+              }
+              if (intelligence && intelligence.eligibleCountries.length > 0) {
+                details.push(`Countries: ${intelligence.eligibleCountries.join(", ")}`);
+              }
+              if (details.length === 0) {
+                return null;
+              }
+              return (
+                <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                  {details.map((detail, index) => (
+                    <span
+                      key={detail}
+                      className={
+                        index === 0
+                          ? "rounded border border-hairline bg-surface-2 px-1.5 py-0.5 font-mono text-[10px] text-body"
+                          : "rounded border border-hairline bg-surface-2 px-1.5 py-0.5 font-mono text-[10px] text-muted"
+                      }
+                    >
+                      {detail}
+                    </span>
+                  ))}
+                </div>
+              );
+            })()}
 
             <div className="mt-3 flex flex-wrap items-center gap-2">
               <a

@@ -129,6 +129,8 @@ const ROLE_PATTERNS: ReadonlyArray<readonly [RoleCategory, RegExp]> = [
   ["security", /\bsecurity\b|\bcyber\b|\bappsec\b/],
   ["data", /\bdata engineer\b|\bdata analyst\b|\banalytics\b/],
   ["product", /\bproduct manager\b|\bproduct owner\b/],
+  // Generic software role: only reached when no specialized stack matched above.
+  ["swe", /\bsoftware\s+engineer(?:ing)?\b|\bsoftware\s+developer\b|\bswe\b|\bsde\b/],
 ];
 
 function detectExperience(lower: string): ExperienceFilter | undefined {
