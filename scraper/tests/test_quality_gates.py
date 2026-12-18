@@ -279,3 +279,109 @@ def test_restricted_geo_has_non_empty_eligible_countries() -> None:
     assert result.eligible_countries == ["LATAM"]
     result = _analyze("Backend Developer", location="Remote - Dubai")
     assert result.eligible_countries == ["RESTRICTED"]
+
+
+def test_non_software_titles_never_inherit_stack_roles_from_tags_or_skills() -> None:
+    non_software_cases = [
+        ("PSV Mechanic - Livingston", ["go", "systems"]),
+        ("Coach Builder & Smart Repair Technician", ["go", "compliance"]),
+        ("Acoustic Engineer", ["go"]),
+        ("Audio Engineer (DSP & Audio Simulation)", ["go", "python"]),
+        ("Electrical Engineer - Consumer Electronics", ["cpp", "python", "linux"]),
+        ("Mechanical Engineer", ["python", "cpp"]),
+        ("Manufacturing Quality Engineer - DoorDash Dot", ["go", "python"]),
+        ("Quality Engineer", ["java", "python"]),
+        ("QA Automation Engineer, Oracle ERP", ["python", "go"]),
+        ("Fabrication Oversight Representative", ["aws"]),
+        ("Japanese to Chinese Lyrics Evaluator/Annotator", ["ml", "nlp"]),
+        ("Senior Solutions Architect (Australia)", ["compliance", "devsecops", "go"]),
+        ("Account Executive - Mid Market - Global", ["aws", "python"]),
+        ("Senior Program ManagerRequirements", ["compliance", "security"]),
+        ("onefootprint.com", ["python", "react", "typescript"]),
+    ]
+    for title, tags in non_software_cases:
+        analyzed = taxonomy.analyze(title=title, base_tags=tags)
+        assert analyzed.role_category == "other", (title, analyzed.role_category)
+        role_with_skills = taxonomy.detect_role_category(
+            title,
+            tags,
+            required_skills=["python", "react"],
+            optional_skills=["aws"],
+        )
+        assert role_with_skills == "other", (title, role_with_skills)
+
+    for base_tags in ([], ["go", "aws"], ["react", "python"]):
+        fde = taxonomy.analyze(title="Forward Deployed Engineer", base_tags=base_tags)
+        assert fde.role_category in {"swe", "fullstack"}, (base_tags, fde.role_category)
+
+
+def test_explicit_ic_tech_nouns_beat_trailing_domain_qualifiers() -> None:
+    ic_expected = [
+        ("Senior Software Engineer, Backend (Consumer - Risk)", "backend"),
+        ("Media & Marketing Data Scientist", "ai_ml"),
+        ("Sr Architect, Machine Learning – Identity, Fraud & Risk", "ai_ml"),
+        ("Cloud Engineer - NDC-MAR AWS Platform Operations", "devops"),
+        ("Data Engineering Intern", "data"),
+        ("Infrastructure Support Engineer", "devops"),
+        ("Frontend Engineer, Ads Campaign Manager", "frontend"),
+    ]
+    for title, expected_role in ic_expected:
+        result = _analyze(title)
+        assert result.role_category == expected_role, (title, result.role_category)
+
+    pure_non_tech = [
+        "Senior Technical Consultant - Front-end Development",
+        "PEO HR Advisor",
+        "Integrated Campaign Strategist",
+        "Cloud FinOps Consulting Intern",
+        "Summer Intern in Health Policy/Economics",
+        "Compliance Investigations Associate",
+        "Consultant, Veeva Safety",
+        "Technical Support Analyst",
+        "Support Specialist",
+        "Account Executive - Mid Market - Global",
+        "Associate General Counsel",
+        "Engineering Manager, Marketing Technology",
+        "Manager, Machine Learning Engineering, Checkout",
+    ]
+    for title in pure_non_tech:
+        result = _analyze(title)
+        assert result.role_category == "other", (title, result.role_category)
+
+
+def test_expanded_role_patterns_and_seniority_tiers() -> None:
+    role_cases = [
+        ("Staff Reliability Engineer", "devops"),
+        ("Reliability Engineering Internship Spring 2027", "devops"),
+        ("Observability Architect | France | Remote", "devops"),
+        ("Principal Software Engineer - Observability & Telemetry Data", "devops"),
+        ("Senior Network Engineer", "devops"),
+        ("Infrastructure Support Engineer", "devops"),
+        ("Lead Signal Processing Researcher", "ai_ml"),
+        ("Senior Algorithm & Signal Processing Researcher", "ai_ml"),
+        ("AI Solution Architect (m/w/d)", "ai_ml"),
+        ("Cientista de Dados Sênior", "ai_ml"),
+        ("Research Scientist", "ai_ml"),
+        ("Applied AI Engineer", "ai_ml"),
+        ("Data Engineering Intern", "data"),
+        ("Senior Software Engineer, Data Pipelines", "data"),
+    ]
+    for title, expected_role in role_cases:
+        result = _analyze(title)
+        assert result.role_category == expected_role, (title, result.role_category)
+
+    seniority_cases = [
+        ("Cientista de Dados Sênior", "senior"),
+        ("Expert Site Reliability Engineer - Edge Infrastructure (f/m/d)", "senior"),
+        ("Pessoa Desenvolvedora Ruby on Rails - Especialista", "senior"),
+        ("Engineering Manager, Marketing Technology", "senior"),
+        ("Associate Product Manager", "entry"),
+        ("Associate Manager, Foundational Products", "entry"),
+        ("Product Manager 1", "entry"),
+        ("Software Development Engineer (L2)", "entry"),
+        ("Medior Data Engineer Consultant", "mid"),
+        ("Frontend Engineer, Ads Campaign Manager", "unspecified"),
+    ]
+    for title, expected_exp in seniority_cases:
+        assert taxonomy.detect_experience_level(title) == expected_exp, title
+

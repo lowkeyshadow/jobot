@@ -522,8 +522,10 @@ _DESC_APAC_TZ_UPPER_RE = re.compile(r"\b(?:AEST|AEDT|JST|SGT|HKT|KST|NZST)\b")
 
 _EXP_INTERN_RE = re.compile(r"\b(?:intern|internship|interns|co-?op|apprentice(?:ship)?)\b", re.I)
 _EXP_SENIOR_RE = re.compile(
-    r"\b(?:senior|staff|principal|lead|architect|director|chief|cto|cfo|coo|counsel|"
-    r"general\s+counsel|distinguished|fellow|founding)\b"
+    r"\b(?:s[eê]nior|staff|principal|lead|architect|director|chief|cto|cfo|coo|counsel|"
+    r"general\s+counsel|distinguished|fellow|founding|especialista)\b"
+    r"|\bengineering\s+manager\b|\bmanager,\s*(?:software|machine learning|engineering|sales|s&o|people|media)"
+    r"|\bexpert\s+(?:site|software|backend|frontend|fullstack|full-stack|devops|security|data|ml|ai)\b"
     r"|\bsr(?![A-Za-z0-9])"
     r"|\bhead\s+of\b"
     r"|\bvp\b|\b(?:evp|svp|avp)\b"
@@ -543,13 +545,24 @@ _EXP_ENTRY_TITLE_RE = re.compile(
     r"\b(?:junior|entry[- ]level|early[- ]career|rotational)\b"
     r"|\bjr(?![A-Za-z0-9])"
     r"|\bassociate\s+(?:software|backend|frontend|fullstack|full-stack|data|platform|product)\b"
-    r"|\bassociate\s+product\s+manager\b"
-    r"|\b(?:software|backend|frontend|fullstack|full-stack|data|platform)\s+"
-    r"(?:engineer|developer)\s+(?:i|1)\b|"
-    r"\bswe\s*[- ]?(?:i|1)\b|\bsde\s*[- ]?(?:i|1)\b|\bl3\b",
+    r"|\bassociate\s+(?:[\w&,-]+\s+){0,3}manager\b"
+    r"|\b(?:(?:software|backend|frontend|fullstack|full-stack|data|platform)\s+"
+    r"(?:engineer|developer)|product\s+manager|implementation\s+specialist|"
+    r"technical\s+support\s+engineer)\s+(?:i|1)\b"
+    r"|\b(?:software\s+development\s+engineer|technical\s+support\s+engineer)\s*"
+    r"(?:\(\s*L2\s*\)|2\b)"
+    r"|\bswe\s*[- ]?(?:i|1)\b|\bsde\s*[- ]?(?:i|1)\b|\bl3\b",
     re.I,
 )
-_EXP_MID_TITLE_RE = re.compile(r"\bmid[- ]?level\b", re.I)
+_EXP_JUNIOR_MID_TITLE_RE = re.compile(
+    r"\bmanager\s*(?:ii|2)\b|\b(?:customer\s+success|account)\s+manager\s+ii\b",
+    re.I,
+)
+_EXP_MID_TITLE_RE = re.compile(r"\b(?:mid[- ]?level|medior)\b", re.I)
+_PRODUCT_NOUN_MANAGER_RE = re.compile(
+    r"\b(?:campaign|ads|package|secrets?|tag|certificate|cluster|queue|window)\s+manager\b",
+    re.I,
+)
 
 _EXP_FRESHER_DESC_RE = re.compile(
     r"\bno\s+(?:prior\s+|previous\s+)?experience(?:\s+(?:required|needed|necessary))?\b|"
@@ -593,14 +606,16 @@ _ROLE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         "ai_ml",
         re.compile(
             r"\bmachine learning\b|\bml engineer\b|\bai engineer\b|\bdeep learning\b|"
-            r"\bnlp\b|\bcomputer vision\b|\bllm\b|\bdata scientist\b|\bresearch engineer\b",
+            r"\bnlp\b|\bcomputer vision\b|\bllm\b|\bdata scientist\b|\bresearch engineer\b|"
+            r"\bsignal processing\b|\balgorithm\b.*\bresearcher\b|\bai solution architect\b|"
+            r"\bcientista de dados\b|\bresearch scientist\b|\bapplied ai\b",
             re.I,
         ),
     ),
     (
         "security",
         re.compile(
-            r"\bsecurity\b|\binfosec\b|\bappsec\b|\bpenetration\b|\bcyber\b|"
+            r"\bsecurity\b|\bcybersecurity\b|\binfosec\b|\bappsec\b|\bpenetration\b|\bcyber\b|"
             r"\bsoc analyst\b|\bcompliance engineer\b",
             re.I,
         ),
@@ -612,16 +627,19 @@ _ROLE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "devops",
         re.compile(
-            r"\bdevops\b|\bsre\b|\bsite reliability\b|\bplatform engineer\b|"
-            r"\binfrastructure engineer\b|\bcloud engineer\b|\bkubernetes\b",
+            r"\bdevops\b|\bsre\b|\bsite reliability\b|\breliability engineer(?:ing)?\b|"
+            r"\bplatform engineer\b|\binfrastructure engineer\b|\bcloud engineer\b|"
+            r"\bkubernetes\b|\bobservability\b|\bnetwork engineer\b|"
+            r"\binfrastructure support engineer\b|\bsystems?\s+administrator\b|\bsysadmin\b",
             re.I,
         ),
     ),
     (
         "data",
         re.compile(
-            r"\bdata engineer\b|\bdata analyst\b|\banalytics engineer\b|\bdata science\b|"
-            r"\bbusiness intelligence\b|\betl\b|\bdata warehouse\b|\bbi developer\b",
+            r"\bdata engineering\b|\bdata engineer\b|\bdata pipelines?\b|\bdata analyst\b|"
+            r"\banalytics engineer\b|\bdata science\b|\bbusiness intelligence\b|\betl\b|"
+            r"\bdata warehouse\b|\bbi developer\b",
             re.I,
         ),
     ),
@@ -991,6 +1009,20 @@ def _classify_years(low: int, high: int | None, is_plus: bool) -> str:
     return "unspecified"
 
 
+def _match_title_experience(clean_title: str) -> str | None:
+    if _EXP_SENIOR_RE.search(clean_title):
+        return "senior"
+    if _EXP_FRESHER_TITLE_RE.search(clean_title):
+        return "fresher"
+    if _EXP_ENTRY_TITLE_RE.search(clean_title):
+        return "entry"
+    if _EXP_JUNIOR_MID_TITLE_RE.search(clean_title):
+        return "junior_mid"
+    if _EXP_MID_TITLE_RE.search(clean_title):
+        return "mid"
+    return None
+
+
 def detect_experience_level(title: str, description: str = "") -> str:
     """Detect seniority/experience tier from job title first, then explicit years in description."""
 
@@ -1001,14 +1033,9 @@ def detect_experience_level(title: str, description: str = "") -> str:
         desc_years_min, _ = _extract_years_bounds(description) if description else (None, None)
         if desc_years_min is not None and desc_years_min >= 5:
             return "senior"
-        if _EXP_SENIOR_RE.search(clean_title):
-            return "senior"
-        if _EXP_FRESHER_TITLE_RE.search(clean_title):
-            return "fresher"
-        if _EXP_ENTRY_TITLE_RE.search(clean_title):
-            return "entry"
-        if _EXP_MID_TITLE_RE.search(clean_title):
-            return "mid"
+        title_level = _match_title_experience(clean_title)
+        if title_level is not None:
+            return title_level
 
     clean_desc = (description or "").strip()
     if not clean_desc:
@@ -1063,24 +1090,51 @@ _NON_IC_TITLE_RE = re.compile(
     r")\b",
     re.I,
 )
-_GENERIC_MANAGER_RE = re.compile(r"\bmanager\b", re.I)
+_GENERIC_MANAGER_RE = re.compile(r"\bmanagers?\b|\bmanager(?=(?-i:[A-Z]))", re.I)
+_FORWARD_DEPLOYED_RE = re.compile(r"\bforward deployed\b", re.I)
 _IC_GENERAL_TITLE_RE = re.compile(
-    r"\b(?:software engineer|software developer|swe|sde|founding engineer|"
-    r"member of technical staff|forward deployed)\b",
+    r"\b(?:software engineer(?:ing)?|software development engineer|software developer|"
+    r"swe|sde|founding engineer|member of technical staff|forward deployed|"
+    r"product engineer|robotics engineer|gtm engineer|creative engineer|"
+    r"business systems developer)\b",
+    re.I,
+)
+_STACK_SOFTWARE_TITLE_RE = re.compile(
+    r"\b(?:python|java|go|golang|rust|ruby(?:\s+on\s+rails)?|rails|php|c\+\+|cpp|c#|dotnet|"
+    r"\.net|scala|elixir|node\.?js|typescript|javascript|react|vue|angular|next\.?js|"
+    r"django|flask|fastapi|spring(?:\s+boot)?|laravel|blockchain|smart\s+contract|"
+    r"solidity|protocol)\s+"
+    r"(?:engineer|developer|programmer|architect|desenvolvedor[a]?|entwickler)\b|"
+    r"\bdesenvolvedor[a]?\s+(?:ruby\s+on\s+rails|python|java|node\.?js|react|php)\b",
     re.I,
 )
 _DESIGN_TITLE_RE = re.compile(r"\b(?:designer|ui/ux|ui ux|brand|graphic)\b", re.I)
-_FUNCTIONAL_AREA_RES: tuple[tuple[re.Pattern[str], str], ...] = (
+_PURE_NON_TECH_FUNCTIONAL_RES: tuple[tuple[re.Pattern[str], str], ...] = (
     (
         re.compile(r"\b(?:counsel|attorney|lawyer|law|legal|paralegal)\b", re.I),
         "legal",
     ),
     (
+        re.compile(r"\b(?:hr|human resources|recruiter|talent acquisition)\b", re.I),
+        "hr",
+    ),
+    (
+        re.compile(
+            r"\b(?:account executive|sales engineer|presales|pre-sales|sales representative|"
+            r"sales specialist|business development|account manager|client partner|"
+            r"solutions architect)\b",
+            re.I,
+        ),
+        "sales",
+    ),
+)
+_FUNCTIONAL_AREA_RES: tuple[tuple[re.Pattern[str], str], ...] = (
+    (
         re.compile(r"\b(?:marketing|influencer|social media|communications)\b", re.I),
         "marketing",
     ),
     (
-        re.compile(r"\b(?:sales|account executive|business development)\b", re.I),
+        re.compile(r"\bsales\b", re.I),
         "sales",
     ),
     (re.compile(r"\b(?:operations|ops)\b", re.I), "operations"),
@@ -1089,18 +1143,13 @@ _FUNCTIONAL_AREA_RES: tuple[tuple[re.Pattern[str], str], ...] = (
         "finance",
     ),
     (
-        re.compile(r"\b(?:hr|human resources|recruiter|talent acquisition)\b", re.I),
-        "hr",
-    ),
-    (
         re.compile(r"\b(?:support|assistant|office assistant|help desk)\b", re.I),
         "support",
     ),
 )
 
-# Non-technical functional rules: consulting/advisory, finops/finance/policy,
-# compliance/investigations, and support roles must never classify into an
-# engineering role_category.
+# Pure non-technical functional rules that must always classify as 'other' even
+# when technical keywords appear elsewhere in the title.
 _NON_TECH_FUNCTIONAL_RULES: list[tuple[re.Pattern[str], str]] = [
     (
         re.compile(
@@ -1113,14 +1162,14 @@ _NON_TECH_FUNCTIONAL_RULES: list[tuple[re.Pattern[str], str]] = [
     (
         re.compile(
             r"\b(?:finops|economics|economist|policy|health policy|public policy|"
-            r"regulatory|risk|underwriter|treasury|actuary)\b",
+            r"regulatory|underwriter|treasury|actuary|accountant|payroll)\b",
             re.I,
         ),
         "other",
     ),
     (
         re.compile(
-            r"\b(?:compliance|investigations|investigative|aml|kyc|fraud|"
+            r"\b(?:compliance investigations?|investigative|aml|kyc|kyb|"
             r"pharmacovigilance|veeva safety|clinical safety)\b",
             re.I,
         ),
@@ -1128,13 +1177,29 @@ _NON_TECH_FUNCTIONAL_RULES: list[tuple[re.Pattern[str], str]] = [
     ),
     (
         re.compile(
-            r"\b(?:technical support|client support|customer support|support analyst|"
-            r"support specialist|helpdesk|service desk)\b",
+            r"\b(?:technical support|client support|customer support|it support|"
+            r"support analyst|support specialist|help\s*desk|service desk|office assistant)\b",
             re.I,
         ),
         "support",
     ),
+    (
+        re.compile(
+            r"\b(?:mechanic|coach builder|technician|oversight representative|"
+            r"annotator|evaluator|installer|trainer)\b|"
+            r"\b(?:acoustic|audio|electrical|mechanical|manufacturing|thermal|"
+            r"failure analysis|safety|quality|qa(?:\s+automation)?)\s+engineer\b|"
+            r"\bmobile qa\b",
+            re.I,
+        ),
+        "other",
+    ),
 ]
+_SECURITY_TITLE_GUARD_RE = re.compile(
+    r"\b(?:security|cybersecurity|infosec|appsec)\b", re.I
+)
+_COMPLIANCE_WORD_RE = re.compile(r"\bcompliance\b", re.I)
+_TRAILING_DOMAIN_RISK_RE = re.compile(r"\b(?:risk|fraud)\b", re.I)
 
 # General non-engineering words that must classify as 'other' unless the
 # title also carries an engineering/data/security/AI/ML signal.
@@ -1143,7 +1208,7 @@ _GENERAL_NON_TECH_WORDS_RE = re.compile(
 )
 _ENGINEERING_TITLE_SIGNAL_RE = re.compile(
     r"\b(?:engineer|developer|programmer|swe|sde|architect|sre|devops|scientist|"
-    r"data analyst|security analyst|ot security|bi analyst|qa|test)\b",
+    r"data analyst|security analyst|ot security|bi analyst)\b",
     re.I,
 )
 
@@ -1194,7 +1259,10 @@ _MOBILE_TAGS = frozenset({"android", "ios", "flutter", "react-native"})
 
 
 def _is_management_title(title: str) -> bool:
-    return bool(_NON_IC_TITLE_RE.search(title) or _GENERIC_MANAGER_RE.search(title))
+    if _NON_IC_TITLE_RE.search(title):
+        return True
+    stripped = _PRODUCT_NOUN_MANAGER_RE.sub(" ", title)
+    return bool(_GENERIC_MANAGER_RE.search(stripped))
 
 
 def _stack_from_tag_sets(tag_sets: Iterable[set[str]] | None = None) -> str | None:
@@ -1229,10 +1297,15 @@ def _first_role_pattern_match(text: str) -> str | None:
     return None
 
 
+_EXPLICIT_BACKEND_RE = re.compile(
+    r"\b(?:back[ -]?end|server[ -]?side|api engineer)\b", re.I
+)
+
+
 def _role_from_title_patterns(clean_title: str) -> str | None:
     for role, pattern in _ROLE_PATTERNS:
         if pattern.search(clean_title):
-            if role == "backend" and re.search(r"\bsoftware engineer\b", clean_title, re.I):
+            if role == "backend" and not _EXPLICIT_BACKEND_RE.search(clean_title):
                 break
             return role
     return None
@@ -1251,59 +1324,62 @@ def _detect_role(
     tag_set = set(tags or [])
     stack = _stack_from_tag_sets([tag_set])
 
-    # Non-technical roles are classified from clean_title (and department/functional
-    # keywords) before any prose scanning, so marketing/legal/support titles never
-    # leak into engineering categories.
+    # Pure non-technical / management / design / product roles take precedence over
+    # prose or trailing tech keywords, while trailing domain qualifiers (risk,
+    # marketing, operations, generic support) must not override explicit IC tech nouns.
     if _DESIGN_TITLE_RE.search(clean_title):
         role = "product" if re.search(r"\bproduct\b", clean_title, re.I) else "other"
         return (role, "design", 0.9, "non_tech")
     if _PRODUCT_TITLE_RE.search(clean_title):
         return ("product", "product", 1.0, "title")
-    for pattern, area in _FUNCTIONAL_AREA_RES:
+    if _is_management_title(clean_title):
+        return ("other", "management", 1.0, "title")
+    for pattern, area in _PURE_NON_TECH_FUNCTIONAL_RES:
         if pattern.search(clean_title):
             return ("other", area, 0.9, "non_tech")
     for pattern, area in _NON_TECH_FUNCTIONAL_RULES:
         if pattern.search(clean_title):
             return ("other", area, 0.9, "non_tech")
-    if _is_general_non_engineering_title(clean_title):
+    if _COMPLIANCE_WORD_RE.search(clean_title) and not _SECURITY_TITLE_GUARD_RE.search(
+        clean_title
+    ):
         return ("other", "other", 0.9, "non_tech")
-    if _is_management_title(clean_title):
-        return ("other", "management", 1.0, "title")
-    if _IC_GENERAL_TITLE_RE.search(clean_title) and stack is None:
-        return ("swe", "software_engineering", 1.0, "title")
+
     title_role = _role_from_title_patterns(clean_title)
     if title_role is not None:
         return (title_role, _ROLE_AREA_BY_ROLE.get(title_role, "other"), 1.0, "title")
-    if stack is not None:
-        return (stack, _ROLE_AREA_BY_ROLE.get(stack, "other"), 0.6, "tags")
-    required_stack = _stack_from_tag_sets([set(required_skills or [])])
-    if required_stack is not None:
-        return (
-            required_stack,
-            _ROLE_AREA_BY_ROLE.get(required_stack, "other"),
-            0.7,
-            "required_skills",
-        )
-    optional_stack = _stack_from_tag_sets([set(optional_skills or [])])
-    if optional_stack is not None:
-        return (
-            optional_stack,
-            _ROLE_AREA_BY_ROLE.get(optional_stack, "other"),
-            0.5,
-            "tags",
-        )
-    # Never run generic _ROLE_PATTERNS over the full JD prose when clean_title has
-    # no engineering signal; prefer title -> required skills -> extracted tech tags.
-    if any(pattern.search(clean_title) for _, pattern in _ROLE_PATTERNS):
-        haystack = " ".join(part for part in (clean_title, text) if part)
-        prose_role = _first_role_pattern_match(haystack)
-        if prose_role is not None:
+
+    if _FORWARD_DEPLOYED_RE.search(clean_title):
+        return ("swe", "software_engineering", 1.0, "title")
+
+    if _IC_GENERAL_TITLE_RE.search(clean_title) or _STACK_SOFTWARE_TITLE_RE.search(clean_title):
+        if stack is not None:
+            return (stack, _ROLE_AREA_BY_ROLE.get(stack, "other"), 0.6, "tags")
+        required_stack = _stack_from_tag_sets([set(required_skills or [])])
+        if required_stack is not None:
             return (
-                prose_role,
-                _ROLE_AREA_BY_ROLE.get(prose_role, "other"),
-                1.0,
-                "title",
+                required_stack,
+                _ROLE_AREA_BY_ROLE.get(required_stack, "other"),
+                0.7,
+                "required_skills",
             )
+        optional_stack = _stack_from_tag_sets([set(optional_skills or [])])
+        if optional_stack is not None:
+            return (
+                optional_stack,
+                _ROLE_AREA_BY_ROLE.get(optional_stack, "other"),
+                0.5,
+                "tags",
+            )
+        return ("swe", "software_engineering", 1.0, "title")
+
+    for pattern, area in _FUNCTIONAL_AREA_RES:
+        if pattern.search(clean_title):
+            return ("other", area, 0.9, "non_tech")
+    if _TRAILING_DOMAIN_RISK_RE.search(clean_title):
+        return ("other", "other", 0.9, "non_tech")
+    if _is_general_non_engineering_title(clean_title):
+        return ("other", "other", 0.9, "non_tech")
     return ("other", "other", 0.0, "fallback")
 
 
@@ -1670,13 +1746,7 @@ def _detect_experience_meta(title: str, description: str) -> tuple[str, float]:
         desc_years_min, _ = _extract_years_bounds(description) if description else (None, None)
         if desc_years_min is not None and desc_years_min >= 5:
             return ("description", 0.5)
-        if _EXP_SENIOR_RE.search(clean_title):
-            return ("title", 1.0)
-        if _EXP_FRESHER_TITLE_RE.search(clean_title):
-            return ("title", 1.0)
-        if _EXP_ENTRY_TITLE_RE.search(clean_title):
-            return ("title", 1.0)
-        if _EXP_MID_TITLE_RE.search(clean_title):
+        if _match_title_experience(clean_title) is not None:
             return ("title", 1.0)
     level = detect_experience_level(title, description)
     if level in {"fresher", "entry", "junior_mid", "mid", "senior"}:
