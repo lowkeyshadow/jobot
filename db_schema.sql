@@ -14,7 +14,7 @@ CREATE TABLE IF NOT EXISTS jobs (
   location TEXT NOT NULL DEFAULT 'Remote',
   work_mode TEXT NOT NULL DEFAULT 'unknown',        -- remote | hybrid | onsite | unknown
   region TEXT NOT NULL DEFAULT 'global',            -- global | us | eu | india | apac | latam | other
-  role_category TEXT NOT NULL DEFAULT 'other',      -- backend | frontend | fullstack | mobile | devops | ai_ml | security | data | product | other
+  role_category TEXT NOT NULL DEFAULT 'other',      -- backend | frontend | fullstack | swe | mobile | devops | ai_ml | security | data | product | other
   tags_json TEXT NOT NULL DEFAULT '[]',             -- JSON array of normalized lowercase tech tags
   tags_text TEXT NOT NULL DEFAULT '',               -- Space-separated tags for FTS5 indexing
   salary_min INTEGER,
@@ -28,13 +28,13 @@ CREATE TABLE IF NOT EXISTS jobs (
   first_seen_at TEXT NOT NULL,                      -- ISO-8601 UTC timestamp
   last_seen_at TEXT NOT NULL,                       -- ISO-8601 UTC timestamp
   is_active INTEGER NOT NULL DEFAULT 1,             -- 1 = active, 0 = expired (>14d unseen)
-  experience_level TEXT NOT NULL DEFAULT 'unspecified', -- internship | entry | junior_mid | mid | senior | unspecified
+  experience_level TEXT NOT NULL DEFAULT 'unspecified', -- internship | fresher | entry | junior_mid | mid | senior | unspecified
   description_key TEXT NOT NULL DEFAULT '',         -- Optional R2 object key (e.g. jobs/<content_hash>.html)
   canonical_key TEXT NOT NULL DEFAULT '',           -- Cross-source deduplication fingerprint
   years_min INTEGER,                                -- Extracted minimum years of experience
   years_max INTEGER,                                -- Extracted maximum years of experience
   quality_score INTEGER NOT NULL DEFAULT 70,        -- 0..100 listing quality & reliability score
-  intelligence_json TEXT NOT NULL DEFAULT '{}'      -- Required/optional skills, education, salary status, flags
+  intelligence_json TEXT NOT NULL DEFAULT '{}'      -- Required/optional skills, education, salary status, flags, functionalArea, geoScope, confidence
 );
 
 CREATE INDEX IF NOT EXISTS idx_jobs_active_posted ON jobs (is_active, posted_at DESC);
