@@ -24,6 +24,34 @@ const EXPIRE_CHUNK_SIZE = 80;
 const BATCH_STATEMENT_LIMIT = 25;
 const PRUNE_LIMIT = 50;
 
+export const NON_TECHNICAL_JOB_TAGS = new Set([
+  "equity",
+  "performance",
+  "systems",
+  "platform",
+  "async",
+  "visa-sponsorship",
+  "early-stage",
+  "founding-engineer",
+  "relocation",
+  "4-day-week",
+  "open-source",
+  "fintech",
+  "devtools",
+  "saas",
+  "healthtech",
+  "edtech",
+  "ecommerce",
+  "gaming",
+  "robotics",
+  "climate",
+  "compliance",
+  "b2b",
+  "early-career",
+  "new-grad",
+  "international",
+]);
+
 export type Database = DrizzleD1Database<typeof schema>;
 
 export function getDb(d1: D1Database): Database {
@@ -187,6 +215,17 @@ export function parseJobIntelligence(
     raw.preferredSkills,
   );
 
+  const jobTags = toStringList(job.tagsJson ? safeParseJson(job.tagsJson) : []);
+  const technicalJobTags = jobTags.filter(
+    (tag) => !NON_TECHNICAL_JOB_TAGS.has(tag),
+  );
+  const filteredRequired = requiredSkills.filter(
+    (tag) => !NON_TECHNICAL_JOB_TAGS.has(tag),
+  );
+  const filteredOptional = optionalSkills.filter(
+    (tag) => !NON_TECHNICAL_JOB_TAGS.has(tag),
+  );
+
   const seniorityValue = raw.seniority ?? raw.level ?? raw.seniorityLevel;
   const seniority =
     typeof seniorityValue === "string" && seniorityValue.trim()
@@ -203,8 +242,11 @@ export function parseJobIntelligence(
   );
 
   return {
-    requiredSkills: requiredSkills.length > 0 ? requiredSkills : toStringList(job.tagsJson ? safeParseJson(job.tagsJson) : []),
-    optionalSkills,
+    requiredSkills: filteredRequired.length > 0 ? filteredRequired : [],
+    optionalSkills:
+      filteredRequired.length > 0
+        ? filteredOptional
+        : [...filteredOptional, ...technicalJobTags],
     seniority,
     summary,
     qualitySignals,
@@ -358,6 +400,16 @@ function buildIcTitleExclusionFts(): string {
     "cto",
     "ceo",
     "founder",
+    "strategist",
+    "support",
+    "consultant",
+    "consulting",
+    "compliance",
+    "investigations",
+    "finops",
+    "policy",
+    "economics",
+    "veeva",
   ];
   return tokens.map((token) => `title : "${token}"`).join(" OR ");
 }
@@ -415,6 +467,20 @@ const EU_ONLY_GEO_SCOPES = new Set([
   "eu",
   "europe",
 ]);
+const LATAM_ONLY_GEO_SCOPES = new Set([
+  "remote_latam_only",
+  "latam_only",
+  "remote_latam",
+  "latin_america_only",
+  "latin america only",
+]);
+const APAC_ONLY_GEO_SCOPES = new Set([
+  "remote_apac_only",
+  "apac_only",
+  "remote_apac",
+  "asia_pacific_only",
+  "asia pacific only",
+]);
 
 function jobIsConfirmedIndiaEligible(job: JobRow): boolean {
   if (job.region === "india") {
@@ -458,10 +524,23 @@ const EU_ONLY_TEXT_PATTERNS: readonly RegExp[] = [
   /\bremote\s*\(\s*(?:eu|europe)\s*\)/,
 ];
 
+const LATAM_OR_COUNTRY_ONLY_TEXT_PATTERNS: readonly RegExp[] = [
+  /\bremote[_ -](?:latam|apac)[_ -]only\b/,
+  /\b(?:latam|latin america)\s+only\b/,
+  /\bremote\s*[-–—,|]\s*(?:colombia|brazil|mexico|argentina|chile|canada|uk|united kingdom|latam|latin america)\b(?![^\n]{0,40}\b(?:india|worldwide|global)\b)/,
+  /\bremote\s*\(\s*(?:colombia|brazil|mexico|argentina|chile|canada|uk|united kingdom|latam|latin america)\s*\)/,
+  /\b(?:bogota|bogotá|medellin|medellín|colombia|brazil|são paulo|sao paulo|mexico city)\b/,
+];
+
 function jobIsRestrictedNonIndia(job: JobRow): boolean {
   const intelligence = parseJobIntelligence(job);
   const geoScope = normalizeGeoToken(intelligence.geoScope);
-  if (US_ONLY_GEO_SCOPES.has(geoScope) || EU_ONLY_GEO_SCOPES.has(geoScope)) {
+  if (
+    US_ONLY_GEO_SCOPES.has(geoScope) ||
+    EU_ONLY_GEO_SCOPES.has(geoScope) ||
+    LATAM_ONLY_GEO_SCOPES.has(geoScope) ||
+    APAC_ONLY_GEO_SCOPES.has(geoScope)
+  ) {
     return true;
   }
   if (WORLDWIDE_GEO_SCOPES.has(geoScope)) {
@@ -476,12 +555,15 @@ function jobIsRestrictedNonIndia(job: JobRow): boolean {
     return false;
   }
   if (eligible.length > 0) {
-    const usCountries = new Set(["us", "usa", "united_states", "unitedstatesofamerica"]);
-    const euCountries = new Set(["eu", "europe", "european_union"]);
-    if (eligible.every((country) => usCountries.has(country))) {
-      return true;
-    }
-    if (eligible.every((country) => euCountries.has(country))) {
+    const globalMarkers = new Set([
+      "global",
+      "worldwide",
+      "anywhere",
+      "apac",
+      "asia",
+      "asia_pacific",
+    ]);
+    if (!eligible.some((country) => globalMarkers.has(country))) {
       return true;
     }
   }
@@ -489,7 +571,8 @@ function jobIsRestrictedNonIndia(job: JobRow): boolean {
     `${job.location ?? ""} ${job.title ?? ""} ${job.descriptionSnippet ?? ""}`.toLowerCase();
   return (
     US_ONLY_TEXT_PATTERNS.some((pattern) => pattern.test(text)) ||
-    EU_ONLY_TEXT_PATTERNS.some((pattern) => pattern.test(text))
+    EU_ONLY_TEXT_PATTERNS.some((pattern) => pattern.test(text)) ||
+    LATAM_OR_COUNTRY_ONLY_TEXT_PATTERNS.some((pattern) => pattern.test(text))
   );
 }
 
@@ -650,6 +733,45 @@ export function buildJobsWhereConditions(
     conditions.push(
       sql`jobs.rowid NOT IN (SELECT rowid FROM jobs_fts WHERE jobs_fts MATCH ${exclusion})`,
     );
+  }
+
+  const requestedExps: string[] = [];
+  if (input.exps && input.exps.length > 0) {
+    requestedExps.push(...input.exps);
+  } else if (input.exp) {
+    requestedExps.push(input.exp);
+  }
+  if (requestedExps.length > 0) {
+    const expSet = new Set(requestedExps);
+    const hasSenior = expSet.has("senior");
+    const hasInternship =
+      expSet.has("internship") || expSet.has("beginner");
+    const searchText = [input.q ?? "", ...(input.queries ?? [])].join(" ");
+    const explicitlyRequestsSenior = /\b(senior|sr\.?|staff|principal)\b/i.test(
+      searchText,
+    );
+    const explicitlyRequestsIntern = /\b(intern|internship)\b/i.test(
+      searchText,
+    );
+
+    const exclusionParts: string[] = [];
+    if (!hasSenior && !explicitlyRequestsSenior) {
+      exclusionParts.push(
+        "title : \"senior\"",
+        "title : \"sr\"",
+        "title : \"staff\"",
+        "title : \"principal\"",
+      );
+    }
+    if (!hasInternship && !explicitlyRequestsIntern) {
+      exclusionParts.push("title : \"intern\"", "title : \"internship\"");
+    }
+    if (exclusionParts.length > 0) {
+      const exclusion = exclusionParts.join(" OR ");
+      conditions.push(
+        sql`jobs.rowid NOT IN (SELECT rowid FROM jobs_fts WHERE jobs_fts MATCH ${exclusion})`,
+      );
+    }
   }
 
   if (getIndiaScopedRegions(input, options)) {
@@ -1062,6 +1184,7 @@ export interface RadarLastRun {
 export interface RadarTelemetry {
   lastIngestAt: string | null;
   lastIngestStatus: string | null;
+  lastCompletedIngestAt: string | null;
   activeJobs: number;
   activeSources: number;
   totalSources: number;
@@ -1077,13 +1200,17 @@ export interface RadarTelemetry {
 function parseIngestRunNotes(notes: string | null | undefined): {
   parsed: unknown;
   duplicateCount: number;
+  deferredJobs: number;
+  budgetExhausted: boolean;
 } {
   if (notes == null || notes === "") {
-    return { parsed: notes ?? null, duplicateCount: 0 };
+    return { parsed: notes ?? null, duplicateCount: 0, deferredJobs: 0, budgetExhausted: false };
   }
   try {
     const parsed: unknown = JSON.parse(notes);
     let duplicateCount = 0;
+    let deferredJobs = 0;
+    let budgetExhausted = false;
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
       const record = parsed as Record<string, unknown>;
       for (const key of [
@@ -1106,10 +1233,35 @@ function parseIngestRunNotes(notes: string | null | undefined): {
           }
         }
       }
+      for (const key of ["deferredJobs", "deferred_jobs"]) {
+        const value = record[key];
+        if (typeof value === "number" && Number.isFinite(value)) {
+          deferredJobs = Math.trunc(value);
+          break;
+        }
+        if (typeof value === "string" && value.trim()) {
+          const numeric = Number(value);
+          if (Number.isFinite(numeric)) {
+            deferredJobs = Math.trunc(numeric);
+            break;
+          }
+        }
+      }
+      for (const key of ["budgetExhausted", "budget_exhausted"]) {
+        const value = record[key];
+        if (typeof value === "boolean") {
+          budgetExhausted = value;
+          break;
+        }
+        if (typeof value === "string") {
+          budgetExhausted = value.trim().toLowerCase() === "true";
+          break;
+        }
+      }
     }
-    return { parsed, duplicateCount };
+    return { parsed, duplicateCount, deferredJobs, budgetExhausted };
   } catch {
-    return { parsed: notes, duplicateCount: 0 };
+    return { parsed: notes, duplicateCount: 0, deferredJobs: 0, budgetExhausted: false };
   }
 }
 
@@ -1199,6 +1351,8 @@ export async function getRadarTelemetry(
   );
   const lastSuccessfulIngestAt =
     successfulRunRow?.finishedAt ?? successfulRunRow?.startedAt ?? null;
+  const lastCompletedIngestAt =
+    lastRunRow?.finishedAt ?? lastSuccessfulIngestAt ?? null;
 
   let lastRun: RadarLastRun | null = null;
   if (lastRunRow) {
@@ -1237,6 +1391,7 @@ export async function getRadarTelemetry(
     return {
       lastIngestAt: lastRunRow?.finishedAt ?? lastRunRow?.startedAt ?? null,
       lastIngestStatus: lastRunRow?.status ?? null,
+      lastCompletedIngestAt,
       activeJobs,
       activeSources: sourceRows.filter(
         (source) => source.activeCount > 0 && source.lastStatus !== "error",
@@ -1272,6 +1427,7 @@ export async function getRadarTelemetry(
   return {
     lastIngestAt: lastRunRow?.finishedAt ?? lastRunRow?.startedAt ?? null,
     lastIngestStatus: lastRunRow?.status ?? null,
+    lastCompletedIngestAt,
     activeJobs,
     activeSources: Number(aggregate.activeSources ?? 0),
     totalSources: Number(aggregate.totalSources ?? 0),

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { getDb, countJobs, getJobFacets, buildJobsWhereConditions, queryJobs } from "../db/queries";
-import { parseJobsQuery } from "../lib/validation";
+import { parseJobsQuery, type JobsQueryInput } from "../lib/validation";
 import { sanitizeTagFtsQuery, combineFtsQueries } from "../lib/fts";
 import { normalizeTagAlias, validateTags, searchTagCatalog, getTagCategory } from "../lib/tagTaxonomy";
 import { createD1Mock, type D1Mock } from "./d1Mock";
@@ -28,6 +28,7 @@ function insertJob(
     firstSeenAt: string;
     isActive?: boolean;
     descriptionSnippet?: string;
+    intelligenceJson?: string;
   },
 ): void {
   const tags = seed.tags ?? [];
@@ -39,8 +40,8 @@ function insertJob(
         location, work_mode, region, role_category, experience_level,
         tags_json, tags_text, salary_min, salary_max, salary_currency,
         apply_url, source_url, description_snippet, description_html,
-        posted_at, first_seen_at, last_seen_at, is_active
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        posted_at, first_seen_at, last_seen_at, is_active, intelligence_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       seed.id,
@@ -68,6 +69,7 @@ function insertJob(
       seed.firstSeenAt,
       seed.firstSeenAt,
       seed.isActive === false ? 0 : 1,
+      seed.intelligenceJson ?? "{}",
     );
 }
 
@@ -517,5 +519,286 @@ describe("advanced filters integration", () => {
 
     expect(isCompletelyUnfiltered).toBe(false);
     expect(conditions.length).toBeGreaterThan(0);
+  });
+
+  describe("radar D1 query filtering", () => {
+    const now = new Date().toISOString();
+
+    function seedRadarJobs(mock: D1Mock): void {
+      insertJob(mock, {
+        id: "job-good-ts-rust",
+        company: "RustCo",
+        title: "Backend Engineer",
+        workMode: "remote",
+        region: "india",
+        roleCategory: "backend",
+        experienceLevel: "mid",
+        tags: ["typescript", "rust"],
+        firstSeenAt: now,
+      });
+      insertJob(mock, {
+        id: "job-senior-rust",
+        company: "SeniorCo",
+        title: "Senior Rust Engineer",
+        workMode: "remote",
+        region: "india",
+        roleCategory: "backend",
+        experienceLevel: "senior",
+        tags: ["rust"],
+        firstSeenAt: now,
+      });
+      insertJob(mock, {
+        id: "job-intern-ts",
+        company: "InternCo",
+        title: "Software Engineering Intern",
+        workMode: "remote",
+        region: "india",
+        roleCategory: "backend",
+        experienceLevel: "internship",
+        tags: ["typescript"],
+        firstSeenAt: now,
+      });
+      insertJob(mock, {
+        id: "job-us-only",
+        company: "USCo",
+        title: "Backend Engineer",
+        workMode: "remote",
+        region: "us",
+        roleCategory: "backend",
+        experienceLevel: "mid",
+        tags: ["typescript", "rust"],
+        firstSeenAt: now,
+        intelligenceJson: JSON.stringify({ geoScope: "remote_us_only" }),
+      });
+      insertJob(mock, {
+        id: "job-colombia",
+        company: "TwilioCo",
+        title: "Backend Engineer",
+        workMode: "remote",
+        region: "global",
+        roleCategory: "backend",
+        experienceLevel: "mid",
+        tags: ["typescript", "rust"],
+        firstSeenAt: now,
+        intelligenceJson: JSON.stringify({ geoScope: "remote_latam_only" }),
+      });
+    }
+
+    it("Remote TypeScript & Rust excludes Senior, Internship, and US-only/Colombia jobs", async () => {
+      seedRadarJobs(mock);
+      const db = getDb(env.DB);
+      const input: JobsQueryInput = {
+        modes: ["remote"],
+        roles: [
+          "backend",
+          "frontend",
+          "fullstack",
+          "swe",
+          "mobile",
+          "devops",
+        ],
+        regions: ["global", "india"],
+        exps: ["fresher", "entry", "junior_mid", "mid", "unspecified"],
+        tags: ["typescript", "rust"],
+        tagMode: "any",
+        days: 14,
+        salaryOnly: false,
+        sort: "best_match",
+        page: 1,
+        pageSize: 20,
+      };
+      const result = await queryJobs(db, input);
+      const ids = result.jobs.map((j) => j.id);
+      expect(ids).toContain("job-good-ts-rust");
+      expect(ids).not.toContain("job-senior-rust");
+      expect(ids).not.toContain("job-intern-ts");
+      expect(ids).not.toContain("job-us-only");
+      expect(ids).not.toContain("job-colombia");
+    });
+
+    it("India Backend excludes Deployment Strategist, Technical Support, Veeva Consultant, Client Support", async () => {
+      insertJob(mock, {
+        id: "job-good-backend",
+        company: "GoodCo",
+        title: "Backend Engineer",
+        workMode: "remote",
+        region: "india",
+        roleCategory: "backend",
+        experienceLevel: "mid",
+        tags: ["python", "go"],
+        firstSeenAt: now,
+      });
+      insertJob(mock, {
+        id: "job-strategist",
+        company: "StratCo",
+        title: "Deployment Strategist Lead",
+        workMode: "remote",
+        region: "india",
+        roleCategory: "backend",
+        experienceLevel: "mid",
+        tags: ["python"],
+        firstSeenAt: now,
+      });
+      insertJob(mock, {
+        id: "job-support-analyst",
+        company: "SupportCo",
+        title: "Technical Support Analyst",
+        workMode: "remote",
+        region: "india",
+        roleCategory: "backend",
+        experienceLevel: "mid",
+        tags: ["python"],
+        firstSeenAt: now,
+      });
+      insertJob(mock, {
+        id: "job-veeva",
+        company: "VeevaCo",
+        title: "Consultant Veeva Safety",
+        workMode: "remote",
+        region: "india",
+        roleCategory: "backend",
+        experienceLevel: "mid",
+        tags: ["python"],
+        firstSeenAt: now,
+      });
+      insertJob(mock, {
+        id: "job-client-support",
+        company: "ClientCo",
+        title: "Client Support Analyst",
+        workMode: "remote",
+        region: "india",
+        roleCategory: "backend",
+        experienceLevel: "mid",
+        tags: ["python"],
+        firstSeenAt: now,
+      });
+
+      const db = getDb(env.DB);
+      const input: JobsQueryInput = {
+        role: "backend",
+        region: "india",
+        tags: ["python"],
+        tagMode: "any",
+        salaryOnly: false,
+        sort: "best_match",
+        page: 1,
+        pageSize: 20,
+      };
+      const result = await queryJobs(db, input);
+      const ids = result.jobs.map((j) => j.id);
+      expect(ids).toContain("job-good-backend");
+      expect(ids).not.toContain("job-strategist");
+      expect(ids).not.toContain("job-support-analyst");
+      expect(ids).not.toContain("job-veeva");
+      expect(ids).not.toContain("job-client-support");
+    });
+
+    it("India Internships returns Software Engineering Intern (role other) and excludes non-engineering and US-only interns", async () => {
+      insertJob(mock, {
+        id: "job-swe-intern-other",
+        company: "SweCo",
+        title: "Software Engineering Intern",
+        workMode: "remote",
+        region: "global",
+        roleCategory: "other",
+        experienceLevel: "internship",
+        tags: ["python", "java"],
+        firstSeenAt: now,
+      });
+      insertJob(mock, {
+        id: "job-health-policy-intern",
+        company: "HealthCo",
+        title: "Health Policy Intern",
+        workMode: "remote",
+        region: "india",
+        roleCategory: "other",
+        experienceLevel: "internship",
+        tags: ["research"],
+        firstSeenAt: now,
+      });
+      insertJob(mock, {
+        id: "job-finops-intern",
+        company: "FinOpsCo",
+        title: "FinOps Consulting Intern",
+        workMode: "remote",
+        region: "india",
+        roleCategory: "other",
+        experienceLevel: "internship",
+        tags: ["finance"],
+        firstSeenAt: now,
+      });
+      insertJob(mock, {
+        id: "job-social-media-intern",
+        company: "SocialCo",
+        title: "Social Media Intern",
+        workMode: "remote",
+        region: "india",
+        roleCategory: "other",
+        experienceLevel: "internship",
+        tags: ["marketing"],
+        firstSeenAt: now,
+      });
+      insertJob(mock, {
+        id: "job-us-intern",
+        company: "USInternCo",
+        title: "Software Engineering Intern",
+        workMode: "remote",
+        region: "us",
+        roleCategory: "backend",
+        experienceLevel: "internship",
+        tags: ["typescript"],
+        firstSeenAt: now,
+        intelligenceJson: JSON.stringify({ geoScope: "remote_us_only" }),
+      });
+
+      const db = getDb(env.DB);
+      const input: JobsQueryInput = {
+        roles: [
+          "swe",
+          "backend",
+          "frontend",
+          "fullstack",
+          "mobile",
+          "ai_ml",
+          "data",
+          "devops",
+          "security",
+          "other",
+        ],
+        regions: ["india", "global"],
+        exps: ["internship", "fresher"],
+        tags: [],
+        days: 14,
+        queries: [
+          "software engineer intern",
+          "software engineering intern",
+          "swe intern",
+          "sde intern",
+          "backend intern",
+          "frontend intern",
+          "full stack intern",
+          "fullstack intern",
+          "developer intern",
+          "engineering intern",
+          "ai intern",
+          "ml intern",
+          "data intern",
+          "devops intern",
+          "graduate engineer trainee",
+          "software intern",
+        ],
+        salaryOnly: false,
+        sort: "best_match",
+        page: 1,
+        pageSize: 20,
+      };
+      const result = await queryJobs(db, input);
+      const ids = result.jobs.map((j) => j.id);
+      expect(ids).toContain("job-swe-intern-other");
+      expect(ids).not.toContain("job-health-policy-intern");
+      expect(ids).not.toContain("job-finops-intern");
+      expect(ids).not.toContain("job-social-media-intern");
+      expect(ids).not.toContain("job-us-intern");
+    });
   });
 });

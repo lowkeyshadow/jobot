@@ -654,12 +654,17 @@ export function JobDetailInspector({
                       className={`uppercase ${
                         matchScore.eligibilityStatus === "eligible"
                           ? "text-fresh"
-                          : matchScore.eligibilityStatus === "stretch"
+                          : matchScore.eligibilityStatus === "stretch" ||
+                              (matchScore.eligibilityStatus as string) ===
+                                "uncertain"
                             ? "text-warn"
                             : "text-danger"
                       }`}
                     >
-                      {matchScore.eligibilityStatus}
+                      {(matchScore.eligibilityStatus as string) ===
+                      "uncertain"
+                        ? "needs verification"
+                        : matchScore.eligibilityStatus}
                     </div>
                   </div>
                 </div>

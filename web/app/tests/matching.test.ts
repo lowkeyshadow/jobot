@@ -460,4 +460,131 @@ describe("scoreJobForCandidate", () => {
     expect(good.rankingScore).toBeGreaterThan(poor.rankingScore);
     expect(poor.eligibilityStatus).toBe("ineligible");
   });
+
+  it("forces ineligible for early-career when yearsMin >= 5 even without a senior title", () => {
+    const profile = makeBenchmarkProfile();
+    const job = makeJob({
+      id: "job-years-min",
+      title: "Software Engineer",
+      experienceLevel: "mid",
+      yearsMin: 5,
+      yearsMax: 8,
+      intelligenceJson: JSON.stringify({
+        requiredSkills: ["react", "typescript"],
+        optionalSkills: [],
+      }),
+    });
+    const result = scoreJobForCandidate(job, profile, { now: FIXED_NOW });
+    expect(result.eligibilityStatus).toBe("ineligible");
+    expect(
+      result.missingRequirements.some((item) =>
+        item.includes("5+ years required"),
+      ),
+    ).toBe(true);
+  });
+
+  it("never promotes non-technical job tags to required skills or missing required skills", () => {
+    const profile = makeBenchmarkProfile();
+    const job = makeJob({
+      id: "job-non-tech-tags",
+      title: "Software Engineer",
+      tagsJson: JSON.stringify([
+        "react",
+        "typescript",
+        "equity",
+        "performance",
+        "systems",
+        "async",
+        "saas",
+      ]),
+      intelligenceJson: "{}",
+    });
+    const result = scoreJobForCandidate(job, profile, { now: FIXED_NOW });
+    expect(result.missingRequiredSkills).not.toContain("equity");
+    expect(result.missingRequiredSkills).not.toContain("performance");
+    expect(result.missingRequiredSkills).not.toContain("systems");
+    expect(result.missingRequiredSkills).not.toContain("async");
+    expect(result.missingRequiredSkills).not.toContain("saas");
+    expect(result.missingRequirements).not.toContain("equity");
+    expect(result.missingRequirements).not.toContain("performance");
+    expect(result.missingRequirements).not.toContain("systems");
+  });
+
+  it("pushes missing required skills into both missingRequirements and reasons", () => {
+    const profile = makeBenchmarkProfile({
+      skills: [{ name: "react", level: "intermediate" }],
+    });
+    const job = makeJob({
+      id: "job-missing-req",
+      title: "Software Engineer",
+      intelligenceJson: JSON.stringify({
+        requiredSkills: ["react", "typescript", "go"],
+        optionalSkills: [],
+      }),
+    });
+    const result = scoreJobForCandidate(job, profile, { now: FIXED_NOW });
+    expect(result.missingRequiredSkills).toContain("typescript");
+    expect(result.missingRequiredSkills).toContain("go");
+    expect(
+      result.missingRequirements.some((item) =>
+        item.includes("Missing required skills:") && item.includes("typescript"),
+      ),
+    ).toBe(true);
+    expect(
+      result.missingRequirements.some((item) =>
+        item.includes("Missing required skills:") && item.includes("go"),
+      ),
+    ).toBe(true);
+    expect(
+      result.reasons.some((reason) =>
+        reason.includes("Missing required skills:") && reason.includes("typescript"),
+      ),
+    ).toBe(true);
+    expect(
+      result.reasons.some((reason) =>
+        reason.includes("Missing required skills:") && reason.includes("go"),
+      ),
+    ).toBe(true);
+  });
+
+  it("returns uncertain eligibility for unknown geo without marking eligible", () => {
+    const profile = makeBenchmarkProfile();
+    const job = makeJob({
+      id: "job-unknown-geo",
+      title: "Software Engineer",
+      location: "Remote",
+      workMode: "remote",
+      region: "global",
+      intelligenceJson: JSON.stringify({
+        geoScope: "remote_unknown",
+        eligibleCountries: [],
+      }),
+    });
+    const result = scoreJobForCandidate(job, profile, { now: FIXED_NOW });
+    expect(result.eligibilityStatus).toBe("uncertain");
+    expect(result.geoEligibility).toBe("uncertain");
+    expect(result.components).toBeDefined();
+    expect(result.components.finalScore).toBe(result.overallMatch);
+  });
+
+  it("surfaces geoEligibility and components in the match result", () => {
+    const profile = makeBenchmarkProfile();
+    const job = makeJob();
+    const result = scoreJobForCandidate(job, profile, { now: FIXED_NOW });
+    expect(result.geoEligibility).toBe("eligible");
+    expect(result.components).toEqual({
+      roleScore: expect.any(Number),
+      skillsScore: expect.any(Number),
+      experienceScore: expect.any(Number),
+      locationScore: expect.any(Number),
+      workModeScore: expect.any(Number),
+      freshnessScore: expect.any(Number),
+      penalties: expect.any(Number),
+      finalScore: expect.any(Number),
+    });
+    expect(result.components.finalScore).toBe(result.overallMatch);
+    expect(result.components.skillsScore).toBe(result.skillsMatch);
+    expect(result.components.experienceScore).toBe(result.experienceMatch);
+    expect(result.components.locationScore).toBe(result.locationMatch);
+  });
 });

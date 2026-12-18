@@ -144,6 +144,7 @@ describe("DB & backend performance optimizations", () => {
     expect(telemetry).toEqual({
       lastIngestAt: "2026-06-01T10:00:00.000Z",
       lastIngestStatus: "success",
+      lastCompletedIngestAt: "2026-06-01T10:00:00.000Z",
       activeJobs: 42,
       activeSources: 1,
       totalSources: 2,

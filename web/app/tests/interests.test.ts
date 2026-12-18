@@ -89,6 +89,7 @@ interface JobSeed {
   firstSeenAt: string;
   postedAt?: string;
   isActive?: boolean;
+  intelligenceJson?: string;
 }
 
 function insertJob(mock: D1Mock, seed: JobSeed): void {
@@ -101,8 +102,8 @@ function insertJob(mock: D1Mock, seed: JobSeed): void {
         location, work_mode, region, role_category, experience_level,
         tags_json, tags_text, salary_min, salary_max, salary_currency,
         apply_url, source_url, description_snippet, description_html,
-        posted_at, first_seen_at, last_seen_at, is_active
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        posted_at, first_seen_at, last_seen_at, is_active, intelligence_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       seed.id,
@@ -130,6 +131,7 @@ function insertJob(mock: D1Mock, seed: JobSeed): void {
       seed.firstSeenAt,
       seed.firstSeenAt,
       seed.isActive === false ? 0 : 1,
+      seed.intelligenceJson ?? "{}",
     );
 }
 
@@ -663,6 +665,41 @@ describe("findRecommendedJobsForUser", () => {
     expect(recommended[0]?.reasons).toContain(
       "Matched skill: typescript",
     );
+  });
+
+  it("surfaces geoEligibility, components, and missingRequirements on recommended jobs", async () => {
+    insertJob(mock, {
+      id: "job-geo-unknown",
+      company: "Acme",
+      roleCategory: "backend",
+      workMode: "remote",
+      region: "india",
+      tags: ["typescript"],
+      salaryMin: 100_000,
+      firstSeenAt: isoAgo(HOUR_MS),
+      intelligenceJson: JSON.stringify({
+        geoScope: "remote_unknown",
+        eligibleCountries: [],
+      }),
+    });
+
+    await saveUserInterests(env, "user-1", {
+      roles: ["backend"],
+      workModes: ["remote"],
+      regions: ["india"],
+      skills: ["typescript"],
+      lastCheckedAt: isoAgo(2 * HOUR_MS),
+    });
+
+    const recommended = await findRecommendedJobsForUser(env, "user-1");
+    const entry = recommended.find((e) => e.job.id === "job-geo-unknown");
+    expect(entry).toBeDefined();
+    expect(entry?.geoEligibility).toBe("uncertain");
+    expect(entry?.eligibilityStatus).toBe("uncertain");
+    expect(entry?.components).toBeDefined();
+    expect(entry!.components!.finalScore).toBeGreaterThan(0);
+    expect(entry!.components!.finalScore).toBeLessThanOrEqual(entry!.score);
+    expect(entry?.missingRequirements).toEqual([]);
   });
 
   it("uses the FTS index to reach matching jobs outside the recent window", async () => {

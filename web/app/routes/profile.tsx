@@ -911,6 +911,17 @@ export default function Profile({ loaderData }: Route.ComponentProps) {
               </div>
             </div>
 
+            {interests.skills.length === 0 &&
+            defaultProfile.skills.length === 0 ? (
+              <p
+                role="status"
+                className="mx-3 mt-3 rounded-md border border-warn bg-surface-2 px-3 py-2 text-xs text-warn"
+              >
+                Add technical skills for accurate matching in Settings &amp;
+                Interests or your career profile.
+              </p>
+            ) : null}
+
             {recommendationFilter === "companies" ? (
               recommendedCompanies.length === 0 ? (
                 <p className="px-3 py-4 text-sm text-body">
@@ -1709,8 +1720,17 @@ function RecommendationRow({
             <span className="text-body">
               Location {matchScore.locationMatch}%
             </span>
-            <span className="text-body">
-              Eligibility: {matchScore.eligibilityStatus}
+            <span
+              className={
+                (matchScore.eligibilityStatus as string) === "uncertain"
+                  ? "text-warn"
+                  : "text-body"
+              }
+            >
+              Eligibility:{" "}
+              {(matchScore.eligibilityStatus as string) === "uncertain"
+                ? "needs verification"
+                : matchScore.eligibilityStatus}
             </span>
           </div>
           <p className="mt-1 text-xs text-body">

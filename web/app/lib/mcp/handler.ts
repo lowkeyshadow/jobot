@@ -202,10 +202,10 @@ async function handleJsonRpc(
         return rpcResult(id, {
           protocolVersion: MCP_PROTOCOL_VERSION,
           capabilities: {
-            tools: { listChanged: false },
+            tools: { listChanged: true },
             prompts: { listChanged: false },
           },
-          serverInfo: { name: "jobot-mcp", version: "1.0.0" },
+          serverInfo: { name: "jobot-mcp", version: "1.1.0" },
           instructions:
             "Jobot exposes job search, personalized recommendations, radars, and saved/hidden job controls.",
         });

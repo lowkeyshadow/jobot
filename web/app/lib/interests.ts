@@ -183,10 +183,21 @@ export interface RecommendedJob {
   isNewCompany: boolean;
   isNewSinceCheck: boolean;
   eligibilityStatus?: EligibilityStatus;
+  geoEligibility?: "eligible" | "ineligible" | "uncertain";
   skillsMatch?: number;
   experienceMatch?: number;
   locationMatch?: number;
   missingRequirements?: string[];
+  components?: {
+    roleScore: number;
+    skillsScore: number;
+    experienceScore: number;
+    locationScore: number;
+    workModeScore: number;
+    freshnessScore: number;
+    penalties: number;
+    finalScore: number;
+  };
 }
 
 export type InterestScore = Omit<RecommendedJob, "job">;
@@ -1110,10 +1121,12 @@ export async function findInterestRecommendationsForUser(
       isNewCompany,
       isNewSinceCheck,
       eligibilityStatus: match.eligibilityStatus,
+      geoEligibility: match.geoEligibility,
       skillsMatch: match.skillsMatch,
       experienceMatch: match.experienceMatch,
       locationMatch: match.locationMatch,
       missingRequirements: match.missingRequirements,
+      components: match.components,
     });
   }
 

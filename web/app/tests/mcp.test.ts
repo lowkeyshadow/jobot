@@ -953,6 +953,112 @@ describe("MCP handler transport", () => {
     expect(ssePost.headers.get("content-type")).toContain("text/event-stream");
     expect(await ssePost.text()).toContain("event: message");
   });
+
+  it("advertises version 1.1.0, tool list changes, and all 18 well-formed tool schemas", async () => {
+    const { user } = await createUser(env);
+    const key = await createUserApiKey(env, user.id, "Schema Key");
+    const { ctx } = makeContext();
+
+    const initialize = await postMcp(env, ctx, key.token, {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: {
+        protocolVersion: "2025-03-26",
+        capabilities: {},
+        clientInfo: { name: "vitest", version: "1" },
+      },
+    });
+    const initializeBody = (await initialize.json()) as {
+      result: {
+        capabilities: { tools: { listChanged: boolean } };
+        serverInfo: { name: string; version: string };
+      };
+    };
+    expect(initializeBody.result.serverInfo).toMatchObject({
+      name: "jobot-mcp",
+      version: "1.1.0",
+    });
+    expect(initializeBody.result.capabilities.tools.listChanged).toBe(true);
+
+    const response = await postMcp(env, ctx, key.token, {
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/list",
+    });
+    const body = (await response.json()) as {
+      result: {
+        tools: Array<{
+          name: string;
+          inputSchema: Record<string, unknown>;
+        }>;
+      };
+    };
+    expect(body.result.tools.map((tool) => tool.name)).toEqual([
+      "search_jobs",
+      "get_job_details",
+      "get_my_interests",
+      "update_my_interests",
+      "get_personalized_jobs",
+      "list_my_radars",
+      "run_radar",
+      "save_radar",
+      "list_saved_jobs",
+      "set_job_state",
+      "get_radar_stats",
+      "discover_jobs_nl",
+      "list_candidate_profiles",
+      "upsert_candidate_profile",
+      "analyze_job_match",
+      "list_pipeline",
+      "update_pipeline_stage",
+      "submit_job_feedback",
+    ]);
+
+    const problems: string[] = [];
+    const walkSchema = (node: unknown, path: string): void => {
+      if (!node || typeof node !== "object") {
+        return;
+      }
+      const record = node as Record<string, unknown>;
+      if (Array.isArray(record.type)) {
+        problems.push(`${path}: array-typed "type"`);
+      }
+      if (
+        record.type === "object" &&
+        record.properties === undefined &&
+        record.additionalProperties === undefined
+      ) {
+        problems.push(`${path}: object without properties/additionalProperties`);
+      }
+      if (record.type === "array" && record.items === undefined) {
+        problems.push(`${path}: array without items`);
+      }
+      if (record.properties && typeof record.properties === "object") {
+        for (const [name, value] of Object.entries(
+          record.properties as Record<string, unknown>,
+        )) {
+          walkSchema(value, `${path}.properties.${name}`);
+        }
+      }
+      if (record.items !== undefined) {
+        walkSchema(record.items, `${path}.items`);
+      }
+      for (const combinator of ["anyOf", "oneOf", "allOf"]) {
+        const branches = record[combinator];
+        if (Array.isArray(branches)) {
+          branches.forEach((branch, index) =>
+            walkSchema(branch, `${path}.${combinator}[${index}]`),
+          );
+        }
+      }
+    };
+    for (const tool of body.result.tools) {
+      expect(tool.inputSchema.type).toBe("object");
+      walkSchema(tool.inputSchema, tool.name);
+    }
+    expect(problems).toEqual([]);
+  });
 });
 
 describe("MCP tools", () => {
@@ -1092,10 +1198,39 @@ describe("MCP tools", () => {
       {},
       auth,
       env,
-    )) as { jobs: Array<{ id: string }> };
+    )) as {
+      jobs: Array<{
+        id: string;
+        eligibility_status: string;
+        geo_eligibility: string;
+        missing_requirements: string[];
+        reasons: string[];
+        score_components?: Record<string, unknown>;
+      }>;
+    };
     const ids = personalized.jobs.map((job) => job.id);
     expect(ids).toContain("job-match");
     expect(ids).not.toContain("job-hidden");
+    expect(personalized.jobs.length).toBeGreaterThan(0);
+    for (const job of personalized.jobs) {
+      expect(Array.isArray(job.missing_requirements)).toBe(true);
+      expect(
+        job.missing_requirements.every((entry) => typeof entry === "string"),
+      ).toBe(true);
+      expect(Array.isArray(job.reasons)).toBe(true);
+      expect([
+        "eligible",
+        "stretch",
+        "uncertain",
+        "ineligible",
+      ]).toContain(job.eligibility_status);
+      expect(["eligible", "ineligible", "uncertain"]).toContain(
+        job.geo_eligibility,
+      );
+      if (job.score_components !== undefined) {
+        expect(typeof job.score_components).toBe("object");
+      }
+    }
 
     const limitedAuth: McpAuth = {
       kind: "oauth",
@@ -1108,6 +1243,50 @@ describe("MCP tools", () => {
       code: -32003,
       message: "insufficient_scope",
     });
+  });
+
+  it("returns consistent recommendation fields from analyze_job_match", async () => {
+    const now = new Date().toISOString();
+    await insertJob(env, {
+      id: "job-analyze",
+      title: "TypeScript Backend Engineer",
+      postedAt: now,
+      firstSeenAt: now,
+      tagsJson: JSON.stringify(["typescript"]),
+      tagsText: "typescript",
+    });
+
+    const result = (await executeToolCall(
+      "analyze_job_match",
+      { job_id: "job-analyze" },
+      auth,
+      env,
+    )) as {
+      eligibility_status: string;
+      geo_eligibility: string;
+      missing_requirements: string[];
+      reasons: string[];
+      match: {
+        eligibility_status: string;
+        geo_eligibility: string;
+        missing_requirements: string[];
+        reasons: string[];
+      };
+    };
+
+    expect(Array.isArray(result.missing_requirements)).toBe(true);
+    expect(Array.isArray(result.reasons)).toBe(true);
+    expect(["eligible", "stretch", "uncertain", "ineligible"]).toContain(
+      result.eligibility_status,
+    );
+    expect(["eligible", "ineligible", "uncertain"]).toContain(
+      result.geo_eligibility,
+    );
+    expect(result.match.missing_requirements).toEqual(
+      result.missing_requirements,
+    );
+    expect(result.match.eligibility_status).toBe(result.eligibility_status);
+    expect(result.match.geo_eligibility).toBe(result.geo_eligibility);
   });
 
   it("lists, runs, saves radars, and returns stats", async () => {
@@ -1185,11 +1364,18 @@ describe("MCP tools", () => {
       env,
     )) as {
       activeJobs: number;
+      last_completed_ingest_at: string | null;
+      deferred_jobs: number;
+      budget_exhausted: boolean;
       user: { hidden_jobs: number; radars: number };
     };
     expect(stats.activeJobs).toBe(2);
     expect(stats.user.hidden_jobs).toBe(1);
     expect(stats.user.radars).toBe(1);
+    expect(stats).toHaveProperty("last_completed_ingest_at");
+    expect(stats.last_completed_ingest_at).toBeNull();
+    expect(stats.deferred_jobs).toBe(0);
+    expect(stats.budget_exhausted).toBe(false);
 
     await expect(
       executeToolCall("run_radar", { radar_id: "bad id" }, auth, env),

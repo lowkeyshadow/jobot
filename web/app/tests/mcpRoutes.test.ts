@@ -680,6 +680,83 @@ describe("GET/POST /api/v1/tools", () => {
     }
   });
 
+  it("exposes all 18 tool schemas without array types or malformed definitions", async () => {
+    const { user } = await createUser(env);
+    const key = await createUserApiKey(env, user.id, "Schema Key");
+    const response = (await toolsLoader(
+      loaderArgs(bearerRequest(`${ORIGIN}/api/v1/tools`, key.token), context),
+    )) as Response;
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as {
+      tools: Array<{ name: string; inputSchema: Record<string, unknown> }>;
+    };
+    expect(body.tools.map((tool) => tool.name)).toEqual([
+      "search_jobs",
+      "get_job_details",
+      "get_my_interests",
+      "update_my_interests",
+      "get_personalized_jobs",
+      "list_my_radars",
+      "run_radar",
+      "save_radar",
+      "list_saved_jobs",
+      "set_job_state",
+      "get_radar_stats",
+      "discover_jobs_nl",
+      "list_candidate_profiles",
+      "upsert_candidate_profile",
+      "analyze_job_match",
+      "list_pipeline",
+      "update_pipeline_stage",
+      "submit_job_feedback",
+    ]);
+
+    const problems: string[] = [];
+    const walkSchema = (node: unknown, path: string): void => {
+      if (!node || typeof node !== "object") {
+        return;
+      }
+      const record = node as Record<string, unknown>;
+      if (Array.isArray(record.type)) {
+        problems.push(`${path}: array-typed "type"`);
+      }
+      if (
+        record.type === "object" &&
+        record.properties === undefined &&
+        record.additionalProperties === undefined
+      ) {
+        problems.push(`${path}: object without properties/additionalProperties`);
+      }
+      if (record.type === "array" && record.items === undefined) {
+        problems.push(`${path}: array without items`);
+      }
+      if (record.properties && typeof record.properties === "object") {
+        for (const [name, value] of Object.entries(
+          record.properties as Record<string, unknown>,
+        )) {
+          walkSchema(value, `${path}.properties.${name}`);
+        }
+      }
+      if (record.items !== undefined) {
+        walkSchema(record.items, `${path}.items`);
+      }
+      for (const combinator of ["anyOf", "oneOf", "allOf"]) {
+        const branches = record[combinator];
+        if (Array.isArray(branches)) {
+          branches.forEach((branch, index) =>
+            walkSchema(branch, `${path}.${combinator}[${index}]`),
+          );
+        }
+      }
+    };
+    for (const tool of body.tools) {
+      expect(tool.inputSchema.type).toBe("object");
+      walkSchema(tool.inputSchema, tool.name);
+    }
+    expect(problems).toEqual([]);
+    expect(body.tools).toEqual(MCP_TOOLS);
+  });
+
   it("executes tools directly for api keys and cookie sessions", async () => {
     const created = await createUser(env);
     const { user, token } = created;

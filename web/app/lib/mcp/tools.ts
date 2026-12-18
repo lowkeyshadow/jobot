@@ -505,25 +505,50 @@ export const MCP_TOOLS: readonly McpTool[] = [
         years_experience: { type: "number", minimum: 0, maximum: 60 },
         education_level: { type: "string", maxLength: 60 },
         degree: { type: "string", maxLength: 120 },
-        graduation_year: { type: ["integer", "null"] },
+        graduation_year: { type: "integer", minimum: 1950, maximum: 2100 },
         skills: {
           type: "array",
           maxItems: 50,
-          items: { type: ["string", "object"] },
+          items: {
+            anyOf: [
+              { type: "string", maxLength: 64 },
+              {
+                type: "object",
+                properties: {
+                  name: { type: "string", maxLength: 64 },
+                  level: {
+                    type: "string",
+                    enum: ["beginner", "intermediate", "advanced"],
+                  },
+                  years: { type: "number", minimum: 0, maximum: 60 },
+                },
+                required: ["name"],
+                additionalProperties: false,
+              },
+            ],
+          },
         },
         excluded_skills: {
           type: "array",
           maxItems: 50,
           items: { type: "string", maxLength: 64 },
         },
-        projects: { type: "array", maxItems: 20, items: { type: "object" } },
-        experience: { type: "array", maxItems: 30, items: { type: "object" } },
-        links: { type: "object" },
+        projects: {
+          type: "array",
+          maxItems: 20,
+          items: { type: "object", additionalProperties: true },
+        },
+        experience: {
+          type: "array",
+          maxItems: 30,
+          items: { type: "object", additionalProperties: true },
+        },
+        links: { type: "object", additionalProperties: true },
         resume_text: { type: "string", maxLength: 20000 },
-        salary_min: { type: ["integer", "null"] },
+        salary_min: { type: "integer", minimum: 0 },
         salary_currency: { type: "string", maxLength: 3 },
         salary_only: { type: "boolean" },
-        work_auth: { type: "object" },
+        work_auth: { type: "object", additionalProperties: true },
         companies: {
           type: "array",
           maxItems: 50,
@@ -596,7 +621,7 @@ export const MCP_TOOLS: readonly McpTool[] = [
       properties: {
         job_id: { type: "string", minLength: 1, maxLength: 128 },
         signal: { type: "string", maxLength: 40 },
-        metadata: { type: "object" },
+        metadata: { type: "object", additionalProperties: true },
       },
       required: ["job_id", "signal"],
       additionalProperties: false,
@@ -900,6 +925,249 @@ function firstPresentValue(
   return undefined;
 }
 
+type GeoEligibility = "eligible" | "ineligible" | "uncertain";
+
+function normalizeGeoEligibility(
+  value: unknown,
+): GeoEligibility | undefined {
+  if (typeof value !== "string") {
+    return undefined;
+  }
+  const normalized = value.trim().toLowerCase();
+  if (normalized === "eligible") {
+    return "eligible";
+  }
+  if (normalized === "ineligible") {
+    return "ineligible";
+  }
+  if (
+    normalized === "uncertain" ||
+    normalized === "stretch" ||
+    normalized === "unknown" ||
+    normalized === "unconfirmed"
+  ) {
+    return "uncertain";
+  }
+  return undefined;
+}
+
+function stringArrayValue(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value.filter((entry): entry is string => typeof entry === "string")
+    : [];
+}
+
+function deriveGeoEligibility(args: {
+  job: JobRow;
+  explicit?: unknown;
+  missingRequirements?: unknown;
+  reasons?: readonly string[];
+}): GeoEligibility {
+  const explicit = normalizeGeoEligibility(args.explicit);
+  if (explicit) {
+    return explicit;
+  }
+  const missing = stringArrayValue(args.missingRequirements);
+  const eligibilitySignals = [...missing, ...stringArrayValue(args.reasons)];
+  if (
+    eligibilitySignals.some(
+      (entry) =>
+        /geographic restriction/i.test(entry) ||
+        /geo[^.]*ineligib/i.test(entry),
+    )
+  ) {
+    return "ineligible";
+  }
+  if (
+    eligibilitySignals.some((entry) =>
+      /geographic eligibility unconfirmed|geo unconfirmed|geographic[^.]*unconfirm/i.test(
+        entry,
+      ),
+    )
+  ) {
+    return "uncertain";
+  }
+  const intelligence = parseJobIntelligence(args.job);
+  const geoScope = intelligence.geoScope?.trim().toLowerCase() ?? "";
+  if (geoScope === "remote_unknown" || geoScope === "unknown") {
+    return "uncertain";
+  }
+  if (
+    (geoScope === "remote_country_restricted" ||
+      geoScope === "country_restricted") &&
+    intelligence.eligibleCountries.length === 0
+  ) {
+    return "uncertain";
+  }
+  return "eligible";
+}
+
+function extractScoreComponents(
+  sources: Array<Record<string, unknown> | undefined>,
+): Record<string, unknown> | undefined {
+  const explicit = firstPresentValue(sources, [
+    "scoreComponents",
+    "score_components",
+    "components",
+  ]);
+  if (isRecord(explicit)) {
+    return explicit;
+  }
+  const overall = firstPresentValue(sources, [
+    "overallMatch",
+    "overall_match",
+    "overall",
+  ]);
+  const skills = firstPresentValue(sources, ["skillsMatch", "skills_match"]);
+  const experience = firstPresentValue(sources, [
+    "experienceMatch",
+    "experience_match",
+  ]);
+  const location = firstPresentValue(sources, [
+    "locationMatch",
+    "location_match",
+  ]);
+  const ranking = firstPresentValue(sources, [
+    "rankingScore",
+    "ranking_score",
+  ]);
+  const score = firstPresentValue(sources, ["score"]);
+  if (
+    overall === undefined &&
+    skills === undefined &&
+    experience === undefined &&
+    location === undefined &&
+    ranking === undefined &&
+    score === undefined
+  ) {
+    return undefined;
+  }
+  const components: Record<string, unknown> = {};
+  if (overall !== undefined) {
+    components.overall_match = overall;
+    components.overallMatch = overall;
+  }
+  if (skills !== undefined) {
+    components.skills_match = skills;
+    components.skillsMatch = skills;
+  }
+  if (experience !== undefined) {
+    components.experience_match = experience;
+    components.experienceMatch = experience;
+  }
+  if (location !== undefined) {
+    components.location_match = location;
+    components.locationMatch = location;
+  }
+  if (ranking !== undefined) {
+    components.ranking_score = ranking;
+    components.rankingScore = ranking;
+  }
+  if (score !== undefined) {
+    components.score = score;
+  }
+  return components;
+}
+
+function extractIngestBudgetFields(telemetry: unknown): {
+  deferredJobs: number;
+  budgetExhausted: boolean;
+} {
+  const records: Record<string, unknown>[] = [];
+  if (isRecord(telemetry)) {
+    records.push(telemetry);
+    if (isRecord(telemetry.lastRun)) {
+      records.push(telemetry.lastRun);
+      if (isRecord(telemetry.lastRun.notes)) {
+        records.push(telemetry.lastRun.notes);
+      }
+    }
+    if (isRecord(telemetry.notes)) {
+      records.push(telemetry.notes);
+    }
+  }
+  let deferredJobs: number | undefined;
+  let budgetExhausted: boolean | undefined;
+  for (const record of records) {
+    if (deferredJobs === undefined) {
+      for (const key of [
+        "deferred_jobs",
+        "deferredJobs",
+        "deferredCount",
+        "deferred_count",
+        "deferred",
+      ]) {
+        const value = record[key];
+        if (typeof value === "number" && Number.isFinite(value)) {
+          deferredJobs = Math.max(0, Math.trunc(value));
+          break;
+        }
+        if (typeof value === "string" && value.trim()) {
+          const parsed = Number(value);
+          if (Number.isFinite(parsed)) {
+            deferredJobs = Math.max(0, Math.trunc(parsed));
+            break;
+          }
+        }
+      }
+    }
+    if (budgetExhausted === undefined) {
+      for (const key of ["budget_exhausted", "budgetExhausted"]) {
+        const value = record[key];
+        if (typeof value === "boolean") {
+          budgetExhausted = value;
+          break;
+        }
+        if (typeof value === "string" && value.trim()) {
+          const normalized = value.trim().toLowerCase();
+          if (normalized === "true" || normalized === "1") {
+            budgetExhausted = true;
+            break;
+          }
+          if (normalized === "false" || normalized === "0") {
+            budgetExhausted = false;
+            break;
+          }
+        }
+        if (typeof value === "number" && Number.isFinite(value)) {
+          budgetExhausted = value !== 0;
+          break;
+        }
+      }
+    }
+  }
+  const noteTexts: string[] = [];
+  for (const record of records) {
+    if (typeof record.notes === "string") {
+      noteTexts.push(record.notes);
+    }
+  }
+  if (deferredJobs === undefined) {
+    for (const text of noteTexts) {
+      const match =
+        text.match(/deferred\s+(\d+)\s+jobs?/i) ??
+        text.match(/deferred[_-]?jobs?\D{0,4}(\d+)/i) ??
+        text.match(/deferred["']?\s*[:=]\s*(\d+)/i);
+      if (match) {
+        deferredJobs = Number.parseInt(match[1] ?? "", 10);
+        break;
+      }
+    }
+  }
+  if (budgetExhausted === undefined) {
+    for (const text of noteTexts) {
+      if (/budget[_\s-]*exhausted/i.test(text)) {
+        budgetExhausted = true;
+        break;
+      }
+    }
+  }
+  return {
+    deferredJobs: deferredJobs ?? 0,
+    budgetExhausted: budgetExhausted ?? false,
+  };
+}
+
 function filtersToQueryInput(
   filters: RadarFilters,
   page: number,
@@ -1200,21 +1468,49 @@ export async function executeToolCall(
             "locationMatch",
             "location_match",
           ]);
-          const missingRequirements = firstPresentValue(sources, [
+          const missingRequirementsRaw = firstPresentValue(sources, [
             "missingRequirements",
             "missing_requirements",
           ]);
+          const missingRequirements = stringArrayValue(
+            missingRequirementsRaw,
+          );
+          const reasons = stringArrayValue(entry.reasons);
+          const geoEligibility = deriveGeoEligibility({
+            job: entry.job,
+            explicit: firstPresentValue(sources, [
+              "geoEligibility",
+              "geo_eligibility",
+            ]),
+            missingRequirements,
+            reasons,
+          });
+          const eligibilityStatusValue =
+            typeof eligibilityStatus === "string" && eligibilityStatus
+              ? eligibilityStatus
+              : geoEligibility === "ineligible"
+                ? "ineligible"
+                : geoEligibility === "uncertain"
+                  ? "uncertain"
+                  : "eligible";
+          const scoreComponents = extractScoreComponents(sources);
           return {
             ...serializeJob(entry.job),
             score: entry.score,
-            reasons: entry.reasons,
+            reasons,
             is_new_discovery: entry.isNewDiscovery,
             is_new_company: entry.isNewCompany,
             is_new_since_check: entry.isNewSinceCheck,
-            ...(eligibilityStatus !== undefined
+            eligibility_status: eligibilityStatusValue,
+            eligibilityStatus: eligibilityStatusValue,
+            geo_eligibility: geoEligibility,
+            geoEligibility,
+            missing_requirements: missingRequirements,
+            missingRequirements,
+            ...(scoreComponents
               ? {
-                  eligibility_status: eligibilityStatus,
-                  eligibilityStatus,
+                  score_components: scoreComponents,
+                  scoreComponents,
                 }
               : {}),
             ...(skillsMatch !== undefined
@@ -1225,12 +1521,6 @@ export async function executeToolCall(
               : {}),
             ...(locationMatch !== undefined
               ? { location_match: locationMatch, locationMatch }
-              : {}),
-            ...(missingRequirements !== undefined
-              ? {
-                  missing_requirements: missingRequirements,
-                  missingRequirements,
-                }
               : {}),
           };
         }),
@@ -1437,6 +1727,15 @@ export async function executeToolCall(
         last_run_at: source.lastRunAt ?? null,
         lastRunAt: source.lastRunAt ?? null,
       }));
+      const { deferredJobs, budgetExhausted } =
+        extractIngestBudgetFields(telemetry);
+      const lastCompletedIngestAt =
+        telemetry.lastCompletedIngestAt ??
+        telemetry.lastRun?.finishedAt ??
+        telemetry.lastRun?.startedAt ??
+        telemetry.lastSuccessfulIngestAt ??
+        telemetry.lastIngestAt ??
+        null;
       const lastRun = telemetry.lastRun
         ? {
             ...telemetry.lastRun,
@@ -1448,6 +1747,10 @@ export async function executeToolCall(
             expired_count: telemetry.lastRun.expiredCount,
             duration_ms: telemetry.lastRun.durationMs,
             duplicate_count: telemetry.lastRun.duplicateCount,
+            deferred_jobs: deferredJobs,
+            deferredJobs,
+            budget_exhausted: budgetExhausted,
+            budgetExhausted,
           }
         : null;
       return {
@@ -1457,6 +1760,12 @@ export async function executeToolCall(
         pending_sources_count: telemetry.pendingSourcesCount ?? 0,
         failed_sources: failedSources,
         last_successful_ingest_at: telemetry.lastSuccessfulIngestAt ?? null,
+        last_completed_ingest_at: lastCompletedIngestAt,
+        lastCompletedIngestAt,
+        deferred_jobs: deferredJobs,
+        deferredJobs,
+        budget_exhausted: budgetExhausted,
+        budgetExhausted,
         last_run: lastRun,
         user: {
           saved_jobs: Number(savedRows[0]?.count ?? 0),
@@ -1580,14 +1889,64 @@ export async function executeToolCall(
         effective = applyParsedResume(profile, resumeText.slice(0, 20_000), parsed);
       }
       const adjustments = await loadFeedbackAdjustments(env, auth.userId);
+      const analysis = analyzeResumeForJob(effective, job);
+      const match = scoreJobForCandidate(job, effective, {
+        feedbackAdjustments: adjustments,
+      });
+      const matchRecord = match as unknown as Record<string, unknown>;
+      const analysisRecord = analysis as unknown as Record<string, unknown>;
+      const missingRequirements = stringArrayValue(
+        match.missingRequirements,
+      );
+      const reasons = stringArrayValue(match.reasons);
+      const geoEligibility = deriveGeoEligibility({
+        job,
+        explicit: firstPresentValue([matchRecord, analysisRecord], [
+          "geoEligibility",
+          "geo_eligibility",
+        ]),
+        missingRequirements,
+        reasons,
+      });
+      const scoreComponents = extractScoreComponents([
+        matchRecord,
+        analysisRecord,
+      ]);
+      const eligibilityStatus = match.eligibilityStatus;
+      const enrichedMatch = {
+        ...match,
+        eligibility_status: eligibilityStatus,
+        geo_eligibility: geoEligibility,
+        geoEligibility,
+        missing_requirements: missingRequirements,
+        missingRequirements,
+        reasons,
+        ...(scoreComponents
+          ? {
+              score_components: scoreComponents,
+              scoreComponents,
+            }
+          : {}),
+      };
       return {
         job: serializeJob(job),
         job_id: jobId,
         profile_id: profile.id,
-        analysis: analyzeResumeForJob(effective, job),
-        match: scoreJobForCandidate(job, effective, {
-          feedbackAdjustments: adjustments,
-        }),
+        analysis,
+        match: enrichedMatch,
+        eligibility_status: eligibilityStatus,
+        eligibilityStatus,
+        geo_eligibility: geoEligibility,
+        geoEligibility,
+        missing_requirements: missingRequirements,
+        missingRequirements,
+        reasons,
+        ...(scoreComponents
+          ? {
+              score_components: scoreComponents,
+              scoreComponents,
+            }
+          : {}),
       };
     }
     case "list_pipeline": {

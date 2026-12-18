@@ -1,5 +1,5 @@
 import type { JobRow } from "../db/schema";
-import { parseJobIntelligence, type JobIntelligence } from "../db/queries";
+import { parseJobIntelligence, NON_TECHNICAL_JOB_TAGS, type JobIntelligence } from "../db/queries";
 import type { FeedbackProfileAdjustments } from "./feedback";
 import type { UserInterests } from "./interests";
 import {
@@ -65,7 +65,7 @@ export interface CandidateProfile {
   completeness: number;
 }
 
-export type EligibilityStatus = "eligible" | "stretch" | "ineligible";
+export type EligibilityStatus = "eligible" | "stretch" | "uncertain" | "ineligible";
 
 export interface FeedbackAdjustment {
   jobId?: string;
@@ -95,6 +95,7 @@ export interface JobMatchScore {
   experienceMatch: number;
   locationMatch: number;
   eligibilityStatus: EligibilityStatus;
+  geoEligibility: "eligible" | "ineligible" | "uncertain";
   matchedSkills: string[];
   adjacentSkills: AdjacentSkill[];
   missingRequiredSkills: string[];
@@ -103,6 +104,16 @@ export interface JobMatchScore {
   missingRequirements: string[];
   reasons: string[];
   rankingScore: number;
+  components: {
+    roleScore: number;
+    skillsScore: number;
+    experienceScore: number;
+    locationScore: number;
+    workModeScore: number;
+    freshnessScore: number;
+    penalties: number;
+    finalScore: number;
+  };
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -111,7 +122,7 @@ const SENIOR_TITLE_PATTERN =
 const ENTRY_TITLE_PATTERN =
   /\b(intern|internship|junior|jr\.?|entry|graduate|fresher)\b|\bassociate\s+(?:software|backend|frontend|fullstack|data|ml)\s+(?:engineer|developer)\b|\bassociate\s+product\s+manager\b/i;
 const NON_TECHNICAL_TITLE_PATTERN =
-  /\b(counsel|general counsel|attorney|lawyer|paralegal|marketing|influencer|social media|sales|bdr|sdr|business development|account executive|account manager|operations|expansion|collections|finance|accounting|bookkeeper|hr|human resources|recruiter|recruitment|talent acquisition|support analyst|customer support|office assistant|executive assistant|administrative assistant|secretary|designer|graphic designer|product designer|ux|ui)\b/i;
+  /\b(counsel|general counsel|attorney|lawyer|paralegal|marketing|influencer|social media|sales|bdr|sdr|business development|account executive|account manager|operations|expansion|collections|finance|accounting|bookkeeper|hr|human resources|recruiter|recruitment|talent acquisition|support analyst|customer support|client support|technical support|office assistant|executive assistant|administrative assistant|secretary|designer|graphic designer|product designer|ux|ui|consulting|consultant|advisor|strategist|deployment strategist|finops|economics|policy|compliance|investigations|veeva|pharmacovigilance|analyst|associate)\b/i;
 const MANAGEMENT_OR_NON_IC_TITLE_PATTERN =
   /\b(engineering\s+manager|product\s+manager|program\s+manager|project\s+manager|manager|director|vp|vice\s+president|head\s+of|recruiter|talent\s+acquisition|sales|account\s+executive|chief|cto|ceo|founder|counsel|general counsel|attorney|lawyer)\b/i;
 const IC_ENGINEERING_ROLES = new Set<RoleCategory>([
@@ -822,14 +833,15 @@ export function scoreJobForCandidate(
   const jobTags = parseJobTags(job.tagsJson);
 
   const requiredSkills = (
-    options.requiredSkills ??
-    (intelligence.requiredSkills.length > 0
-      ? intelligence.requiredSkills
-      : jobTags)
-  ).map(normalizeSkill).filter(Boolean);
+    options.requiredSkills ?? intelligence.requiredSkills
+  )
+    .map(normalizeSkill)
+    .filter((skill) => Boolean(skill) && !NON_TECHNICAL_JOB_TAGS.has(skill));
   const optionalSkills = (
     options.optionalSkills ?? intelligence.optionalSkills
-  ).map(normalizeSkill).filter(Boolean);
+  )
+    .map(normalizeSkill)
+    .filter((skill) => Boolean(skill) && !NON_TECHNICAL_JOB_TAGS.has(skill));
 
   const yearsMin =
     numberOrNull(job.yearsMin) ??
@@ -936,6 +948,26 @@ export function scoreJobForCandidate(
     reasons.push(`Experience meets ${yearsMin}+ year requirement`);
   }
 
+  if (yearsMin != null && yearsMin >= 5 && earlyCareer) {
+    ineligible = true;
+    if (
+      !missingRequirements.some((item) =>
+        item.includes(`${yearsMin}+ years`),
+      )
+    ) {
+      missingRequirements.push(
+        `${yearsMin}+ years required (candidate has ${profile.yearsExperience})`,
+      );
+    }
+    if (
+      !reasons.some((reason) =>
+        reason.includes(`Hard requirement unmet: ${yearsMin}+ years`),
+      )
+    ) {
+      reasons.push(`Hard requirement unmet: ${yearsMin}+ years experience`);
+    }
+  }
+
   if (
     (job.experienceLevel === "senior" || SENIOR_TITLE_PATTERN.test(job.title)) &&
     earlyCareer
@@ -1003,14 +1035,28 @@ export function scoreJobForCandidate(
     reasons.push("Geographic restriction excludes candidate region");
   }
   if (geo.isRemoteUnknown) {
-    reasons.push("Geographic eligibility unconfirmed");
+    if (!ineligible && !stretch) {
+      reasons.push("Geographic eligibility unconfirmed");
+    }
   }
 
-  const eligibilityStatus: EligibilityStatus = ineligible
-    ? "ineligible"
-    : stretch
-      ? "stretch"
-      : "eligible";
+  let geoEligibility: "eligible" | "ineligible" | "uncertain" = "eligible";
+  if (geoIneligibleIndia) {
+    geoEligibility = "ineligible";
+  } else if (geo.isRemoteUnknown) {
+    geoEligibility = "uncertain";
+  }
+
+  let eligibilityStatus: EligibilityStatus;
+  if (ineligible) {
+    eligibilityStatus = "ineligible";
+  } else if (stretch) {
+    eligibilityStatus = "stretch";
+  } else if (geo.isRemoteUnknown) {
+    eligibilityStatus = "uncertain";
+  } else {
+    eligibilityStatus = "eligible";
+  }
 
   if (coverage.matchedSkills.length >= 2) {
     const visible = coverage.matchedSkills.filter(
@@ -1039,7 +1085,9 @@ export function scoreJobForCandidate(
     );
   }
   if (coverage.missingRequiredSkills.length > 0) {
-    reasons.push(`Missing required: ${coverage.missingRequiredSkills.join(", ")}`);
+    const missingList = coverage.missingRequiredSkills.join(", ");
+    missingRequirements.push(`Missing required skills: ${missingList}`);
+    reasons.push(`Missing required skills: ${missingList}`);
   }
   if (coverage.missingOptionalSkills.length > 0) {
     reasons.push(`Missing optional: ${coverage.missingOptionalSkills.join(", ")}`);
@@ -1094,12 +1142,35 @@ export function scoreJobForCandidate(
     ),
   );
 
+  const roleScore =
+    profile.roles.length > 0 &&
+    profile.roles.includes(job.roleCategory as RoleCategory)
+      ? 100
+      : profile.roles.length > 0
+        ? 50
+        : 70;
+  const workModeScore =
+    profile.workModes.length > 0 &&
+    profile.workModes.includes(job.workMode as WorkMode)
+      ? 100
+      : job.workMode === "remote"
+        ? 60
+        : 40;
+  const freshnessScore = Math.round(computeRecency(job.postedAt, now) * 12.5);
+  const penalties =
+    eligibilityStatus === "ineligible"
+      ? ineligibleCap
+      : eligibilityStatus === "stretch"
+        ? 25
+        : 0;
+
   return {
     overallMatch,
     skillsMatch,
     experienceMatch,
     locationMatch: adjustedLocationMatch,
     eligibilityStatus,
+    geoEligibility,
     matchedSkills: coverage.matchedSkills,
     adjacentSkills: coverage.adjacentSkills,
     missingRequiredSkills: coverage.missingRequiredSkills,
@@ -1108,6 +1179,16 @@ export function scoreJobForCandidate(
     missingRequirements,
     reasons: Array.from(new Set(reasons)),
     rankingScore,
+    components: {
+      roleScore,
+      skillsScore: skillsMatch,
+      experienceScore: experienceMatch,
+      locationScore: adjustedLocationMatch,
+      workModeScore,
+      freshnessScore,
+      penalties,
+      finalScore: overallMatch,
+    },
   };
 }
 

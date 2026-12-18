@@ -236,4 +236,60 @@ describe("quality gates", () => {
     expect(normalized.skills).toEqual(["react"]);
     expect(normalized.excludedSkills).toEqual(["php"]);
   });
+
+  it("unknown geo returns eligibilityStatus uncertain and never eligible", () => {
+    const profile = makeProfile();
+    const job = makeJob({
+      title: "Remote Software Engineer",
+      region: "global",
+      workMode: "remote",
+      intelligenceJson: JSON.stringify({
+        geoScope: "remote_unknown",
+        eligibleCountries: [],
+      }),
+    });
+    const result = scoreJobForCandidate(job, profile, { now: FIXED_NOW });
+    expect(result.eligibilityStatus).toBe("uncertain");
+    expect(result.geoEligibility).toBe("uncertain");
+  });
+
+  it("missing required skills appear in both missingRequirements and reasons", () => {
+    const profile = makeProfile({ skills: [{ name: "react", level: "intermediate" }] });
+    const job = makeJob({
+      title: "Backend Engineer",
+      intelligenceJson: JSON.stringify({
+        requiredSkills: ["react", "python", "go"],
+        optionalSkills: [],
+      }),
+    });
+    const result = scoreJobForCandidate(job, profile, { now: FIXED_NOW });
+    expect(result.missingRequiredSkills).toContain("python");
+    expect(result.missingRequiredSkills).toContain("go");
+    expect(
+      result.missingRequirements.some((item) =>
+        item.includes("Missing required skills:"),
+      ),
+    ).toBe(true);
+    expect(
+      result.reasons.some((reason) =>
+        reason.includes("Missing required skills:"),
+      ),
+    ).toBe(true);
+  });
+
+  it("equity performance systems never appear in missingRequiredSkills", () => {
+    const profile = makeProfile();
+    const job = makeJob({
+      title: "Software Engineer",
+      tagsJson: JSON.stringify(["react", "typescript", "equity", "performance", "systems"]),
+      intelligenceJson: "{}",
+    });
+    const result = scoreJobForCandidate(job, profile, { now: FIXED_NOW });
+    expect(result.missingRequiredSkills).not.toContain("equity");
+    expect(result.missingRequiredSkills).not.toContain("performance");
+    expect(result.missingRequiredSkills).not.toContain("systems");
+    expect(result.missingRequirements).not.toContain("equity");
+    expect(result.missingRequirements).not.toContain("performance");
+    expect(result.missingRequirements).not.toContain("systems");
+  });
 });

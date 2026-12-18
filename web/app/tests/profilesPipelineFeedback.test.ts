@@ -490,8 +490,9 @@ describe("Phase 3A radars, multi-query search, NL, and IC guard", () => {
     expect(starter).toBeDefined();
     expect(starter?.filters.exp).toBe("beginner");
     expect(starter?.filters.regions).toEqual(["india", "global"]);
+    expect(starter?.filters.roles).toContain("other");
     expect(starter?.filters.queries?.length).toBeGreaterThan(1);
-    expect(starter?.filters.locations?.length).toBeGreaterThan(1);
+    expect(starter?.filters.locations).toBeUndefined();
 
     const filters = normalizeFilters({
       ...emptyRadarFilters(),
