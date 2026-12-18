@@ -2,12 +2,19 @@
 
 from __future__ import annotations
 
+import difflib
 import json
 from collections.abc import Sequence
 from typing import Any
 
 from . import taxonomy
-from .models import NormalizedJob
+from .models import (
+    NormalizedJob,
+    _bucket_token,
+    _normalize_company_name,
+    _strip_title_location_suffixes,
+    canonicalize_url,
+)
 
 
 def _source_reliability(job: NormalizedJob) -> int:
@@ -33,7 +40,11 @@ def _rank(job: NormalizedJob) -> tuple[int, int, int, str]:
     )
 
 
-def _merge_duplicate_sources(job: NormalizedJob, sources: list[str]) -> NormalizedJob:
+def _merge_duplicate_sources(
+    job: NormalizedJob,
+    sources: list[str],
+    confidence: float = 1.0,
+) -> NormalizedJob:
     data: Any = {}
     if job.intelligence_json:
         try:
@@ -43,8 +54,44 @@ def _merge_duplicate_sources(job: NormalizedJob, sources: list[str]) -> Normaliz
     if not isinstance(data, dict):
         data = {}
     data["dupSources"] = sorted({str(source) for source in sources if source})
+    data["dupConfidence"] = float(confidence)
     updated = json.dumps(data, separators=(",", ":"))
     return job.model_copy(update={"intelligence_json": updated})
+
+
+def _group_mergeable(members: Sequence[NormalizedJob]) -> bool:
+    """Two vacancies are mergeable only if they do not conflict."""
+
+    external_ids = {member.external_id for member in members if member.external_id}
+    if len(external_ids) > 1:
+        return False
+    geo_keys = {(member.region, _bucket_token(member.location)) for member in members}
+    return len(geo_keys) <= 1
+
+
+def _same_apply_url(first: NormalizedJob, second: NormalizedJob) -> bool:
+    first_url = canonicalize_url(first.apply_url)
+    second_url = canonicalize_url(second.apply_url)
+    return bool(first_url and first_url == second_url)
+
+
+def _fuzzy_title_similarity(first: str, second: str) -> float:
+    return difflib.SequenceMatcher(None, first, second).ratio()
+
+
+def _is_fuzzy_duplicate(first: NormalizedJob, second: NormalizedJob) -> bool:
+    if (
+        _normalize_company_name(first.company).lower()
+        != _normalize_company_name(second.company).lower()
+    ):
+        return False
+    if first.region != second.region:
+        return False
+    if _bucket_token(first.location) != _bucket_token(second.location):
+        return False
+    first_title = _strip_title_location_suffixes(first.title).lower()
+    second_title = _strip_title_location_suffixes(second.title).lower()
+    return _fuzzy_title_similarity(first_title, second_title) >= 0.8
 
 
 class DedupeResult(list[NormalizedJob]):
@@ -58,31 +105,84 @@ class DedupeResult(list[NormalizedJob]):
 
 
 def dedupe_jobs(jobs: Sequence[NormalizedJob]) -> DedupeResult:
-    """Collapse jobs sharing a non-empty canonical_key, keeping the best-ranked."""
+    """Collapse jobs sharing a canonical key, with fallback matching."""
 
+    jobs = list(jobs)
+    dup_of: dict[int, int] = {}
+    sources_by_winner: dict[int, set[str]] = {}
+    confidence_by_winner: dict[int, float] = {}
+
+    def _register(members: list[NormalizedJob], confidence: float) -> None:
+        if len(members) < 2 or not _group_mergeable(members):
+            return
+        winner = max(members, key=_rank)
+        for member in members:
+            if member is not winner:
+                dup_of[id(member)] = id(winner)
+        sources_by_winner.setdefault(id(winner), set()).update(
+            member.source for member in members if member.source
+        )
+        current = confidence_by_winner.get(id(winner))
+        if current is None or confidence > current:
+            confidence_by_winner[id(winner)] = confidence
+
+    # 1. Canonical key groups.
     groups: dict[str, list[NormalizedJob]] = {}
     for job in jobs:
         key = job.canonical_key
         if not key:
             continue
         groups.setdefault(key, []).append(job)
-    winners: dict[str, NormalizedJob] = {}
-    duplicate_count = 0
-    for key, members in groups.items():
-        if len(members) > 1:
-            duplicate_count += len(members) - 1
-            winners[key] = max(members, key=_rank)
-    result: list[NormalizedJob] = []
-    seen: set[str] = set()
+    for members in groups.values():
+        _register(members, 1.0)
+
+    # 2. Fallback: identical normalized apply_url.
+    by_url: dict[str, list[NormalizedJob]] = {}
     for job in jobs:
-        key = job.canonical_key
-        if key:
-            if key in seen:
+        url = canonicalize_url(job.apply_url)
+        if url:
+            by_url.setdefault(url, []).append(job)
+    for members in by_url.values():
+        _register(members, 1.0)
+
+    # 3. Fallback: bucket by (normalized_company, region, location) so fuzzy
+    #    title comparison stays O(N) across 50k+ jobs.
+    by_bucket: dict[tuple[str, str, str], list[NormalizedJob]] = {}
+    for job in jobs:
+        if id(job) in dup_of:
+            continue
+        bucket = (
+            _normalize_company_name(job.company).lower(),
+            job.region,
+            _bucket_token(job.location),
+        )
+        by_bucket.setdefault(bucket, []).append(job)
+
+    for bucket_jobs in by_bucket.values():
+        if len(bucket_jobs) < 2:
+            continue
+        for i in range(len(bucket_jobs)):
+            first = bucket_jobs[i]
+            if id(first) in dup_of:
                 continue
-            seen.add(key)
-            if key in winners:
-                job = _merge_duplicate_sources(
-                    job, [member.source for member in groups[key]]
-                )
+            for j in range(i + 1, len(bucket_jobs)):
+                second = bucket_jobs[j]
+                if id(second) in dup_of:
+                    continue
+                if not _group_mergeable([first, second]):
+                    continue
+                if _is_fuzzy_duplicate(first, second):
+                    _register([first, second], 0.8)
+
+    result: list[NormalizedJob] = []
+    for job in jobs:
+        if id(job) in dup_of:
+            continue
+        if id(job) in sources_by_winner:
+            job = _merge_duplicate_sources(
+                job,
+                sorted(sources_by_winner[id(job)]),
+                confidence_by_winner.get(id(job), 1.0),
+            )
         result.append(job)
-    return DedupeResult(result, duplicate_count)
+    return DedupeResult(result, len(dup_of))

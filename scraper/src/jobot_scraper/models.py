@@ -51,6 +51,7 @@ RoleCategory = Literal[
     "product",
     "swe",
     "other",
+    "uncertain",
 ]
 ExperienceLevel = Literal[
     "internship",
@@ -185,7 +186,9 @@ def deterministic_id(source: str, url: str) -> str:
     return digest[:24]
 
 
-_COMPANY_SUFFIXES = frozenset({"inc", "llc", "ltd", "pvt", "technologies", "labs", "corp"})
+_COMPANY_SUFFIXES = frozenset(
+    {"inc", "llc", "ltd", "pvt", "technologies", "labs", "corp", "careers", "jobs", "hiring", "team", "co", "gmbh", "sa", "plc", "limited"}
+)
 
 
 def _normalize_company_name(company: str) -> str:
@@ -243,6 +246,7 @@ def compute_canonical_key(
     work_mode: str,
     region: str,
     apply_url: str = "",
+    external_id: str = "",
 ) -> str:
     """Build a stable cross-source key from company, title, and location buckets."""
 
@@ -256,6 +260,8 @@ def compute_canonical_key(
         for part in (company_key, title_key, location_key, region_key, mode_key)
         if part
     ]
+    if external_id:
+        parts.append(str(external_id)[:256])
     return "|".join(parts) if parts else "unknown"
 
 
@@ -444,7 +450,6 @@ class NormalizedJob(BaseModel):
         if not resolved_source_url:
             resolved_source_url = resolved_apply
 
-        merged_tags = _normalize_tags([*analysis.tags, *(tags or [])])[:64]
         resolved_salary_min = salary_min if salary_min is not None else analysis.salary_min
         resolved_salary_max = salary_max if salary_max is not None else analysis.salary_max
         if (
@@ -469,6 +474,20 @@ class NormalizedJob(BaseModel):
             work_mode=resolved_work_mode,
             region=resolved_region,
             apply_url=resolved_apply,
+            external_id=str(external_id)[:256],
+        )
+        merged_tags = _normalize_tags([*analysis.tags, *(tags or [])])[:64]
+        quality_salary_status = analysis.salary_status
+        if quality_salary_status != "listed" and resolved_salary_min is not None:
+            quality_salary_status = "listed"
+        quality_score, quality_flags = taxonomy._compute_quality(
+            text,
+            title,
+            tags=merged_tags,
+            salary_status=quality_salary_status,
+            apply_url=resolved_apply,
+            company=company,
+            location=location or "Remote",
         )
         intelligence = {
             "classifierVersion": "2.0",
@@ -477,13 +496,16 @@ class NormalizedJob(BaseModel):
             "edu": analysis.education_req,
             "salaryStatus": analysis.salary_status,
             "sourceReliability": analysis.source_reliability,
-            "flags": analysis.quality_flags,
+            "flags": quality_flags,
             "functionalArea": analysis.functional_area,
             "roleConfidence": analysis.role_confidence,
             "roleSource": analysis.role_source,
+            "roleReason": analysis.role_reason,
             "geoScope": analysis.geo_scope,
             "eligibleCountries": analysis.eligible_countries,
             "geoConfidence": analysis.geo_confidence,
+            "geoReason": analysis.geo_reason,
+            "excludedCountries": analysis.excluded_countries,
             "expConfidence": analysis.exp_confidence,
             "expSource": analysis.exp_source,
         }
@@ -517,7 +539,7 @@ class NormalizedJob(BaseModel):
             canonical_key=canonical_key,
             years_min=analysis.years_min,
             years_max=analysis.years_max,
-            quality_score=analysis.quality_score,
+            quality_score=quality_score,
             intelligence_json=intelligence_json,
         )
         return draft.model_copy(update={"content_hash": draft.compute_content_hash()})

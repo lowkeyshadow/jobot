@@ -356,7 +356,13 @@ def test_collect_jobs_applies_cross_source_dedup() -> None:
 
 def test_dedupe_preserves_jobs_without_canonical_key() -> None:
     job = _build_job("greenhouse", "1")
-    orphan = job.model_copy(update={"canonical_key": ""})
+    orphan = job.model_copy(
+        update={
+            "canonical_key": "",
+            "apply_url": "https://example.com/other",
+            "title": "Data Engineer",
+        }
+    )
     jobs = dedupe_jobs([job, orphan])
     assert len(jobs) == 2
 
@@ -392,7 +398,7 @@ def test_management_titles_never_leak_into_ic_categories() -> None:
     assert _role("Technical Program Manager") == "other"
     assert _role("Technical Recruiter - Backend & AI", "Python and AI skills.") == "other"
     assert _role("Backend Manager") == "other"
-    assert _role("Package Manager") == "other"
+    assert _role("Package Manager") == "uncertain"
 
 
 def test_product_titles_win_over_ic_mentions() -> None:

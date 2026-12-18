@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from urllib.parse import urlsplit
 
 TAG_ALIASES: dict[str, str] = {
     # Languages / runtimes
@@ -608,7 +609,8 @@ _ROLE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
             r"\bmachine learning\b|\bml engineer\b|\bai engineer\b|\bdeep learning\b|"
             r"\bnlp\b|\bcomputer vision\b|\bllm\b|\bdata scientist\b|\bresearch engineer\b|"
             r"\bsignal processing\b|\balgorithm\b.*\bresearcher\b|\bai solution architect\b|"
-            r"\bcientista de dados\b|\bresearch scientist\b|\bapplied ai\b",
+            r"\bcientista de dados\b|\bresearch scientist\b|\bapplied ai\b|"
+            r"\bmember of technical staff\b.*\bai\b|\bai\b.*\bmember of technical staff\b",
             re.I,
         ),
     ),
@@ -705,9 +707,12 @@ class TaxonomyResult:
     functional_area: str = "other"
     role_confidence: float = 0.0
     role_source: str = "fallback"
+    role_reason: str = ""
     geo_scope: str = "remote_unknown"
     eligible_countries: list[str] = field(default_factory=list)
     geo_confidence: float = 0.0
+    geo_reason: str = ""
+    excluded_countries: list[str] = field(default_factory=list)
     exp_confidence: float = 0.0
     exp_source: str = "unspecified"
 
@@ -926,37 +931,136 @@ def _resolve_geo_mode(location: str, description: str, work_mode: str) -> str:
     return detect_work_mode(description, title=location or "", location=location or "")
 
 
+_COUNTRY_ISO_NAMES: tuple[tuple[str, str], ...] = (
+    ("australia", "AU"),
+    ("turkiye", "TR"),
+    ("turkey", "TR"),
+    ("mexico", "MX"),
+    ("chile", "CL"),
+    ("argentina", "AR"),
+    ("colombia", "CO"),
+    ("brazil", "BR"),
+    ("canada", "CA"),
+    ("united kingdom", "GB"),
+    ("uk", "GB"),
+    ("germany", "DE"),
+    ("france", "FR"),
+    ("spain", "ES"),
+    ("poland", "PL"),
+    ("ireland", "IE"),
+    ("israel", "IL"),
+    ("united arab emirates", "AE"),
+    ("uae", "AE"),
+    ("singapore", "SG"),
+    ("japan", "JP"),
+    ("india", "IN"),
+    ("dubai", "AE"),
+    ("abu dhabi", "AE"),
+    ("riyadh", "AE"),
+    ("jeddah", "AE"),
+    ("doha", "AE"),
+    ("kuwait", "AE"),
+    ("tel aviv", "IL"),
+    ("jordan", "JO"),
+    ("amman", "JO"),
+    ("lebanon", "LB"),
+    ("beirut", "LB"),
+)
+
+
+def _detect_country_iso_codes(text: str) -> list[str]:
+    codes: list[str] = []
+    for name, code in _COUNTRY_ISO_NAMES:
+        if code not in codes and re.search(
+            rf"\b{re.escape(name)}\b", text or "", re.IGNORECASE
+        ):
+            codes.append(code)
+    return codes
+
+
+_REGION_TO_EXCLUDED_ISO: dict[str, str] = {
+    "us": "US",
+    "usa": "US",
+    "india": "IN",
+    "eu": "EU",
+    "europe": "EU",
+    "apac": "APAC",
+    "latam": "LATAM",
+    "global": "GLOBAL",
+    "other": "RESTRICTED",
+}
+
+
+def _geo_token_to_iso(geo: str) -> list[str]:
+    codes = _detect_country_iso_codes(geo)
+    if codes:
+        return codes
+    region = _match_location_region(geo)
+    if region is not None:
+        code = _REGION_TO_EXCLUDED_ISO.get(region)
+        if code:
+            return [code]
+    return []
+
+
+def _detect_geo_exclusions(text: str) -> list[str]:
+    excluded: set[str] = set()
+    combined = text or ""
+    for pattern in (
+        re.compile(r"\bexcluding\s+(?P<geo>[A-Za-z][A-Za-z .]{0,60})", re.I),
+        re.compile(r"\boutside\s+(?:the\s+)?(?P<geo>[A-Za-z][A-Za-z .]{0,60})", re.I),
+    ):
+        for match in pattern.finditer(combined):
+            for code in _geo_token_to_iso(match.group("geo").strip()):
+                excluded.add(code)
+    if re.search(r"\bnot\s+open\s+to\b", combined, re.I):
+        not_open_re = re.compile(r"\bin\s+(?P<geo>[A-Za-z][A-Za-z .]{0,60})", re.I)
+        for match in not_open_re.finditer(combined):
+            for code in _geo_token_to_iso(match.group("geo").strip()):
+                excluded.add(code)
+    return sorted(excluded)
+
+
 def _geo_info(
     location: str = "",
     description: str = "",
     work_mode: str = "unknown",
-) -> tuple[str, list[str], float]:
+) -> tuple[str, list[str], float, str]:
     mode = _resolve_geo_mode(location, description, work_mode)
     if mode == "hybrid":
-        return ("hybrid", [], 1.0)
+        return ("hybrid", [], 1.0, "hybrid_work_mode")
     if mode == "onsite":
-        return ("onsite", [], 1.0)
+        return ("onsite", [], 1.0, "onsite_work_mode")
     if mode != "remote":
-        return ("remote_unknown", [], 0.0)
+        return ("remote_unknown", [], 0.0, "unknown_work_mode")
     region = detect_region(location, description)
+    text = f"{location}\n{description}"
+    country_codes = _detect_country_iso_codes(text)
     if region == "us":
-        return ("remote_us_only", ["US"], 1.0)
+        return ("remote_us_only", country_codes or ["US"], 1.0, "remote_us_only")
     if region == "india":
-        return ("remote_india", ["IN"], 1.0)
+        return ("remote_india", country_codes or ["IN"], 1.0, "remote_india_only")
     if region == "eu":
-        return ("remote_eu_only", ["EU"], 1.0)
+        return ("remote_eu_only", country_codes or ["EU"], 1.0, "remote_eu_only")
     if region in ("apac", "latam", "other"):
+        if country_codes:
+            return (
+                "remote_country_restricted",
+                country_codes,
+                0.5,
+                "remote_country_restricted",
+            )
         restricted_countries = {"apac": ["APAC"], "latam": ["LATAM"]}.get(region, ["RESTRICTED"])
-        return ("remote_country_restricted", restricted_countries, 0.5)
+        return ("remote_country_restricted", restricted_countries, 0.5, "remote_country_restricted")
     if region == "global":
         explicit_worldwide = bool(
             _GLOBAL_LOCATION_RE.search(location or "")
             or _GLOBAL_LOCATION_RE.search(description or "")
         )
         if explicit_worldwide:
-            return ("remote_worldwide", ["GLOBAL"], 0.9)
-        return ("remote_unknown", ["UNKNOWN"], 0.3)
-    return ("remote_unknown", [], 0.0)
+            return ("remote_worldwide", ["GLOBAL"], 0.9, "remote_worldwide")
+        return ("remote_unknown", [], 0.3, "remote_without_country_evidence")
+    return ("remote_unknown", [], 0.0, "unknown_work_mode")
 
 
 def detect_geo_scope(
@@ -1026,11 +1130,11 @@ def _match_title_experience(clean_title: str) -> str | None:
 def detect_experience_level(title: str, description: str = "") -> str:
     """Detect seniority/experience tier from job title first, then explicit years in description."""
 
-    clean_title = (title or "").strip()
+    clean_title = _normalize_title_for_match((title or "").strip())
     if clean_title:
         if _EXP_INTERN_RE.search(clean_title):
             return "internship"
-        desc_years_min, _ = _extract_years_bounds(description) if description else (None, None)
+        desc_years_min, _ = _extract_years_bounds(f"{title}\n{description}")
         if desc_years_min is not None and desc_years_min >= 5:
             return "senior"
         title_level = _match_title_experience(clean_title)
@@ -1130,7 +1234,7 @@ _PURE_NON_TECH_FUNCTIONAL_RES: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 _FUNCTIONAL_AREA_RES: tuple[tuple[re.Pattern[str], str], ...] = (
     (
-        re.compile(r"\b(?:marketing|influencer|social media|communications)\b", re.I),
+        re.compile(r"\b(?:marketing|marketer|influencer|social media|communications)\b", re.I),
         "marketing",
     ),
     (
@@ -1139,7 +1243,7 @@ _FUNCTIONAL_AREA_RES: tuple[tuple[re.Pattern[str], str], ...] = (
     ),
     (re.compile(r"\b(?:operations|ops)\b", re.I), "operations"),
     (
-        re.compile(r"\b(?:finance|accounting|financial|collections|controller)\b", re.I),
+        re.compile(r"\b(?:finance|accounting|financial|collections|controller|trader)\b", re.I),
         "finance",
     ),
     (
@@ -1213,6 +1317,31 @@ _ENGINEERING_TITLE_SIGNAL_RE = re.compile(
 )
 
 
+def _normalize_title_for_match(title: str) -> str:
+    """Normalize slash-separated title variants so pattern matching sees tokens."""
+
+    if "/" not in title:
+        return title
+    return re.sub(r"/+", " ", title)
+
+
+# Data annotation / labeling / rating / evaluation / translation / prompt-writer
+# jobs must never leak into ai_ml or data role categories.
+_ANNOTATION_TITLE_RE = re.compile(
+    r"\b(?:"
+    r"data\s+(?:annotation|annotat\w+|label\w+|rater|evaluator|translator|translation)"
+    r"|annotation|annotator|labeling|rater|evaluator|translator|translation"
+    r"|prompt\s*writer|trainer"
+    r")\b",
+    re.I,
+)
+_TRANSLATION_TITLE_RE = re.compile(r"\b(?:translation|translator)\b", re.I)
+_HARDWARE_TITLE_RE = re.compile(
+    r"\b(?:rtl|asic|fpga|verilog|vlsi|silicon|hardware|pcb|photonics|power conversion)\b",
+    re.I,
+)
+
+
 def _has_engineering_title_signal(clean_title: str) -> bool:
     if _ENGINEERING_TITLE_SIGNAL_RE.search(clean_title):
         return True
@@ -1239,22 +1368,8 @@ _ROLE_AREA_BY_ROLE: dict[str, str] = {
     "other": "other",
 }
 
-_DATA_TAGS = frozenset(
-    {
-        "sql",
-        "postgresql",
-        "mysql",
-        "mongodb",
-        "redis",
-        "elasticsearch",
-        "clickhouse",
-        "vector-db",
-        "graphql",
-        "grpc",
-        "dynamodb",
-    }
-)
-_SECURITY_TAGS = frozenset({"appsec", "infosec", "pentest", "devsecops", "cryptography", "compliance"})
+_DATA_TAGS = frozenset({"clickhouse"})
+_SECURITY_TAGS = frozenset({"appsec", "infosec", "pentest", "devsecops", "cryptography"})
 _MOBILE_TAGS = frozenset({"android", "ios", "flutter", "react-native"})
 
 
@@ -1269,6 +1384,7 @@ def _stack_from_tag_sets(tag_sets: Iterable[set[str]] | None = None) -> str | No
     merged: set[str] = set()
     for group in tag_sets or ():
         merged.update(group)
+    merged = {tag for tag in merged if tag not in _NON_TECH_SKILL_TAGS}
     frontend = bool(merged & _FRONTEND_TAGS)
     backend = bool(merged & _BACKEND_TAGS)
     if frontend and backend:
@@ -1320,7 +1436,7 @@ def _detect_role(
 ) -> tuple[str, str, float, str]:
     """Return (role_category, functional_area, role_confidence, role_source)."""
 
-    clean_title = (title or "").strip()
+    clean_title = _normalize_title_for_match((title or "").strip())
     tag_set = set(tags or [])
     stack = _stack_from_tag_sets([tag_set])
 
@@ -1334,6 +1450,15 @@ def _detect_role(
         return ("product", "product", 1.0, "title")
     if _is_management_title(clean_title):
         return ("other", "management", 1.0, "title")
+    # Data annotation / labeling / rating / evaluation / translation / prompt-writer
+    # jobs must classify as 'other' with a functional area, never as ai_ml/data/swe.
+    if _ANNOTATION_TITLE_RE.search(clean_title):
+        area = "content" if _TRANSLATION_TITLE_RE.search(clean_title) else "annotation"
+        return ("other", area, 0.9, "non_tech")
+    # Hardware / RTL / ASIC / FPGA / Verilog / VLSI / Silicon titles must not
+    # classify as backend or ai_ml.
+    if _HARDWARE_TITLE_RE.search(clean_title):
+        return ("other", "hardware", 0.9, "non_tech")
     for pattern, area in _PURE_NON_TECH_FUNCTIONAL_RES:
         if pattern.search(clean_title):
             return ("other", area, 0.9, "non_tech")
@@ -1380,7 +1505,9 @@ def _detect_role(
         return ("other", "other", 0.9, "non_tech")
     if _is_general_non_engineering_title(clean_title):
         return ("other", "other", 0.9, "non_tech")
-    return ("other", "other", 0.0, "fallback")
+    # Low-confidence fallback: ambiguous titles are flagged as 'uncertain'
+    # instead of being silently forced into 'other'.
+    return ("uncertain", "other", 0.0, "fallback")
 
 
 def detect_role(
@@ -1711,39 +1838,63 @@ def _detect_salary_status(text: str) -> str:
     return "unknown"
 
 
+def _is_valid_apply_url(url: str) -> bool:
+    if not url:
+        return False
+    try:
+        parts = urlsplit(url.strip())
+    except ValueError:
+        return False
+    return parts.scheme in {"http", "https"} and bool(parts.hostname)
+
+
 def _compute_quality(
     description: str,
     title: str,
     *,
     tags: list[str],
     salary_status: str,
+    apply_url: str | None = None,
+    company: str | None = None,
+    location: str | None = None,
 ) -> tuple[int, list[str]]:
     flags: list[str] = []
+    score = 100
     if len((description or "").strip()) < 120:
         flags.append("short_description")
+        score -= 20
     if salary_status == "unpaid":
         flags.append("unpaid")
+        score -= 20
     if _SUSPICIOUS_RE.search(description or "") or _SUSPICIOUS_RE.search(title or ""):
         flags.append("suspicious_fee")
+        score -= 30
     if _is_generic_title(title):
         flags.append("generic_title")
+        score -= 20
     if not tags:
         flags.append("no_tech_tags")
-    score = 100
-    for flag in flags:
-        if flag == "suspicious_fee":
-            score -= 30
-        else:
-            score -= 20
+        score -= 20
+    if apply_url is not None and not _is_valid_apply_url(apply_url):
+        flags.append("invalid_apply_url")
+        score -= 20
+    if company is not None and not (company or "").strip():
+        flags.append("missing_company")
+        score -= 20
+    if location is not None and not (location or "").strip():
+        flags.append("missing_location")
+        score -= 20
+    if salary_status == "listed":
+        score += 15
     return max(0, min(100, score)), flags
 
 
 def _detect_experience_meta(title: str, description: str) -> tuple[str, float]:
-    clean_title = (title or "").strip()
+    clean_title = _normalize_title_for_match((title or "").strip())
     if clean_title:
         if _EXP_INTERN_RE.search(clean_title):
             return ("title", 1.0)
-        desc_years_min, _ = _extract_years_bounds(description) if description else (None, None)
+        desc_years_min, _ = _extract_years_bounds(f"{title}\n{description}")
         if desc_years_min is not None and desc_years_min >= 5:
             return ("description", 0.5)
         if _match_title_experience(clean_title) is not None:
@@ -1771,7 +1922,7 @@ def analyze(
     ordered = sorted(tags)
     mode_text = " ".join(part for part in (title, location, description) if part)
     salary_min, salary_max, salary_currency = parse_salary(mode_text)
-    years_min, years_max = _extract_years_bounds(description)
+    years_min, years_max = _extract_years_bounds(f"{title}\n{description}")
     required_lines, optional_lines = _split_jd_sections(description)
     required_skills = [
         tag for tag in extract_tags("\n".join(required_lines)) if tag not in _NON_TECH_SKILL_TAGS
@@ -1799,11 +1950,16 @@ def analyze(
     )
     experience_level = detect_experience_level(title, description)
     exp_source, exp_confidence = _detect_experience_meta(title, description)
-    geo_scope, eligible_countries, geo_confidence = _geo_info(
+    geo_scope, eligible_countries, geo_confidence, geo_reason = _geo_info(
         location=location,
         description=description,
         work_mode=mode,
     )
+    excluded_countries = _detect_geo_exclusions(f"{location}\n{description}")
+    if excluded_countries:
+        eligible_countries = [
+            code for code in eligible_countries if code not in excluded_countries
+        ]
     return TaxonomyResult(
         tags=ordered,
         work_mode=mode,
@@ -1825,9 +1981,12 @@ def analyze(
         functional_area=functional_area,
         role_confidence=role_confidence,
         role_source=role_source,
+        role_reason=role_source,
         geo_scope=geo_scope,
         eligible_countries=eligible_countries,
         geo_confidence=geo_confidence,
+        geo_reason=geo_reason,
+        excluded_countries=excluded_countries,
         exp_confidence=exp_confidence,
         exp_source=exp_source,
     )

@@ -274,11 +274,11 @@ def test_run_telemetry_notes_include_budget_fields() -> None:
 def test_restricted_geo_has_non_empty_eligible_countries() -> None:
     result = _analyze("Backend Developer", location="Remote - Singapore")
     assert result.geo_scope == "remote_country_restricted"
-    assert result.eligible_countries == ["APAC"]
+    assert result.eligible_countries == ["SG"]
     result = _analyze("Backend Developer", location="Remote - Brazil")
-    assert result.eligible_countries == ["LATAM"]
+    assert result.eligible_countries == ["BR"]
     result = _analyze("Backend Developer", location="Remote - Dubai")
-    assert result.eligible_countries == ["RESTRICTED"]
+    assert result.eligible_countries == ["AE"]
 
 
 def test_non_software_titles_never_inherit_stack_roles_from_tags_or_skills() -> None:
@@ -301,14 +301,20 @@ def test_non_software_titles_never_inherit_stack_roles_from_tags_or_skills() -> 
     ]
     for title, tags in non_software_cases:
         analyzed = taxonomy.analyze(title=title, base_tags=tags)
-        assert analyzed.role_category == "other", (title, analyzed.role_category)
+        if title == "onefootprint.com":
+            assert analyzed.role_category == "uncertain", (title, analyzed.role_category)
+        else:
+            assert analyzed.role_category == "other", (title, analyzed.role_category)
         role_with_skills = taxonomy.detect_role_category(
             title,
             tags,
             required_skills=["python", "react"],
             optional_skills=["aws"],
         )
-        assert role_with_skills == "other", (title, role_with_skills)
+        if title == "onefootprint.com":
+            assert role_with_skills == "uncertain", (title, role_with_skills)
+        else:
+            assert role_with_skills == "other", (title, role_with_skills)
 
     for base_tags in ([], ["go", "aws"], ["react", "python"]):
         fde = taxonomy.analyze(title="Forward Deployed Engineer", base_tags=base_tags)
@@ -384,4 +390,283 @@ def test_expanded_role_patterns_and_seniority_tiers() -> None:
     ]
     for title, expected_exp in seniority_cases:
         assert taxonomy.detect_experience_level(title) == expected_exp, title
+
+
+
+def _make_job(
+    slug: str,
+    title: str = "Backend Engineer",
+    company: str = "Acme",
+    source: str = "greenhouse",
+    apply_url: str | None = None,
+    external_id: str = "",
+    location: str = "Remote",
+) -> NormalizedJob:
+    return NormalizedJob.build(
+        source=source,
+        title=title,
+        company=company,
+        apply_url=apply_url or f"https://example.com/{slug}",
+        external_id=external_id,
+        location=location,
+    )
+
+
+def test_slash_separated_swe_titles_classify_as_swe_and_internship() -> None:
+    result = _analyze("Software Development/Engineer Intern")
+    assert result.role_category == "swe"
+    assert result.experience_level == "internship"
+
+
+def test_data_annotation_and_rating_titles_are_other_with_annotation_area() -> None:
+    for title in (
+        "Data Annotation Analyst",
+        "AI Data Rater Specialist",
+        "Lyrics Evaluator",
+        "Data Labeling Specialist",
+        "Search Quality Rater",
+        "AI Trainer",
+    ):
+        result = _analyze(title)
+        assert result.role_category == "other", (title, result.role_category)
+        assert result.functional_area == "annotation", (title, result.functional_area)
+        assert result.role_category not in {"ai_ml", "data", "swe", "backend", "frontend", "fullstack"}
+
+
+def test_translation_title_is_other_with_content_area() -> None:
+    result = _analyze("Translation Specialist")
+    assert result.role_category == "other"
+    assert result.functional_area == "content"
+
+
+def test_hardware_title_is_other_with_hardware_area() -> None:
+    result = _analyze("AI Accelerator RTL Microarchitecture/Design Engineer")
+    assert result.role_category == "other"
+    assert result.functional_area == "hardware"
+
+
+def test_compliance_removed_from_security_tags_and_stack() -> None:
+    assert "compliance" not in taxonomy._SECURITY_TAGS
+    assert taxonomy._stack_from_tag_sets([{"compliance"}]) is None
+    assert taxonomy._stack_from_tag_sets([{"systems", "platform"}]) is None
+    assert taxonomy.detect_role_category("DevOps Engineer", ["compliance"]) == "devops"
+
+
+def test_ambiguous_placeholder_returns_uncertain() -> None:
+    result = taxonomy.analyze(title="onefootprint.com", base_tags=["python"])
+    assert result.role_category == "uncertain"
+    assert result.role_reason == "fallback"
+
+
+def test_title_explicit_years_extract_and_classify_senior() -> None:
+    result = _analyze("Full Stack Developer _DC_.NET + Angular_7 to 8 yrs")
+    assert (result.years_min, result.years_max) == (7, 8)
+    assert result.experience_level == "senior"
+    assert taxonomy.detect_experience_level(
+        "Full Stack Developer _DC_.NET + Angular_7 to 8 yrs"
+    ) == "senior"
+
+
+def test_geo_specific_country_iso_codes() -> None:
+    cases = {
+        "Remote - Australia": ["AU"],
+        "Remote - Turkey": ["TR"],
+        "Remote - Mexico": ["MX"],
+        "Remote - Chile": ["CL"],
+        "Remote - Argentina": ["AR"],
+        "Remote - Colombia": ["CO"],
+        "Remote - Canada": ["CA"],
+        "Remote - UK": ["GB"],
+        "Remote - Germany": ["DE"],
+        "Remote - France": ["FR"],
+        "Remote - Spain": ["ES"],
+        "Remote - Poland": ["PL"],
+        "Remote - Ireland": ["IE"],
+        "Remote - Israel": ["IL"],
+        "Remote - UAE": ["AE"],
+        "Remote - Singapore": ["SG"],
+        "Remote - Japan": ["JP"],
+        "Remote - India": ["IN"],
+    }
+    for location, expected in cases.items():
+        result = _analyze("Backend Developer", location=location)
+        assert result.eligible_countries == expected, (location, result.eligible_countries)
+
+
+def test_bare_remote_stays_remote_unknown_with_reason() -> None:
+    result = _analyze("Backend Developer", location="Remote")
+    assert result.geo_scope == "remote_unknown"
+    assert result.geo_reason
+    assert result.eligible_countries == []
+
+
+def test_explicit_geo_exclusions_are_detected() -> None:
+    result = _analyze("Backend Developer", location="Remote", description="Remote. Excluding India.")
+    assert result.excluded_countries == ["IN"]
+    result = _analyze("Backend Developer", location="Remote", description="Outside the US.")
+    assert result.excluded_countries == ["US"]
+    result = _analyze("Backend Developer", location="Remote", description="Not open to engineers in Germany.")
+    assert result.excluded_countries == ["DE"]
+
+
+def test_company_suffix_normalization_makes_atoms_and_atoms_careers_equal() -> None:
+    first = compute_canonical_key(
+        company="Atoms", title="Backend Engineer", location="Remote", work_mode="remote", region="global"
+    )
+    second = compute_canonical_key(
+        company="ATOMS Careers", title="Backend Engineer", location="Remote", work_mode="remote", region="global"
+    )
+    assert first == second
+
+
+def test_conflicting_external_ids_are_not_merged() -> None:
+    first = _make_job("1", external_id="ext-1")
+    second = _make_job("2", external_id="ext-2")
+    result = dedupe_jobs([first, second])
+    assert len(result) == 2
+
+
+def test_conflicting_regions_are_not_merged() -> None:
+    first = _make_job("1")
+    second = first.model_copy(
+        update={"region": "us", "location": "Remote - US", "canonical_key": first.canonical_key}
+    )
+    result = dedupe_jobs([first, second])
+    assert len(result) == 2
+
+
+def test_apply_url_fallback_dedupe_records_dup_sources() -> None:
+    first = _make_job("1", title="Backend Engineer", company="Acme", apply_url="https://example.com/jobs/9")
+    second = _make_job("2", title="Data Engineer", company="Globex", apply_url="https://example.com/jobs/9")
+    result = dedupe_jobs([first, second])
+    assert len(result) == 1
+    data = json.loads(result[0].intelligence_json)
+    assert data["dupSources"] == ["greenhouse"]
+    assert data["dupConfidence"] == 1.0
+
+
+def test_fuzzy_title_similarity_dedupe() -> None:
+    first = _make_job("1", title="Backend Engineer")
+    second = _make_job("2", title="Backend Engineer II")
+    result = dedupe_jobs([first, second])
+    assert len(result) == 1
+    data = json.loads(result[0].intelligence_json)
+    assert data["dupConfidence"] == 0.8
+
+
+def test_distinct_vacancies_with_different_company_and_title_are_not_merged() -> None:
+    first = _make_job("1", title="Backend Engineer", company="Acme")
+    second = _make_job("2", title="Data Engineer", company="Globex")
+    result = dedupe_jobs([first, second])
+    assert len(result) == 2
+
+
+def test_cross_source_dedupe_records_dup_sources() -> None:
+    first = _make_job("1", source="greenhouse")
+    second = _make_job("2", source="yc")
+    result = dedupe_jobs([first, second])
+    assert len(result) == 1
+    data = json.loads(result[0].intelligence_json)
+    assert data["dupSources"] == ["greenhouse", "yc"]
+    assert data["dupConfidence"] == 1.0
+
+
+def test_quality_scoring_includes_apply_url_company_location_and_description() -> None:
+    long_desc = "Requires Python, SQL, and AWS skills. " + "x" * 130
+    full = NormalizedJob.build(
+        source="greenhouse",
+        title="Backend Engineer",
+        company="Acme",
+        apply_url="https://example.com/1",
+        location="Remote",
+        description_plain=long_desc,
+    )
+    weak = NormalizedJob.build(
+        source="greenhouse",
+        title="Engineer",
+        company="",
+        apply_url="https://example.com/2",
+        location="",
+        description_plain="short",
+    )
+    assert full.quality_score > weak.quality_score
+    full_flags = json.loads(full.intelligence_json)["flags"]
+    weak_flags = json.loads(weak.intelligence_json)["flags"]
+    assert "short_description" not in full_flags
+    assert "invalid_apply_url" not in full_flags
+    assert "missing_company" in weak_flags
+
+
+def test_quality_salary_presence_bonus() -> None:
+    job = NormalizedJob.build(
+        source="greenhouse",
+        title="Backend Engineer",
+        company="Acme",
+        apply_url="https://example.com/1",
+        location="Remote",
+        description_plain="short",
+        salary_min=100000,
+        salary_max=120000,
+    )
+    data = json.loads(job.intelligence_json)
+    assert "short_description" in data["flags"]
+    assert job.quality_score == 75
+
+
+def test_compute_quality_flags_invalid_apply_url() -> None:
+    _, flags = taxonomy._compute_quality(
+        "description", "title", tags=["python"], salary_status="unknown", apply_url="not a url"
+    )
+    assert "invalid_apply_url" in flags
+
+
+def test_intelligence_json_serializes_role_reason_geo_reason_and_excluded_countries() -> None:
+    job = _build_job("1")
+    data = json.loads(job.intelligence_json)
+    assert "roleReason" in data
+    assert "geoReason" in data
+    assert "excludedCountries" in data
+    assert isinstance(data["excludedCountries"], list)
+
+
+def test_ambiguous_title_builds_job_with_uncertain_role_category() -> None:
+    job = _build_job("1", title="onefootprint.com")
+    assert job.role_category == "uncertain"
+    data = json.loads(job.intelligence_json)
+    assert data["roleReason"] == "fallback"
+
+
+def test_compute_quality_flags_missing_location() -> None:
+    _, flags = taxonomy._compute_quality(
+        "description", "title", tags=["python"], salary_status="unknown", location=""
+    )
+    assert "missing_location" in flags
+
+
+def test_live_audit_role_edge_cases() -> None:
+    swe_sql = taxonomy.analyze(
+        title="Senior Software Engineer",
+        description="Build reliable distributed systems using PostgreSQL, SQL, and GraphQL.",
+    )
+    assert swe_sql.role_category == "swe"
+
+    for hw_title in (
+        "Senior PCB Layout Engineer",
+        "Silicon Photonics Optical Engineer",
+        "Power Conversion Hardware Engineer",
+    ):
+        hw = taxonomy.analyze(title=hw_title, description="")
+        assert hw.role_category == "other"
+        assert hw.functional_area == "hardware"
+
+    marketer = taxonomy.analyze(title="Growth Marketer", description="")
+    assert marketer.role_category == "other"
+    assert marketer.functional_area == "marketing"
+
+    trader = taxonomy.analyze(title="Quantitative Trader", description="")
+    assert trader.role_category == "other"
+    assert trader.functional_area == "finance"
+
+    mts_ai = taxonomy.analyze(title="Member of Technical Staff, AI", description="")
+    assert mts_ai.role_category == "ai_ml"
 
