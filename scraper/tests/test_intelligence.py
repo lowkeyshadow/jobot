@@ -122,7 +122,7 @@ def test_experience_tiers_split_fresher_entry_and_internship() -> None:
 
 
 def test_required_and_optional_skills_split_by_section() -> None:
-    description = "Required Skills:\nPython, React\n\nPreferred:\nGo\n\nBonus:\nDocker"
+    description = "Required Skills:\nPython, React\n\nPreferred:\nGo developer\n\nBonus:\nDocker"
     result = taxonomy.analyze(
         title="Backend Engineer",
         description=description,
@@ -157,7 +157,7 @@ def test_optional_section_headings_variants() -> None:
     ):
         result = taxonomy.analyze(
             title="Backend Engineer",
-            description=f"{heading}\nGo",
+            description=f"{heading}\nGo developer",
             source="greenhouse",
         )
         assert set(result.optional_skills) == {"go"}, heading
@@ -269,18 +269,48 @@ def test_build_populates_intelligence_fields() -> None:
     assert isinstance(job.quality_score, int)
     assert 0 <= job.quality_score <= 100
     data = json.loads(job.intelligence_json)
-    assert set(data) == {
+    assert {
         "reqSkills",
         "optSkills",
         "edu",
         "salaryStatus",
         "sourceReliability",
         "flags",
-    }
+    } <= set(data)
     assert data["sourceReliability"] == 92
     assert data["edu"] in {"none", "enrolled_student", "bachelors", "masters"}
     assert data["salaryStatus"] in {"listed", "unpaid", "unknown"}
     assert isinstance(data["flags"], list)
+    assert data["functionalArea"] in {
+        "legal",
+        "marketing",
+        "sales",
+        "operations",
+        "finance",
+        "hr",
+        "support",
+        "design",
+        "management",
+        "product",
+        "software_engineering",
+        "other",
+    }
+    assert 0.0 <= data["roleConfidence"] <= 1.0
+    assert data["roleSource"] in {"title", "required_skills", "tags", "non_tech", "fallback"}
+    assert data["geoScope"] in {
+        "remote_worldwide",
+        "remote_india",
+        "remote_us_only",
+        "remote_eu_only",
+        "remote_country_restricted",
+        "remote_unknown",
+        "hybrid",
+        "onsite",
+    }
+    assert isinstance(data["eligibleCountries"], list)
+    assert 0.0 <= data["geoConfidence"] <= 1.0
+    assert "expConfidence" in data
+    assert data["expSource"] in {"title", "description", "unspecified"}
 
 
 def test_build_extracts_years() -> None:

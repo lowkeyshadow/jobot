@@ -441,12 +441,14 @@ def parse_speedyapply(
         if is_intern:
             experience_level: ExperienceLevel = "internship"
             tags = ["internship"]
-        elif taxonomy.detect_experience_level(title) == "senior":
-            experience_level = "senior"
-            tags = ["new-grad", "early-career"]
         else:
-            experience_level = "entry"
-            tags = ["new-grad", "early-career"]
+            detected = taxonomy.detect_experience_level(title, row["salary"] or "")
+            if detected == "unspecified":
+                experience_level = "unspecified"
+                tags = []
+            else:
+                experience_level = detected
+                tags = ["new-grad", "early-career"] if detected in {"entry", "senior", "fresher"} else []
         if international:
             tags.append("international")
         try:

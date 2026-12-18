@@ -47,7 +47,17 @@ def _merge_duplicate_sources(job: NormalizedJob, sources: list[str]) -> Normaliz
     return job.model_copy(update={"intelligence_json": updated})
 
 
-def dedupe_jobs(jobs: Sequence[NormalizedJob]) -> list[NormalizedJob]:
+class DedupeResult(list[NormalizedJob]):
+    """Deduplicated job list that also exposes ``duplicate_count``."""
+
+    duplicate_count: int
+
+    def __init__(self, items: list[NormalizedJob], duplicate_count: int = 0) -> None:
+        super().__init__(items)
+        self.duplicate_count = duplicate_count
+
+
+def dedupe_jobs(jobs: Sequence[NormalizedJob]) -> DedupeResult:
     """Collapse jobs sharing a non-empty canonical_key, keeping the best-ranked."""
 
     groups: dict[str, list[NormalizedJob]] = {}
@@ -57,8 +67,10 @@ def dedupe_jobs(jobs: Sequence[NormalizedJob]) -> list[NormalizedJob]:
             continue
         groups.setdefault(key, []).append(job)
     winners: dict[str, NormalizedJob] = {}
+    duplicate_count = 0
     for key, members in groups.items():
         if len(members) > 1:
+            duplicate_count += len(members) - 1
             winners[key] = max(members, key=_rank)
     result: list[NormalizedJob] = []
     seen: set[str] = set()
@@ -73,4 +85,4 @@ def dedupe_jobs(jobs: Sequence[NormalizedJob]) -> list[NormalizedJob]:
                     job, [member.source for member in groups[key]]
                 )
         result.append(job)
-    return result
+    return DedupeResult(result, duplicate_count)

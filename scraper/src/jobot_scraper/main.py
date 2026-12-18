@@ -49,6 +49,50 @@ DEFAULT_CACHE = Path(__file__).resolve().parents[2] / ".cache" / "etags.json"
 DEFAULT_SOURCES = Path(__file__).resolve().parents[2] / "sources.json"
 
 
+def _source_active_count(status: dict[str, Any], state: IngestState) -> int:
+    count = int(status.get("count") or 0)
+    if count:
+        return count
+    if status.get("status") != "not_modified":
+        return 0
+    key = status.get("key") or ""
+    prefix = key.split(":", 1)[0]
+    return sum(
+        1
+        for job in state.jobs.values()
+        if (job.source or "") in {key, prefix}
+    )
+
+
+def build_run_telemetry_notes(
+    statuses: Sequence[dict[str, Any]],
+    duplicate_count: int,
+) -> str:
+    successful = sum(1 for status in statuses if status.get("status") == "ok")
+    not_modified = sum(1 for status in statuses if status.get("status") == "not_modified")
+    failed = [status for status in statuses if status.get("status") == "error"]
+    details = [
+        {
+            "key": str(status.get("key") or "unknown")[:128],
+            "adapter": str(status.get("key") or "unknown").split(":", 1)[0][:64],
+            "error": str(status.get("error") or "")[:2000],
+        }
+        for status in failed[:25]
+    ]
+    payload = {
+        "successful_sources": successful,
+        "not_modified_sources": not_modified,
+        "failed_sources": len(failed),
+        "total_sources": len(statuses),
+        "duplicate_count": duplicate_count,
+        "failed_source_details": details,
+    }
+    return json.dumps(payload, separators=(",", ":"), sort_keys=True)
+
+
+_build_run_telemetry_notes = build_run_telemetry_notes
+
+
 def resolve_base_url() -> str:
     return (os.environ.get("JOBOT_BASE_URL") or "").strip() or DEFAULT_BASE_URL
 
@@ -367,6 +411,7 @@ async def run(args: argparse.Namespace) -> RunStats:
     )
 
     jobs, statuses, errors = collect_jobs(results, limit=args.limit)
+    duplicate_count = int(getattr(jobs, "duplicate_count", 0))
     log_progress(
         f"fetch complete: adapters={len(adapters)} jobs={len(jobs)} "
         f"elapsed={time.monotonic() - fetch_start:.2f}s"
@@ -419,7 +464,7 @@ async def run(args: argparse.Namespace) -> RunStats:
                     else "ok"
                 ),
                 "last_error": (str(status["error"])[:2000] if status.get("error") else None),
-                "active_count": int(status.get("count") or 0),
+                "active_count": _source_active_count(status, state),
             }
             for status in statuses
             if status.get("key")
@@ -433,6 +478,7 @@ async def run(args: argparse.Namespace) -> RunStats:
             "updated_count": len(delta.updated),
             "expired_count": len(delta.expired),
             "duration_ms": int((time.monotonic() - start_time) * 1000),
+            "notes": build_run_telemetry_notes(statuses, duplicate_count),
         }
         sync = await run_sync(
             client,

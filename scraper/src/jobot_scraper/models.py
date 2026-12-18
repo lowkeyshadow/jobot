@@ -49,6 +49,7 @@ RoleCategory = Literal[
     "security",
     "data",
     "product",
+    "swe",
     "other",
 ]
 ExperienceLevel = Literal[
@@ -201,6 +202,24 @@ def _strip_title_brackets(title: str) -> str:
     return cleaned
 
 
+_TITLE_LOCATION_SUFFIX_RE = re.compile(
+    r"\s*[-|]\s*(?:remote|us|usa|u\.s\.?|india|eu|europe|apac|latam|global|worldwide|anywhere)\b"
+    r"|\s*\((?:remote|us|usa|india|eu|europe|apac|latam)\)",
+    re.I,
+)
+
+
+def _strip_title_location_suffixes(title: str) -> str:
+    cleaned = title or ""
+    previous = None
+    while previous != cleaned:
+        previous = cleaned
+        cleaned = _TITLE_LOCATION_SUFFIX_RE.sub(" ", cleaned)
+    cleaned = _strip_title_brackets(cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" ()-")
+    return " ".join(cleaned.split())
+
+
 def _bucket_token(value: str) -> str:
     cleaned = re.sub(r"[^a-z0-9]+", " ", (value or "").strip().lower())
     return " ".join(cleaned.split())
@@ -227,8 +246,8 @@ def compute_canonical_key(
 ) -> str:
     """Build a stable cross-source key from company, title, and location buckets."""
 
-    company_key = _normalize_company_name(company)
-    title_key = _strip_title_brackets(title)
+    company_key = _normalize_company_name(company).lower()
+    title_key = _strip_title_location_suffixes(title).lower()
     location_key = _location_bucket(location or "", region or "")
     region_key = _bucket_token(region) or "global"
     mode_key = _bucket_token(work_mode) or "unknown"
@@ -458,6 +477,14 @@ class NormalizedJob(BaseModel):
             "salaryStatus": analysis.salary_status,
             "sourceReliability": analysis.source_reliability,
             "flags": analysis.quality_flags,
+            "functionalArea": analysis.functional_area,
+            "roleConfidence": analysis.role_confidence,
+            "roleSource": analysis.role_source,
+            "geoScope": analysis.geo_scope,
+            "eligibleCountries": analysis.eligible_countries,
+            "geoConfidence": analysis.geo_confidence,
+            "expConfidence": analysis.exp_confidence,
+            "expSource": analysis.exp_source,
         }
         intelligence_json = json.dumps(intelligence, separators=(",", ":"))
 

@@ -29,6 +29,9 @@ def _reference_extract_tags(text: str) -> list[str]:
     if not text:
         return []
     found: set[str] = set()
+    from jobot_scraper.taxonomy import _extract_go_tags
+
+    found.update(_extract_go_tags(text))
     for pattern, tag in _TAG_PATTERNS:
         if pattern.search(text):
             found.add(tag)

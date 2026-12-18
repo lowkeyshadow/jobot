@@ -303,7 +303,7 @@ def test_parse_speedyapply_markdown_rows(load_fixture) -> None:
     ]
     first = jobs[0]
     assert first.source == "speedyapply"
-    assert first.experience_level == "entry"
+    assert first.experience_level == "fresher"
     assert {"new-grad", "early-career"} <= set(first.tags)
     assert first.apply_url == "https://jobs.example.com/acme/1"
     assert first.posted_at == "2026-12-15T20:15:00Z"
