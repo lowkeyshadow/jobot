@@ -262,7 +262,8 @@ def compute_canonical_key(
     ]
     if external_id:
         parts.append(str(external_id)[:256])
-    return "|".join(parts) if parts else "unknown"
+    key = "|".join(parts) if parts else "unknown"
+    return key[:512]
 
 
 def _normalize_tags(tags: Any) -> list[str]:
