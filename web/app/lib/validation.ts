@@ -52,6 +52,8 @@ export const SOURCES = [
   "cryptojobslist",
   "yc",
   "hn",
+  "japandev",
+  "web3career",
 ] as const;
 export type Source = (typeof SOURCES)[number];
 
@@ -60,7 +62,7 @@ export const SOURCE_TIERS = {
   ats: ["greenhouse", "lever", "ashby", "smartrecruiters", "workable", "rippling", "recruitee"],
   remote_boards: ["arbeitnow", "jobicy", "remoteok", "wwr", "remotive", "himalayas", "workingnomads"],
   early_career: ["simplify_newgrad", "simplify_internships"],
-  web3: ["cryptocurrencyjobs", "cryptojobslist"],
+  web3: ["cryptocurrencyjobs", "cryptojobslist", "web3career"],
 } as const;
 
 export type SourceTier = keyof typeof SOURCE_TIERS;

@@ -230,6 +230,8 @@ const SOURCE_RELIABILITY: Record<string, number> = {
   vanshb: 0.72,
   cryptocurrencyjobs: 0.6,
   cryptojobslist: 0.6,
+  japandev: 0.75,
+  web3career: 0.65,
 };
 
 const COMPLETENESS_WEIGHTS = {

@@ -36,6 +36,8 @@ Source = Literal[
     "cryptojobslist",
     "yc",
     "hn",
+    "japandev",
+    "web3career",
 ]
 WorkMode = Literal["remote", "hybrid", "onsite", "unknown"]
 Region = Literal["global", "us", "eu", "india", "apac", "latam", "other"]

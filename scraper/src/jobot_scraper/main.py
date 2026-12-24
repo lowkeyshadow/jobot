@@ -22,10 +22,12 @@ from .adapters import (
     FetchResult,
     GreenhouseAdapter,
     HackerNewsHiringAdapter,
+    JapanDevAdapter,
     LeverAdapter,
     RecruiteeAdapter,
     RipplingAdapter,
     SmartRecruitersAdapter,
+    Web3CareerAdapter,
     WorkableAdapter,
     YCombinatorAdapter,
 )
@@ -39,6 +41,7 @@ from .diff_sync import (
     log_progress,
     run_sync,
 )
+from .enrich import enrich_jobs
 from .http import HttpClient, load_cache_file, save_cache_file
 from .models import NormalizedJob, utcnow
 from .notify import NotifySettings, filter_jobs, notify
@@ -278,6 +281,8 @@ def build_adapters(
         "smartrecruiters": SmartRecruitersAdapter,
         "hn": HackerNewsHiringAdapter,
         "yc": YCombinatorAdapter,
+        "japandev": JapanDevAdapter,
+        "web3career": Web3CareerAdapter,
     }
     for adapter_name, factory in factories.items():
         for entry in config.get(adapter_name, []) or []:
@@ -421,6 +426,29 @@ async def run(args: argparse.Namespace) -> RunStats:
         f"fetch complete: adapters={len(adapters)} jobs={len(jobs)} "
         f"elapsed={time.monotonic() - fetch_start:.2f}s"
     )
+    if not getattr(args, "no_enrich", False) and jobs:
+        enrich_start = time.monotonic()
+        max_ats = max(0, int(getattr(args, "enrich_max_ats", 350)))
+        max_jsonld = max(0, int(getattr(args, "enrich_max_jsonld", 60)))
+        if max_ats > 0 or max_jsonld > 0:
+            async with HttpClient(
+                concurrency=min(max(args.concurrency, 1), 12), max_retries=0
+            ) as enrich_client:
+                jobs, enrich_stats = await enrich_jobs(
+                    jobs,
+                    enrich_client,
+                    max_ats=max_ats,
+                    max_jsonld=max_jsonld,
+                    concurrency=min(max(args.concurrency, 1), 12),
+                )
+            log_progress(
+                f"enrich complete: attempted={enrich_stats['attempted']} "
+                f"enriched={enrich_stats['enriched']} "
+                f"ats={enrich_stats['ats_enriched']} "
+                f"jsonld={enrich_stats['jsonld_enriched']} "
+                f"blocked={enrich_stats['skipped_blocked']} "
+                f"elapsed={time.monotonic() - enrich_start:.2f}s"
+            )
     stats = RunStats(
         dry_run=args.dry_run,
         adapter_count=len(adapters),
@@ -572,6 +600,23 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         type=float,
         default=None,
         help="Max wall-clock seconds for the delta sync phase before deferring remaining jobs",
+    )
+    parser.add_argument(
+        "--no-enrich",
+        action="store_true",
+        help="Skip ATS/JSON-LD description enrichment for sparse postings",
+    )
+    parser.add_argument(
+        "--enrich-max-ats",
+        type=int,
+        default=350,
+        help="Max sparse postings enriched via public ATS APIs per run",
+    )
+    parser.add_argument(
+        "--enrich-max-jsonld",
+        type=int,
+        default=60,
+        help="Max sparse postings enriched via JSON-LD JobPosting fallback per run",
     )
     return parser.parse_args(argv)
 

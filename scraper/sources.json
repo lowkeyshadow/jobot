@@ -252,5 +252,11 @@
   ],
   "yc": [
     { "token": "yc", "label": "Y Combinator Hiring" }
+  ],
+  "japandev": [
+    { "token": "remote", "label": "Japan Dev (Remote)" }
+  ],
+  "web3career": [
+    { "token": "remote", "label": "Web3.career (Remote)" }
   ]
 }

@@ -1647,6 +1647,8 @@ _SOURCE_RELIABILITY: dict[str, int] = {
     "wwr": 76,
     "remotive": 76,
     "himalayas": 76,
+    "japandev": 78,
+    "web3career": 70,
 }
 
 
