@@ -37,7 +37,13 @@
     { "token": "chargebee", "label": "Chargebee" },
     { "token": "appsmith", "label": "Appsmith" },
     { "token": "hasura", "label": "Hasura" },
-    { "token": "automattic", "label": "Automattic" }
+    { "token": "automattic", "label": "Automattic" },
+    { "token": "okx", "label": "OKX" },
+    { "token": "bitgo", "label": "BitGo" },
+    { "token": "falconx", "label": "FalconX" },
+    { "token": "openzeppelin", "label": "OpenZeppelin" },
+    { "token": "aptoslabs", "label": "Aptos Labs" },
+    { "token": "gemini", "label": "Gemini" }
   ],
   "lever": [
     { "token": "palantir", "label": "Palantir" },
@@ -45,7 +51,8 @@
     { "token": "binance", "label": "Binance" },
     { "token": "crypto", "label": "Crypto.com" },
     { "token": "cred", "label": "CRED" },
-    { "token": "meesho", "label": "Meesho" }
+    { "token": "meesho", "label": "Meesho" },
+    { "token": "anchorage", "label": "Anchorage Digital" }
   ],
   "ashby": [
     { "token": "openai", "label": "OpenAI" },
@@ -69,7 +76,27 @@
     { "token": "triggerdev", "label": "Trigger.dev" },
     { "token": "elevenlabs", "label": "ElevenLabs" },
     { "token": "ashby", "label": "Ashby" },
-    { "token": "replit", "label": "Replit" }
+    { "token": "replit", "label": "Replit" },
+    { "token": "kraken.com", "label": "Kraken" },
+    { "token": "ledger", "label": "Ledger" },
+    { "token": "morpho", "label": "Morpho" },
+    { "token": "tempo-xyz", "label": "Tempo" },
+    { "token": "allium", "label": "Allium" },
+    { "token": "kamino", "label": "Kamino" },
+    { "token": "0x", "label": "0x" },
+    { "token": "doublezero", "label": "DoubleZero" },
+    { "token": "circle", "label": "Circle" },
+    { "token": "mystenlabs", "label": "Mysten Labs" },
+    { "token": "dune", "label": "Dune" },
+    { "token": "magiceden", "label": "Magic Eden" },
+    { "token": "quicknode", "label": "QuickNode" },
+    { "token": "squads", "label": "Squads" },
+    { "token": "blockworks", "label": "Blockworks" },
+    { "token": "opensea", "label": "OpenSea" },
+    { "token": "eigen-labs", "label": "Eigen Labs" },
+    { "token": "orca", "label": "Orca" },
+    { "token": "solanalabs", "label": "Solana Labs" },
+    { "token": "succinct", "label": "Succinct" }
   ],
   "workable": [
     { "token": "huggingface", "label": "Hugging Face" }
