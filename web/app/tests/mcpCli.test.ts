@@ -58,7 +58,7 @@ describe("parseCliConfig", () => {
 
   it("rejects non-HTTPS remote URLs", () => {
     const config = parseCliConfig(
-      ["--url", "http://jobot.dev/mcp", "--api-key", "jobot_live_abc"],
+      ["--url", "http://jobot.touchwood.workers.dev/mcp", "--api-key", "jobot_live_abc"],
       {},
     );
     expect(config.ok).toBe(false);

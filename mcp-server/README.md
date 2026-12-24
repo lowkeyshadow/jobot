@@ -9,14 +9,14 @@ Local stdio-to-remote bridge for the Jobot MCP server. It wraps `mcp-remote` and
 Add a remote MCP connector pointing at:
 
 ```
-https://jobot.dev/mcp
+https://jobot.touchwood.workers.dev/mcp
 ```
 
 ChatGPT handles OAuth automatically through the Jobot consent flow. No local install needed.
 
 ### Claude Desktop / Cursor / Windsurf (local stdio)
 
-Get an API key at `https://jobot.dev/profile` (prefix `jobot_live_`), then configure your client to run:
+Get an API key at `https://jobot.touchwood.workers.dev/profile` (prefix `jobot_live_`), then configure your client to run:
 
 ```json
 {

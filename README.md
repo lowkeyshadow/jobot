@@ -2,6 +2,9 @@
 
 A $0/month remote job radar: React Router 7 on Cloudflare Workers + D1 (SQLite FTS5), fed by a Python ATS scraper that runs nightly in GitHub Actions.
 
+- **Live URL**: [https://jobot.touchwood.workers.dev](https://jobot.touchwood.workers.dev)
+- **GitHub**: [https://github.com/lowkeyshadow/jobot](https://github.com/lowkeyshadow/jobot)
+
 ## Architecture
 
 - **`web/`** — React Router 7 + `@cloudflare/vite-plugin`, deployed as one Worker with static assets (`web/wrangler.jsonc`).

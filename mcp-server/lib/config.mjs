@@ -1,4 +1,4 @@
-export const DEFAULT_MCP_URL = "https://jobot.dev/mcp";
+export const DEFAULT_MCP_URL = "https://jobot.touchwood.workers.dev/mcp";
 
 export function formatUsage() {
   return [
@@ -9,7 +9,7 @@ export function formatUsage() {
     "  --url <url>       Jobot MCP URL (or env JOBOT_MCP_URL)",
     `                    Default: ${DEFAULT_MCP_URL}`,
     "",
-    "Get an API key at https://jobot.dev/profile (prefix: jobot_live_).",
+    "Get an API key at https://jobot.touchwood.workers.dev/profile (prefix: jobot_live_).",
   ].join("\n");
 }
 
