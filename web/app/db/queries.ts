@@ -1,8 +1,8 @@
-import { and, asc, desc, eq, inArray, lt, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, lt, notInArray, sql, type SQL } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import { drizzle, type DrizzleD1Database } from "drizzle-orm/d1";
 import * as schema from "./schema";
-import { ingestRuns, jobs, sources, type JobRow, type NewJobRow } from "./schema";
+import { ingestRuns, jobs, sources, userJobStates, type JobRow, type NewJobRow } from "./schema";
 import { sanitizeFtsQuery, sanitizeTagFtsQuery, combineFtsQueries } from "../lib/fts";import {
   buildInterestFilterConditions,
   buildOrFtsQuery,
@@ -301,7 +301,24 @@ export interface JobPage {
 
 export interface JobsQueryOptions {
   excludeHiddenForUserId?: string;
+  hiddenJobIds?: string[];
   interests?: UserInterests | null;
+}
+
+export async function getHiddenJobIdsForUser(
+  db: Database,
+  userId: string,
+): Promise<string[]> {
+  const rows = await db
+    .select({ jobId: userJobStates.jobId })
+    .from(userJobStates)
+    .where(
+      and(
+        eq(userJobStates.userId, userId),
+        eq(userJobStates.state, "hidden"),
+      ),
+    );
+  return rows.map((row) => row.jobId);
 }
 
 const SALARY_USD_MULTIPLIER = sql.raw(
@@ -703,6 +720,7 @@ export function buildJobsWhereConditions(
   options: JobsQueryOptions = {},
 ): { conditions: SQL[]; ftsQuery: string | undefined; isCompletelyUnfiltered: boolean } {
   const conditions: SQL[] = [eq(jobs.isActive, true)];
+  const ftsExclusionClauses: string[] = [];
   let ftsQuery: string | undefined;
 
   const interests = options.interests ?? null;
@@ -802,10 +820,7 @@ export function buildJobsWhereConditions(
     requestedRoles.every((role) => IC_ENGINEERING_QUERY_ROLES.has(role)) &&
     !requestsManagementTitle(input.q, input.queries)
   ) {
-    const exclusion = buildIcTitleExclusionFts();
-    conditions.push(
-      sql`jobs.rowid NOT IN (SELECT rowid FROM jobs_fts WHERE jobs_fts MATCH ${exclusion})`,
-    );
+    ftsExclusionClauses.push(buildIcTitleExclusionFts());
   }
 
   const requestedExps: string[] = [];
@@ -840,10 +855,7 @@ export function buildJobsWhereConditions(
       exclusionParts.push("title : \"intern\"", "title : \"internship\"");
     }
     if (exclusionParts.length > 0) {
-      const exclusion = exclusionParts.join(" OR ");
-      conditions.push(
-        sql`jobs.rowid NOT IN (SELECT rowid FROM jobs_fts WHERE jobs_fts MATCH ${exclusion})`,
-      );
+      ftsExclusionClauses.push(exclusionParts.join(" OR "));
     }
   }
 
@@ -852,21 +864,21 @@ export function buildJobsWhereConditions(
       sql`NOT (
         lower(coalesce(jobs.intelligence_json, '')) LIKE '%remote_us_only%'
         OR lower(coalesce(jobs.intelligence_json, '')) LIKE '%remote_eu_only%'
-        OR lower(coalesce(jobs.intelligence_json, '')) LIKE '%"geoscope":"remote_us_only"%'
-        OR lower(coalesce(jobs.intelligence_json, '')) LIKE '%"geo_scope":"remote_us_only"%'
-        OR lower(coalesce(jobs.location, '')) LIKE '%us only%'
-        OR lower(coalesce(jobs.location, '')) LIKE '%united states only%'
-        OR lower(coalesce(jobs.description_snippet, '')) LIKE '%us only%'
-        OR lower(coalesce(jobs.description_snippet, '')) LIKE '%united states only%'
-        OR lower(coalesce(jobs.description_snippet, '')) LIKE '%authorized to work in the united states%'
-        OR lower(coalesce(jobs.description_snippet, '')) LIKE '%must reside in the us%'
-        OR lower(coalesce(jobs.description_snippet, '')) LIKE '%must be located in the us%'
-        OR lower(coalesce(jobs.location, '')) LIKE '%eu only%'
-        OR lower(coalesce(jobs.location, '')) LIKE '%europe only%'
-        OR lower(coalesce(jobs.description_snippet, '')) LIKE '%eu only%'
-        OR lower(coalesce(jobs.description_snippet, '')) LIKE '%europe only%'
-        OR lower(coalesce(jobs.description_snippet, '')) LIKE '%must reside in europe%'
       )`,
+    );
+    ftsExclusionClauses.push(
+      'location : "us only"',
+      'location : "united states only"',
+      'description_snippet : "us only"',
+      'description_snippet : "united states only"',
+      'description_snippet : "authorized to work in the united states"',
+      'description_snippet : "must reside in the us"',
+      'description_snippet : "must be located in the us"',
+      'location : "eu only"',
+      'location : "europe only"',
+      'description_snippet : "eu only"',
+      'description_snippet : "europe only"',
+      'description_snippet : "must reside in europe"',
     );
   }
 
@@ -882,7 +894,18 @@ export function buildJobsWhereConditions(
     conditions.push(sql`jobs.posted_at >= ${cutoff}`);
   }
 
-  if (options.excludeHiddenForUserId) {
+  if (options.hiddenJobIds !== undefined) {
+    if (options.hiddenJobIds.length > 0 && options.hiddenJobIds.length <= 40) {
+      conditions.push(notInArray(jobs.id, options.hiddenJobIds));
+    } else if (
+      options.hiddenJobIds.length > 40 &&
+      options.excludeHiddenForUserId
+    ) {
+      conditions.push(
+        sql`NOT EXISTS (SELECT 1 FROM user_job_states WHERE user_id = ${options.excludeHiddenForUserId} AND job_id = jobs.id AND state = 'hidden')`,
+      );
+    }
+  } else if (options.excludeHiddenForUserId) {
     conditions.push(
       sql`NOT EXISTS (SELECT 1 FROM user_job_states WHERE user_id = ${options.excludeHiddenForUserId} AND job_id = jobs.id AND state = 'hidden')`,
     );
@@ -891,10 +914,18 @@ export function buildJobsWhereConditions(
   if (!useInterests && input.excludeTags && input.excludeTags.length > 0) {
     const excludeQuery = sanitizeTagFtsQuery(input.excludeTags, "any");
     if (excludeQuery) {
-      conditions.push(
-        sql`jobs.rowid NOT IN (SELECT rowid FROM jobs_fts WHERE jobs_fts MATCH ${excludeQuery})`,
-      );
+      ftsExclusionClauses.push(excludeQuery);
     }
+  }
+
+  if (ftsExclusionClauses.length > 0) {
+    const combinedExclusion =
+      ftsExclusionClauses.length > 1
+        ? ftsExclusionClauses.map((clause) => `(${clause})`).join(" OR ")
+        : ftsExclusionClauses[0];
+    conditions.push(
+      sql`jobs.rowid NOT IN (SELECT rowid FROM jobs_fts WHERE jobs_fts MATCH ${combinedExclusion})`,
+    );
   }
 
   if (ftsQuery) {
@@ -902,6 +933,11 @@ export function buildJobsWhereConditions(
       sql`jobs.rowid IN (SELECT rowid FROM jobs_fts WHERE jobs_fts MATCH ${ftsQuery})`,
     );
   }
+
+  const hasHiddenFilter =
+    options.hiddenJobIds !== undefined
+      ? options.hiddenJobIds.length > 0
+      : Boolean(options.excludeHiddenForUserId);
 
   const isCompletelyUnfiltered =
     !input.q &&
@@ -921,7 +957,7 @@ export function buildJobsWhereConditions(
     !input.minSalary &&
     !input.source &&
     !input.sources?.length &&
-    !options.excludeHiddenForUserId &&
+    !hasHiddenFilter &&
     !useInterests &&
     (!input.excludeTags || input.excludeTags.length === 0) &&
     !input.eligibleCountry &&
@@ -936,7 +972,20 @@ export async function queryJobs(
   input: JobsQueryInput,
   options: JobsQueryOptions = {},
 ): Promise<JobPage> {
-  const { conditions, isCompletelyUnfiltered } = buildJobsWhereConditions(input, options);
+  const resolvedOptions =
+    options.excludeHiddenForUserId && options.hiddenJobIds === undefined
+      ? {
+          ...options,
+          hiddenJobIds: await getHiddenJobIdsForUser(
+            db,
+            options.excludeHiddenForUserId,
+          ),
+        }
+      : options;
+  const { conditions, isCompletelyUnfiltered } = buildJobsWhereConditions(
+    input,
+    resolvedOptions,
+  );
 
   const where = and(...conditions);
   const offset = (input.page - 1) * input.pageSize;
@@ -1009,7 +1058,17 @@ export async function queryJobs(
         .from(jobs)
         .where(where);
 
-  const [rowsResult, countRows] = await Promise.all([rowsQuery, countQuery]);
+  let rowsResult: unknown;
+  let countRows: unknown;
+  if (isCompletelyUnfiltered) {
+    [rowsResult, countRows] = await Promise.all([rowsQuery, countQuery]);
+  } else {
+    rowsResult = await rowsQuery;
+    const fetchedCount = Array.isArray(rowsResult) ? rowsResult.length : 0;
+    if (fetchedCount >= fetchLimit) {
+      countRows = await countQuery;
+    }
+  }
   const rows: JobRow[] = Array.isArray(rowsResult) ? rowsResult : [];
 
   const countRow = (Array.isArray(countRows) ? countRows[0] : undefined) as
@@ -1031,8 +1090,10 @@ export async function queryJobs(
     } else {
       total = 0;
     }
+  } else if (countRow !== undefined) {
+    total = Number(countRow.count ?? 0);
   } else {
-    total = Number(countRow?.count ?? 0);
+    total = 0;
   }
 
   let processedRows = rows;
@@ -1085,7 +1146,20 @@ export async function countJobs(
   input: JobsQueryInput,
   options: JobsQueryOptions = {},
 ): Promise<number> {
-  const { conditions, isCompletelyUnfiltered } = buildJobsWhereConditions(input, options);
+  const resolvedOptions =
+    options.excludeHiddenForUserId && options.hiddenJobIds === undefined
+      ? {
+          ...options,
+          hiddenJobIds: await getHiddenJobIdsForUser(
+            db,
+            options.excludeHiddenForUserId,
+          ),
+        }
+      : options;
+  const { conditions, isCompletelyUnfiltered } = buildJobsWhereConditions(
+    input,
+    resolvedOptions,
+  );
 
   const where = and(...conditions);
 
@@ -1367,6 +1441,7 @@ interface SourceAggregateRow {
   healthySources: number;
   failedSourcesCount: number;
   pendingSourcesCount: number;
+  activeJobsSum: number;
 }
 
 export async function getRadarTelemetry(
@@ -1375,16 +1450,22 @@ export async function getRadarTelemetry(
 ): Promise<RadarTelemetry> {
   const includeSources = options.includeSources ?? true;
 
-  const activeJobsPromise: Promise<number> =
+  const providedActiveJobsCount =
     typeof options.activeJobsCount === "number"
-      ? Promise.resolve(options.activeJobsCount)
-      : (async () => {
-          const rows = await db
-            .select({ count: sql<number>`count(*)` })
-            .from(jobs)
-            .where(eq(jobs.isActive, true));
-          return Number(rows[0]?.count ?? 0);
-        })();
+      ? options.activeJobsCount
+      : undefined;
+  const activeJobsPromise: Promise<number> =
+    providedActiveJobsCount !== undefined
+      ? Promise.resolve(providedActiveJobsCount)
+      : includeSources
+        ? (async () => {
+            const rows = await db
+              .select({ count: sql<number>`count(*)` })
+              .from(jobs)
+              .where(eq(jobs.isActive, true));
+            return Number(rows[0]?.count ?? 0);
+          })()
+        : Promise.resolve(0);
 
   const sourceQuery = includeSources
     ? db
@@ -1406,6 +1487,7 @@ export async function getRadarTelemetry(
           healthySources: sql<number>`coalesce(sum(case when ${sources.lastStatus} in ('ok', 'not_modified') then 1 else 0 end), 0)`,
           failedSourcesCount: sql<number>`coalesce(sum(case when ${sources.lastStatus} = 'error' then 1 else 0 end), 0)`,
           pendingSourcesCount: sql<number>`coalesce(sum(case when ${sources.lastStatus} = 'pending' then 1 else 0 end), 0)`,
+          activeJobsSum: sql<number>`coalesce(sum(${sources.activeCount}), 0)`,
         })
         .from(sources);
 
@@ -1429,11 +1511,28 @@ export async function getRadarTelemetry(
     )
     .orderBy(desc(ingestRuns.startedAt), desc(ingestRuns.id));
 
-  const [activeJobs, sourceResult, runResult] = await Promise.all([
+  const [liveActiveJobs, sourceResult, runResult] = await Promise.all([
     activeJobsPromise,
     sourceQuery,
     runQuery,
   ]);
+
+  let activeJobs = liveActiveJobs;
+  if (providedActiveJobsCount === undefined && !includeSources) {
+    const aggregateRow = (Array.isArray(sourceResult)
+      ? sourceResult[0]
+      : undefined) as { activeJobsSum?: number } | undefined;
+    const summedActiveJobs = Number(aggregateRow?.activeJobsSum ?? 0);
+    if (summedActiveJobs > 0) {
+      activeJobs = summedActiveJobs;
+    } else {
+      const fallbackRows = await db
+        .select({ count: sql<number>`count(*)` })
+        .from(jobs)
+        .where(eq(jobs.isActive, true));
+      activeJobs = Number(fallbackRows[0]?.count ?? 0);
+    }
+  }
 
   const runRows = Array.isArray(runResult) ? runResult : [];
   const lastRunRow = runRows[0];
@@ -1513,6 +1612,7 @@ export async function getRadarTelemetry(
     healthySources: 0,
     failedSourcesCount: 0,
     pendingSourcesCount: 0,
+    activeJobsSum: 0,
   };
 
   return {

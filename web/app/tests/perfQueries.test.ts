@@ -1,5 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { getDb, getRadarTelemetry, queryJobs, jobMatchesQueryFilter } from "../db/queries";
+import { and } from "drizzle-orm";
+import {
+  buildJobsWhereConditions,
+  getDb,
+  getHiddenJobIdsForUser,
+  getRadarTelemetry,
+  queryJobs,
+  jobMatchesQueryFilter,
+} from "../db/queries";
+import { jobs } from "../db/schema";
 import { formatSalary } from "../lib/format";
 import {
   emptyUserInterests,
@@ -446,5 +455,202 @@ describe("jobMatchesQueryFilter consistency & dedupe", () => {
     const ids = result.jobs.map((j) => j.id).sort();
     // All five companies dedupe to the same key "acme:backend engineer", so only one survives.
     expect(ids).toHaveLength(1);
+  });
+});
+
+describe("D1 row-read optimizations", () => {
+  let mock: D1Mock;
+  let env: Env;
+
+  beforeEach(() => {
+    mock = createD1Mock();
+    env = makeEnv(mock);
+  });
+
+  afterEach(() => {
+    mock.close();
+  });
+
+  function insertSimpleJob(id: string): void {
+    mock.raw
+      .prepare(
+        `INSERT INTO jobs (
+          id, content_hash, source, company, title, role_category, apply_url,
+          posted_at, first_seen_at, last_seen_at, is_active
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+      )
+      .run(
+        id,
+        `hash-${id}`,
+        "greenhouse",
+        `Company ${id}`,
+        "Backend Engineer",
+        "backend",
+        `https://example.com/apply/${id}`,
+        "2026-12-01T00:00:00.000Z",
+        "2026-12-01T00:00:00.000Z",
+        "2026-12-01T00:00:00.000Z",
+      );
+  }
+
+  it("pre-fetches hidden job ids once and uses IN/EXISTS fallback by count", async () => {
+    insertUser(mock, "user-1");
+    insertSimpleJob("job-hidden");
+    insertSimpleJob("job-visible");
+    mock.raw
+      .prepare(
+        `INSERT INTO user_job_states (user_id, job_id, state, updated_at)
+         VALUES (?, ?, ?, ?), (?, ?, ?, ?)`,
+      )
+      .run(
+        "user-1",
+        "job-hidden",
+        "hidden",
+        "2026-12-02T00:00:00.000Z",
+        "user-1",
+        "job-visible",
+        "saved",
+        "2026-12-02T00:00:00.000Z",
+      );
+
+    const db = getDb(env.DB);
+    expect(await getHiddenJobIdsForUser(db, "user-1")).toEqual(["job-hidden"]);
+
+    const before = mock.prepareCount();
+    const page = await queryJobs(db, parseJobsQuery(new URLSearchParams("")), {
+      excludeHiddenForUserId: "user-1",
+    });
+    const preparesUsed = mock.prepareCount() - before;
+
+    expect(page.jobs.map((job) => job.id)).toEqual(["job-visible"]);
+    expect(page.total).toBe(1);
+    // Hidden prefetch + rows query; filtered COUNT(*) is skipped.
+    expect(preparesUsed).toBe(2);
+
+    const emptyInput = parseJobsQuery(new URLSearchParams(""));
+    const zero = buildJobsWhereConditions(emptyInput, {
+      excludeHiddenForUserId: "user-1",
+      hiddenJobIds: [],
+    });
+    expect(zero.isCompletelyUnfiltered).toBe(true);
+    const zeroSql = db
+      .select({ id: jobs.id })
+      .from(jobs)
+      .where(and(...zero.conditions))
+      .toSQL();
+    expect(zeroSql.sql).not.toContain("user_job_states");
+    expect(zeroSql.sql.toLowerCase()).not.toContain("not in");
+
+    const small = buildJobsWhereConditions(emptyInput, {
+      excludeHiddenForUserId: "user-1",
+      hiddenJobIds: ["job-a", "job-b"],
+    });
+    const smallSql = db
+      .select({ id: jobs.id })
+      .from(jobs)
+      .where(and(...small.conditions))
+      .toSQL();
+    expect(smallSql.sql).toContain('"jobs"."id" not in');
+    expect(smallSql.params).toEqual([1, "job-a", "job-b"]);
+
+    const manyIds = Array.from({ length: 41 }, (_, index) => `job-${index}`);
+    const large = buildJobsWhereConditions(emptyInput, {
+      excludeHiddenForUserId: "user-1",
+      hiddenJobIds: manyIds,
+    });
+    const largeSql = db
+      .select({ id: jobs.id })
+      .from(jobs)
+      .where(and(...large.conditions))
+      .toSQL();
+    expect(largeSql.sql).toContain(
+      "NOT EXISTS (SELECT 1 FROM user_job_states WHERE user_id = ? AND job_id = jobs.id AND state = 'hidden')",
+    );
+    expect(largeSql.params).toEqual([1, "user-1"]);
+  });
+
+  it("combines all FTS5 NOT IN exclusions into one clause", async () => {
+    const db = getDb(env.DB);
+    const input = parseJobsQuery(
+      new URLSearchParams("roles=backend&exps=mid&regions=india&exclude_tags=python"),
+    );
+    const { conditions } = buildJobsWhereConditions(input, {});
+    const compiled = db
+      .select({ id: jobs.id })
+      .from(jobs)
+      .where(and(...conditions))
+      .toSQL();
+
+    const matches = compiled.sql.match(
+      /NOT IN \(SELECT rowid FROM jobs_fts WHERE jobs_fts MATCH/g,
+    );
+    expect(matches).toHaveLength(1);
+
+    const combined = compiled.params.find(
+      (param): param is string =>
+        typeof param === "string" && param.includes('location : "us only"'),
+    );
+    expect(combined).toBeDefined();
+    expect(combined).toContain('title : "counsel"');
+    expect(combined).toContain('title : "senior"');
+    expect(combined).toContain('tags_text : "python"');
+    expect(combined).toContain('description_snippet : "must reside in europe"');
+    expect(combined).toContain(") OR (");
+  });
+
+  it("trims India LIKE clauses and moves phrase exclusions to FTS5", async () => {
+    const db = getDb(env.DB);
+    const input = parseJobsQuery(new URLSearchParams("country=IN"));
+    const { conditions } = buildJobsWhereConditions(input, {});
+    const compiled = db
+      .select({ id: jobs.id })
+      .from(jobs)
+      .where(and(...conditions))
+      .toSQL();
+
+    expect(compiled.sql).toContain("LIKE '%remote_us_only%'");
+    expect(compiled.sql).toContain("LIKE '%remote_eu_only%'");
+    expect(compiled.sql).not.toContain('"geoscope":"remote_us_only"');
+    expect(compiled.sql).not.toContain('"geo_scope":"remote_us_only"');
+    expect(compiled.sql).not.toContain("jobs.location");
+    expect(compiled.sql).not.toContain("jobs.description_snippet");
+
+    const combined = compiled.params.find(
+      (param): param is string =>
+        typeof param === "string" && param.includes('location : "us only"'),
+    );
+    expect(combined).toBeDefined();
+    for (const phrase of [
+      'location : "us only"',
+      'location : "united states only"',
+      'description_snippet : "us only"',
+      'description_snippet : "united states only"',
+      'description_snippet : "authorized to work in the united states"',
+      'description_snippet : "must reside in the us"',
+      'description_snippet : "must be located in the us"',
+      'location : "eu only"',
+      'location : "europe only"',
+      'description_snippet : "eu only"',
+      'description_snippet : "europe only"',
+      'description_snippet : "must reside in europe"',
+    ]) {
+      expect(combined).toContain(phrase);
+    }
+  });
+
+  it("skips filtered COUNT(*) when fetched rows are below fetchLimit", async () => {
+    insertSimpleJob("job-1");
+    insertSimpleJob("job-2");
+    const db = getDb(env.DB);
+    const before = mock.prepareCount();
+    const page = await queryJobs(
+      db,
+      parseJobsQuery(new URLSearchParams("role=backend")),
+    );
+    const preparesUsed = mock.prepareCount() - before;
+
+    expect(page.total).toBe(2);
+    expect(page.jobs).toHaveLength(2);
+    expect(preparesUsed).toBe(1);
   });
 });

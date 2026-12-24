@@ -22,6 +22,7 @@ export interface D1Mock {
   d1: D1Database;
   raw: DatabaseSync;
   prepareCount: () => number;
+  preparedSqls: string[];
   batchSizes: number[];
   close: () => void;
 }
@@ -101,10 +102,12 @@ export function createD1Mock(): D1Mock {
   }
 
   const counter = { value: 0 };
+  const preparedSqls: string[] = [];
   const batchSizes: number[] = [];
 
   const d1 = {
     prepare(sql: string) {
+      preparedSqls.push(sql);
       return new MockPreparedStatement(raw, sql, [], counter);
     },
     async batch(statements: MockPreparedStatement[]) {
@@ -143,6 +146,7 @@ export function createD1Mock(): D1Mock {
     d1,
     raw,
     prepareCount: () => counter.value,
+    preparedSqls,
     batchSizes,
     close: () => raw.close(),
   };
