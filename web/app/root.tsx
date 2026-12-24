@@ -12,6 +12,10 @@ import "./app.css";
 
 const THEME_INIT_SCRIPT = `(function(){try{var t=localStorage.getItem("jobot.theme.v1");if(t!=="light"&&t!=="dark"){t="dark";}var r=document.documentElement;r.classList.toggle("light",t==="light");r.dataset.theme=t;}catch(e){}})();`;
 
+export function meta() {
+  return [{ title: "Jobot" }];
+}
+
 export function Layout({ children }: { children: ReactNode }) {
   return (
     <html lang="en" suppressHydrationWarning>
@@ -19,6 +23,8 @@ export function Layout({ children }: { children: ReactNode }) {
         <meta charSet="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
         <meta name="color-scheme" content="dark light" />
+        <meta name="theme-color" content="#0d111a" />
+        <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
         <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
         <Meta />
         <Links />
