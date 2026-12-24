@@ -4,7 +4,7 @@
 interface __BaseEnv_Env {
 	DB: D1Database;
 	ASSETS: Fetcher;
-	GITHUB_OWNER: "lowky-shadow";
+	GITHUB_OWNER: "lowkeyshadow";
 	GITHUB_REPO: "jobot";
 	GITHUB_WORKFLOW: "scrape.yml";
 	GITHUB_REF: "main";

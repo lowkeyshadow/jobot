@@ -9,7 +9,7 @@
 - **Remote-First Priority**: `remote` jobs always sort at the top by default (`remote` -> `hybrid` -> `unknown` -> `onsite`, newest-first within each tier).
 
 ## Infra & Repo
-- **GitHub**: `git@github.com:lowky-shadow/jobot.git` (`main` branch, `--object-format=sha256`).
+- **GitHub**: `https://github.com/lowkeyshadow/jobot.git` (`main` branch, `--object-format=sha256`).
 - **Cloudflare D1**: `jobot-db` (`4924e38d-87ab-4e65-accd-c29ab992330b`, region `APAC`).
 
 ## Commands

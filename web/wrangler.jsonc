@@ -15,7 +15,7 @@
     "crons": ["15 20 * * *"]
   },
   "vars": {
-    "GITHUB_OWNER": "lowky-shadow",
+    "GITHUB_OWNER": "lowkeyshadow",
     "GITHUB_REPO": "jobot",
     "GITHUB_WORKFLOW": "scrape.yml",
     "GITHUB_REF": "main",
