@@ -1,11 +1,12 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { JobRow } from "../db/schema";
-import { parseJobIntelligence } from "../db/queries";
+import { parseJobIntelligence } from "../lib/jobIntel";
 import {
   formatExperienceLabel,
   formatRelativeTime,
   formatSalary,
   formatUtcDate,
+  safeHttpUrl,
   sanitizeHtml,
 } from "../lib/format";
 import type { CandidateProfile, JobMatchScore } from "../lib/matching";
@@ -81,6 +82,45 @@ const GEO_SCOPE_PILL_LABELS: Record<string, string> = {
   remote_country_restricted: "Country restricted",
   remote_unknown: "Remote · Geo unconfirmed",
 };
+
+const SOURCE_LABELS: Record<string, string> = {
+  yc: "YC",
+  hn: "Hacker News",
+  wwr: "We Work Remotely",
+  remoteok: "Remote OK",
+  simplify_newgrad: "Simplify New Grad",
+  simplify_internships: "Simplify Internships",
+  speedyapply: "SpeedyApply",
+  vanshb: "Vanshb",
+  cryptocurrencyjobs: "Cryptocurrency Jobs",
+  cryptojobslist: "CryptoJobsList",
+  workingnomads: "Working Nomads",
+  japandev: "Japan Dev",
+  web3career: "Web3.career",
+};
+
+function formatSourceLabel(source: string): string {
+  const key = source.trim().toLowerCase();
+  if (SOURCE_LABELS[key]) {
+    return SOURCE_LABELS[key];
+  }
+  return key
+    .split(/[_-]+/)
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(" ");
+}
+
+function toDateInputValue(value: string | null | undefined): string {
+  if (!value) {
+    return "";
+  }
+  const trimmed = value.trim();
+  if (/^\d{4}-\d{2}-\d{2}/.test(trimmed)) {
+    return trimmed.slice(0, 10);
+  }
+  return "";
+}
 
 function geoScopePillLabel(geoScope: string | null): string | null {
   if (!geoScope) {
@@ -176,6 +216,10 @@ export function JobDetailInspector({
   }, [job, intelligence]);
 
   const [r2Description, setR2Description] = useState<string | null>(null);
+  const [descriptionLoading, setDescriptionLoading] = useState(false);
+  const [descriptionError, setDescriptionError] = useState<string | null>(null);
+  const [copiedState, setCopiedState] = useState<"idle" | "copied" | "error">("idle");
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [pipelineError, setPipelineError] = useState<string | null>(null);
   const [pipelineStatus, setPipelineStatus] = useState<string | null>(null);
   const [savingStage, setSavingStage] = useState(false);
@@ -202,12 +246,31 @@ export function JobDetailInspector({
     setResumeAnalysis(null);
     setResumeError(null);
     setResumeLoading(false);
+    setCopiedState("idle");
+  }, [job?.id]);
+
+  useEffect(() => {
     setRecruiterName(application?.recruiterName ?? "");
     setRecruiterContact(application?.recruiterContact ?? "");
-    setFollowUpAt(application?.followUpAt ?? "");
+    setFollowUpAt(toDateInputValue(application?.followUpAt));
     setNotes(application?.notes ?? "");
     setRejectionReason(application?.rejectionReason ?? "");
-  }, [job?.id]);
+  }, [
+    job?.id,
+    application?.recruiterName,
+    application?.recruiterContact,
+    application?.followUpAt,
+    application?.notes,
+    application?.rejectionReason,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) {
+        clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   const r2DescriptionHtml = useMemo(
     () => (r2Description ? sanitizeHtml(r2Description) : ""),
@@ -223,15 +286,21 @@ export function JobDetailInspector({
   useEffect(() => {
     if (!descriptionFetchId) {
       setR2Description(null);
+      setDescriptionLoading(false);
+      setDescriptionError(null);
       return;
     }
     let cancelled = false;
     const cached = descriptionCache.get(descriptionFetchId);
     if (cached !== undefined) {
       setR2Description(cached);
+      setDescriptionLoading(false);
+      setDescriptionError(null);
       return;
     }
     setR2Description(null);
+    setDescriptionLoading(true);
+    setDescriptionError(null);
     fetch(
       `/api/job-description?id=${encodeURIComponent(descriptionFetchId)}`,
     )
@@ -248,10 +317,13 @@ export function JobDetailInspector({
         const descriptionHtml = data.description_html;
         descriptionCache.set(descriptionFetchId, descriptionHtml);
         setR2Description(descriptionHtml);
+        setDescriptionLoading(false);
       })
       .catch(() => {
         if (!cancelled) {
           setR2Description(null);
+          setDescriptionLoading(false);
+          setDescriptionError("Could not load full description. Showing summary.");
         }
       });
     return () => {
@@ -405,9 +477,35 @@ export function JobDetailInspector({
     }
   };
 
+  const safeApplyUrl = job ? safeHttpUrl(job.applyUrl) : null;
   const attributionUrl = job
-    ? job.sourceUrl || job.applyUrl
-    : undefined;
+    ? safeHttpUrl(job.sourceUrl) ?? safeApplyUrl
+    : null;
+  const sourceLabel = job ? formatSourceLabel(job.source) : "";
+
+  const copyJobLink = async () => {
+    if (!job || typeof window === "undefined") {
+      return;
+    }
+    const url = new URL(window.location.href);
+    url.searchParams.set("job", job.id);
+    const shareUrl = url.toString();
+    try {
+      if (!navigator.clipboard?.writeText) {
+        throw new Error("clipboard_unavailable");
+      }
+      await navigator.clipboard.writeText(shareUrl);
+      setCopiedState("copied");
+    } catch {
+      setCopiedState("error");
+    }
+    if (copyTimerRef.current) {
+      clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = setTimeout(() => {
+      setCopiedState("idle");
+    }, 1500);
+  };
 
   return (
     <>
@@ -421,22 +519,25 @@ export function JobDetailInspector({
 
       <aside
         aria-label="Job detail inspector"
-        className={`fixed inset-y-0 right-0 z-50 flex w-full max-w-md flex-col border-l border-hairline bg-surface-1 transition-transform duration-200 lg:sticky lg:top-[49px] lg:z-0 lg:grid lg:h-[calc(100vh-49px)] lg:w-auto lg:max-w-none lg:translate-x-0 lg:grid-rows-[auto_minmax(0,1fr)] lg:overflow-hidden lg:rounded-lg lg:border ${
-          open ? "translate-x-0" : "translate-x-full"
+        aria-hidden={!open}
+        className={`fixed inset-y-0 right-0 z-50 flex w-full max-w-md flex-col border-l border-hairline bg-surface-1 transition-transform duration-200 lg:sticky lg:top-[var(--header-h,49px)] lg:z-0 lg:grid lg:h-[calc(100vh-var(--header-h,49px))] lg:w-auto lg:max-w-none lg:translate-x-0 lg:grid-rows-[auto_minmax(0,1fr)] lg:overflow-hidden lg:rounded-lg lg:border ${
+          open ? "translate-x-0 visible" : "translate-x-full invisible lg:visible"
         }`}
       >
         <div className="flex items-center justify-between gap-2 border-b border-hairline px-3 py-2">
           <span className="font-mono text-[10px] uppercase tracking-[0.2em] text-muted">
             Inspector
           </span>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close inspector"
-            className="flex h-6 items-center rounded border border-hairline bg-surface-1 px-2 font-mono text-[10px] text-muted hover:text-heading lg:hidden"
-          >
-            Esc
-          </button>
+          {open || job ? (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close inspector"
+              className="flex h-6 items-center rounded border border-hairline bg-surface-1 px-2 font-mono text-[10px] text-muted hover:text-heading"
+            >
+              Esc
+            </button>
+          ) : null}
         </div>
 
         {!job ? (
@@ -582,36 +683,65 @@ export function JobDetailInspector({
             })()}
 
             <div className="mt-3 flex flex-wrap items-center gap-2">
-              <a
-                href={job.applyUrl}
-                target="_blank"
-                rel="noreferrer noopener"
-                className="inline-flex h-8 items-center rounded-md border border-accent bg-accent-soft px-3 text-sm font-medium text-accent hover:bg-accent hover:text-accent-fg"
-              >
-                Apply on {job.source} ↗
-              </a>
+              {safeApplyUrl ? (
+                <a
+                  href={safeApplyUrl}
+                  target="_blank"
+                  rel="noreferrer noopener"
+                  className="inline-flex h-8 items-center gap-1.5 rounded-md border border-accent bg-accent-soft px-3 text-sm font-medium text-accent hover:bg-accent hover:text-accent-fg"
+                >
+                  <span>Apply on {sourceLabel} ↗</span>
+                  <kbd className="rounded border border-hairline bg-surface-1 px-1 font-mono text-[10px] text-body">
+                    o
+                  </kbd>
+                </a>
+              ) : (
+                <span
+                  aria-disabled="true"
+                  className="inline-flex h-8 items-center rounded-md border border-hairline bg-surface-2 px-3 text-sm text-muted opacity-60"
+                >
+                  Apply link unavailable
+                </span>
+              )}
               <button
                 type="button"
                 onClick={() => onToggleSave(job.id)}
                 aria-pressed={saved}
-                className="inline-flex h-8 items-center rounded-md border border-hairline bg-surface-1 px-2.5 font-mono text-[11px] text-heading hover:bg-surface-hover"
+                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-hairline bg-surface-1 px-2.5 font-mono text-[11px] text-heading hover:bg-surface-hover"
               >
-                {saved ? "Unsave" : "Save"}
+                <span>{saved ? "Unsave" : "Save"}</span>
+                <kbd className="rounded border border-hairline bg-surface-2 px-1 text-[10px] text-muted">
+                  s
+                </kbd>
               </button>
               <button
                 type="button"
                 onClick={() => onToggleHide(job.id)}
                 aria-pressed={hidden}
+                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-hairline bg-surface-1 px-2.5 font-mono text-[11px] text-heading hover:bg-surface-hover"
+              >
+                <span>{hidden ? "Unhide" : "Hide"}</span>
+                <kbd className="rounded border border-hairline bg-surface-2 px-1 text-[10px] text-muted">
+                  h
+                </kbd>
+              </button>
+              <button
+                type="button"
+                onClick={() => void copyJobLink()}
                 className="inline-flex h-8 items-center rounded-md border border-hairline bg-surface-1 px-2.5 font-mono text-[11px] text-heading hover:bg-surface-hover"
               >
-                {hidden ? "Unhide" : "Hide"}
+                {copiedState === "copied"
+                  ? "Copied"
+                  : copiedState === "error"
+                    ? "Copy failed"
+                    : "Copy link"}
               </button>
             </div>
 
             {matchScore ? (
               <section className="mt-4 rounded-md border border-hairline bg-surface p-3">
                 <h3 className="font-mono text-[10px] uppercase tracking-[0.2em] text-muted">
-                  Explainable Match Breakdown
+                  Match
                 </h3>
                 <div className="mt-2 grid grid-cols-2 gap-1.5 font-mono text-[11px] sm:grid-cols-5">
                   <div className="rounded border border-hairline bg-surface-2 px-2 py-1">
@@ -789,7 +919,7 @@ export function JobDetailInspector({
             {signedIn ? (
               <section className="mt-4 rounded-md border border-hairline bg-surface p-3">
                 <h3 className="font-mono text-[10px] uppercase tracking-[0.2em] text-muted">
-                  Application Pipeline Controls
+                  Pipeline
                 </h3>
                 <div className="mt-2 flex flex-wrap items-center gap-2">
                   <label className="flex items-center gap-1 text-[11px] text-muted">
@@ -865,11 +995,10 @@ export function JobDetailInspector({
                       Follow-up
                     </span>
                     <input
-                      type="text"
+                      type="date"
                       aria-label="Follow-up date"
                       value={followUpAt}
                       onChange={(event) => setFollowUpAt(event.target.value)}
-                      placeholder="YYYY-MM-DD"
                       className="h-7 w-full rounded-md border border-hairline bg-surface-2 px-2 text-xs text-heading outline-none placeholder:text-muted focus:border-accent"
                     />
                   </label>
@@ -939,7 +1068,7 @@ export function JobDetailInspector({
             {signedIn ? (
               <section className="mt-4 rounded-md border border-hairline bg-surface p-3">
                 <h3 className="font-mono text-[10px] uppercase tracking-[0.2em] text-muted">
-                  Feedback Chips
+                  Feedback
                 </h3>
                 <div className="mt-2 flex flex-wrap gap-1">
                   {FEEDBACK_OPTIONS.map((option) => {
@@ -979,7 +1108,7 @@ export function JobDetailInspector({
               <section className="mt-4 rounded-md border border-hairline bg-surface p-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h3 className="font-mono text-[10px] uppercase tracking-[0.2em] text-muted">
-                    Resume-to-Job Analysis
+                    Resume fit
                   </h3>
                   <button
                     type="button"
@@ -1114,15 +1243,33 @@ export function JobDetailInspector({
               <h3 className="font-mono text-[10px] uppercase tracking-[0.2em] text-muted">
                 Description
               </h3>
-              {effectiveDescription ? (
+              {descriptionLoading ? (
+                <div
+                  role="status"
+                  aria-label="Loading full description"
+                  className="mt-2 space-y-2"
+                >
+                  <div className="h-3 w-11/12 animate-pulse rounded bg-surface-2" />
+                  <div className="h-3 w-full animate-pulse rounded bg-surface-2" />
+                  <div className="h-3 w-4/5 animate-pulse rounded bg-surface-2" />
+                  <div className="h-3 w-3/4 animate-pulse rounded bg-surface-2" />
+                </div>
+              ) : effectiveDescription ? (
                 <div
                   className="mt-2 space-y-2 text-sm leading-relaxed text-body [&_a]:text-accent [&_a]:underline [&_a]:underline-offset-2 [&_blockquote]:border-l [&_blockquote]:border-hairline-strong [&_blockquote]:pl-3 [&_blockquote]:text-muted [&_code]:rounded [&_code]:bg-surface-2 [&_code]:px-1 [&_code]:font-mono [&_h1]:text-base [&_h1]:font-semibold [&_h1]:text-heading [&_h2]:text-sm [&_h2]:font-semibold [&_h2]:text-heading [&_h3]:text-sm [&_h3]:font-semibold [&_h3]:text-heading [&_li]:mb-1 [&_ol]:list-decimal [&_ol]:pl-4 [&_p]:mb-2 [&_pre]:overflow-x-auto [&_pre]:rounded [&_pre]:bg-surface-2 [&_pre]:p-2 [&_pre]:font-mono [&_ul]:list-disc [&_ul]:pl-4"
                   dangerouslySetInnerHTML={{ __html: effectiveDescription }}
                 />
               ) : (
-                <p className="mt-2 text-sm leading-relaxed text-body">
-                  {job.descriptionSnippet || "No description provided."}
-                </p>
+                <div className="mt-2 space-y-1.5">
+                  {descriptionError ? (
+                    <p className="font-mono text-[11px] text-warn">
+                      {descriptionError}
+                    </p>
+                  ) : null}
+                  <p className="text-sm leading-relaxed text-body">
+                    {job.descriptionSnippet || "No description provided."}
+                  </p>
+                </div>
               )}
             </div>
 
@@ -1140,14 +1287,20 @@ export function JobDetailInspector({
             ) : null}
 
             <div className="mt-3 border-t border-hairline pt-2 text-[11px] text-muted">
-              <a
-                href={attributionUrl}
-                target="_blank"
-                rel="noreferrer noopener"
-                className="font-mono text-muted underline underline-offset-2 hover:text-accent"
-              >
-                Source attribution: {job.source} ↗
-              </a>
+              {attributionUrl ? (
+                <a
+                  href={attributionUrl}
+                  target="_blank"
+                  rel="noreferrer noopener"
+                  className="font-mono text-muted underline underline-offset-2 hover:text-accent"
+                >
+                  Source: {sourceLabel} ↗
+                </a>
+              ) : (
+                <span className="font-mono text-muted">
+                  Source: {sourceLabel}
+                </span>
+              )}
             </div>
           </div>
         )}

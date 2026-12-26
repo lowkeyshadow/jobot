@@ -130,8 +130,19 @@ export function FilterBar({
   const [drawerExcludeTags, setDrawerExcludeTags] = useState<string[]>(
     filters.excludeTags ?? [],
   );
+  const [searchValue, setSearchValue] = useState(filters.q);
+  const [searchFocused, setSearchFocused] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
+
+  const hasMultiRoles = Boolean(filters.roles && filters.roles.length > 1);
+  const hasMultiRegions = Boolean(filters.regions && filters.regions.length > 1);
+  const hasMultiExps = Boolean(filters.exps && filters.exps.length > 1);
+  const hasMultiModes = Boolean(filters.modes && filters.modes.length > 1);
+
+  useEffect(() => {
+    setSearchValue(filters.q);
+  }, [filters.q]);
 
   const tagsKey = filters.tags.join(",");
   const excludeKey = (filters.excludeTags ?? []).join(",");
@@ -296,6 +307,170 @@ export function FilterBar({
 
   const extraIncludeTags = selectedTags.filter((tag) => !QUICK_TAG_SET.has(tag));
 
+  const activeChips = useMemo(() => {
+    const chips: Array<{ key: string; label: string; removeLabel: string; onRemove: () => void }> = [];
+    if (hasMultiModes) {
+      for (const mode of filters.modes ?? []) {
+        chips.push({
+          key: `mode:${mode}`,
+          label: `Mode: ${MODE_LABELS[mode] ?? mode}`,
+          removeLabel: `Remove mode ${MODE_LABELS[mode] ?? mode}`,
+          onRemove: () => {
+            const next = (filters.modes ?? []).filter((entry) => entry !== mode);
+            navigateWithFilters({
+              ...filters,
+              mode: next.length === 1 ? next[0] : "",
+              modes: next.length > 1 ? next : undefined,
+            });
+          },
+        });
+      }
+    }
+    if (hasMultiRoles) {
+      for (const role of filters.roles ?? []) {
+        chips.push({
+          key: `role:${role}`,
+          label: `Role: ${ROLE_LABELS[role] ?? role}`,
+          removeLabel: `Remove role ${ROLE_LABELS[role] ?? role}`,
+          onRemove: () => {
+            const next = (filters.roles ?? []).filter((entry) => entry !== role);
+            navigateWithFilters({
+              ...filters,
+              role: next.length === 1 ? next[0] : "",
+              roles: next.length > 1 ? next : undefined,
+            });
+          },
+        });
+      }
+    }
+    if (hasMultiRegions) {
+      for (const region of filters.regions ?? []) {
+        chips.push({
+          key: `region:${region}`,
+          label: `Region: ${REGION_LABELS[region] ?? region}`,
+          removeLabel: `Remove region ${REGION_LABELS[region] ?? region}`,
+          onRemove: () => {
+            const next = (filters.regions ?? []).filter((entry) => entry !== region);
+            navigateWithFilters({
+              ...filters,
+              region: next.length === 1 ? next[0] : "",
+              regions: next.length > 1 ? next : undefined,
+            });
+          },
+        });
+      }
+    }
+    if (hasMultiExps) {
+      for (const exp of filters.exps ?? []) {
+        chips.push({
+          key: `exp:${exp}`,
+          label: `Exp: ${EXPERIENCE_LABELS[exp] ?? exp}`,
+          removeLabel: `Remove experience ${EXPERIENCE_LABELS[exp] ?? exp}`,
+          onRemove: () => {
+            const next = (filters.exps ?? []).filter((entry) => entry !== exp);
+            navigateWithFilters({
+              ...filters,
+              exp: next.length === 1 ? next[0] : "",
+              exps: next.length > 1 ? next : undefined,
+            });
+          },
+        });
+      }
+    }
+    for (const source of filters.sources ?? []) {
+      chips.push({
+        key: `source:${source}`,
+        label: `Source: ${source}`,
+        removeLabel: `Remove source ${source}`,
+        onRemove: () => {
+          const next = (filters.sources ?? []).filter((entry) => entry !== source);
+          navigateWithFilters({
+            ...filters,
+            sources: next.length > 0 ? next : undefined,
+          });
+        },
+      });
+    }
+    if (filters.minSalary != null && filters.minSalary > 0) {
+      chips.push({
+        key: "minSalary",
+        label: `Min salary: $${filters.minSalary.toLocaleString("en-US")}`,
+        removeLabel: "Remove minimum salary",
+        onRemove: () => navigateWithFilters({ ...filters, minSalary: undefined }),
+      });
+    }
+    for (const query of filters.queries ?? []) {
+      chips.push({
+        key: `query:${query}`,
+        label: `Query: ${query}`,
+        removeLabel: `Remove query ${query}`,
+        onRemove: () => {
+          const next = (filters.queries ?? []).filter((entry) => entry !== query);
+          navigateWithFilters({ ...filters, queries: next });
+        },
+      });
+    }
+    for (const loc of filters.locations ?? []) {
+      chips.push({
+        key: `location:${loc}`,
+        label: `Location: ${loc}`,
+        removeLabel: `Remove location ${loc}`,
+        onRemove: () => {
+          const next = (filters.locations ?? []).filter((entry) => entry !== loc);
+          navigateWithFilters({ ...filters, locations: next });
+        },
+      });
+    }
+    if (filters.minMatchScore != null && filters.minMatchScore > 0) {
+      chips.push({
+        key: "minMatchScore",
+        label: `Min match: ${filters.minMatchScore}%`,
+        removeLabel: "Remove minimum match score",
+        onRemove: () => navigateWithFilters({ ...filters, minMatchScore: undefined }),
+      });
+    }
+    if (filters.eligibleCountry) {
+      chips.push({
+        key: "country",
+        label: `Country: ${filters.eligibleCountry}`,
+        removeLabel: `Remove country ${filters.eligibleCountry}`,
+        onRemove: () => navigateWithFilters({ ...filters, eligibleCountry: undefined }),
+      });
+    }
+    if (filters.geoMode) {
+      chips.push({
+        key: "geoMode",
+        label: `Geo: ${filters.geoMode === "confirmed" ? "Confirmed" : "Include uncertain"}`,
+        removeLabel: "Remove geo mode",
+        onRemove: () => navigateWithFilters({ ...filters, geoMode: undefined }),
+      });
+    }
+    for (const term of filters.excludeTerms ?? []) {
+      chips.push({
+        key: `excludeTerm:${term}`,
+        label: `Exclude: ${term}`,
+        removeLabel: `Remove excluded term ${term}`,
+        onRemove: () => {
+          const next = (filters.excludeTerms ?? []).filter((entry) => entry !== term);
+          navigateWithFilters({
+            ...filters,
+            excludeTerms: next.length > 0 ? next : undefined,
+          });
+        },
+      });
+    }
+    return chips;
+  }, [
+    filters,
+    hasMultiExps,
+    hasMultiModes,
+    hasMultiRegions,
+    hasMultiRoles,
+    navigateWithFilters,
+  ]);
+
+  const showSearchHints = !searchFocused && searchValue.length === 0;
+
   return (
     <>
       <Form
@@ -316,18 +491,31 @@ export function FilterBar({
             type="search"
             name="q"
             defaultValue={filters.q}
+            onChange={(event) => setSearchValue(event.target.value)}
+            onFocus={() => setSearchFocused(true)}
+            onBlur={() => setSearchFocused(false)}
             placeholder="Search title, company, tags, description…"
             autoComplete="off"
             className="h-8 w-full rounded-md border border-hairline bg-surface-1 pl-2.5 pr-16 text-sm text-heading outline-none placeholder:text-muted focus:border-accent"
           />
-          <span className="pointer-events-none absolute inset-y-0 right-2 flex items-center gap-1 font-mono text-[10px] text-muted">
-            <kbd className="rounded border border-hairline bg-surface-2 px-1">
-              /
-            </kbd>
-            <kbd className="rounded border border-hairline bg-surface-2 px-1">
-              ⌘K
-            </kbd>
-          </span>
+          {showSearchHints ? (
+            <span className="pointer-events-none absolute inset-y-0 right-2 flex items-center gap-1 font-mono text-[10px] text-muted">
+              <kbd className="rounded border border-hairline bg-surface-2 px-1">
+                /
+              </kbd>
+              <kbd className="rounded border border-hairline bg-surface-2 px-1">
+                ⌘K
+              </kbd>
+            </span>
+          ) : (
+            <button
+              type="submit"
+              aria-label="Submit search"
+              className="absolute inset-y-1 right-1 inline-flex items-center rounded border border-hairline bg-surface-2 px-1.5 font-mono text-[10px] text-heading hover:bg-surface-hover"
+            >
+              ↵
+            </button>
+          )}
         </div>
 
         <label className="cursor-pointer">
@@ -425,17 +613,22 @@ export function FilterBar({
 
         <label className="flex items-center gap-1">
           <span className="font-mono text-[10px] uppercase tracking-wide text-muted">
-            Role{filters.roles && filters.roles.length > 1 ? ` (${filters.roles.length})` : ""}
+            Role
           </span>
           <select
             name="role"
-            defaultValue={filters.role}
+            defaultValue={hasMultiRoles ? "__multi__" : filters.role}
             onChange={() => {
               if (rolesInputRef.current) rolesInputRef.current.value = "";
               submit();
             }}
             className={fieldClass}
           >
+            {hasMultiRoles ? (
+              <option value="__multi__" disabled>
+                Multiple ({filters.roles!.length})
+              </option>
+            ) : null}
             <option value="">Any</option>
             {ROLE_CATEGORIES.map((role) => (
               <option key={role} value={role}>
@@ -447,17 +640,22 @@ export function FilterBar({
 
         <label className="flex items-center gap-1">
           <span className="font-mono text-[10px] uppercase tracking-wide text-muted">
-            Region{filters.regions && filters.regions.length > 1 ? ` (${filters.regions.length})` : ""}
+            Region
           </span>
           <select
             name="region"
-            defaultValue={filters.region}
+            defaultValue={hasMultiRegions ? "__multi__" : filters.region}
             onChange={() => {
               if (regionsInputRef.current) regionsInputRef.current.value = "";
               submit();
             }}
             className={fieldClass}
           >
+            {hasMultiRegions ? (
+              <option value="__multi__" disabled>
+                Multiple ({filters.regions!.length})
+              </option>
+            ) : null}
             <option value="">Any</option>
             {REGIONS.map((region) => (
               <option key={region} value={region}>
@@ -469,18 +667,23 @@ export function FilterBar({
 
         <label className="flex items-center gap-1">
           <span className="font-mono text-[10px] uppercase tracking-wide text-muted">
-            Exp{filters.exps && filters.exps.length > 1 ? ` (${filters.exps.length})` : ""}
+            Exp
           </span>
           <select
             name="exp"
             aria-label="Experience"
-            defaultValue={filters.exp}
+            defaultValue={hasMultiExps ? "__multi__" : filters.exp}
             onChange={() => {
               if (expsInputRef.current) expsInputRef.current.value = "";
               submit();
             }}
             className={fieldClass}
           >
+            {hasMultiExps ? (
+              <option value="__multi__" disabled>
+                Multiple ({filters.exps!.length})
+              </option>
+            ) : null}
             <option value="">Any experience</option>
             {EXP_FILTERS.map((exp) => (
               <option key={exp} value={exp}>
@@ -491,10 +694,34 @@ export function FilterBar({
         </label>
       </div>
 
+      {activeChips.length > 0 ? (
+        <div
+          aria-label="Active filters"
+          className="flex flex-wrap items-center gap-1.5"
+        >
+          {activeChips.map((chip) => (
+            <span
+              key={chip.key}
+              className="inline-flex items-center gap-1 rounded border border-accent bg-accent-soft px-2 py-0.5 font-mono text-[11px] text-accent"
+            >
+              <span>{chip.label}</span>
+              <button
+                type="button"
+                onClick={chip.onRemove}
+                aria-label={chip.removeLabel}
+                className="ml-0.5 flex h-4 w-4 items-center justify-center rounded border border-hairline bg-surface text-[10px] text-muted hover:bg-surface-hover hover:text-heading"
+              >
+                ×
+              </button>
+            </span>
+          ))}
+        </div>
+      ) : null}
+
       {parsedQuery ? <ParsedQuerySummary parsedQuery={parsedQuery} /> : null}
 
       {useInterests && interestSummary ? (
-        <div className="flex w-full flex-wrap items-center gap-2 border border-hairline bg-surface-1 px-2 py-1.5 font-mono text-[11px] text-muted">
+        <div className="flex w-full flex-wrap items-center gap-2 rounded-md border border-hairline bg-surface-1 px-2 py-1.5 font-mono text-[11px] text-muted">
           <span>Active interests: {interestSummary}</span>
           <Link
             to="/profile#interests"
@@ -560,23 +787,37 @@ export function FilterBar({
             { value: "best_match", label: "Best Match" },
             { value: "newest", label: "Newest" },
             { value: "salary_desc", label: "Top Salary" },
-          ].map(({ value, label }) => (
-            <label key={value} className="cursor-pointer">
-              <input
-                type="radio"
-                name="sort"
-                value={value}
-                defaultChecked={sort === value}
-                onChange={submit}
-                className="peer sr-only"
-              />
-              <span
-                className={`${pillClass} ${pillIdle} peer-checked:border-accent peer-checked:bg-accent-soft peer-checked:text-accent`}
+          ].map(({ value, label }) => {
+            const disabled = value === "best_match" && !signedIn;
+            return (
+              <label
+                key={value}
+                title={
+                  disabled
+                    ? "Sign in to rank jobs by Best Match against your profile"
+                    : undefined
+                }
+                className={disabled ? "cursor-not-allowed" : "cursor-pointer"}
               >
-                {label}
-              </span>
-            </label>
-          ))}
+                <input
+                  type="radio"
+                  name="sort"
+                  value={value}
+                  disabled={disabled}
+                  defaultChecked={sort === value}
+                  onChange={submit}
+                  className="peer sr-only"
+                />
+                <span
+                  className={`${pillClass} ${pillIdle} ${
+                    disabled ? "opacity-50" : ""
+                  } peer-checked:border-accent peer-checked:bg-accent-soft peer-checked:text-accent`}
+                >
+                  {label}
+                </span>
+              </label>
+            );
+          })}
         </div>
 
         <label className="flex cursor-pointer items-center gap-1.5">
@@ -628,7 +869,7 @@ export function FilterBar({
                 type="button"
                 onClick={() => toggleTag(tag)}
                 className="ml-1 flex h-4 w-4 items-center justify-center rounded border border-hairline bg-surface text-[10px] text-muted hover:bg-surface-hover"
-                aria-label="Remove"
+                aria-label={`Remove ${tag}`}
               >
                 ×
               </button>
@@ -644,7 +885,7 @@ export function FilterBar({
                 type="button"
                 onClick={() => removeDrawerExcludeTag(tag)}
                 className="ml-1 flex h-4 w-4 items-center justify-center rounded border border-hairline bg-surface text-[10px] text-muted hover:bg-surface-hover"
-                aria-label="Remove"
+                aria-label={`Remove exclusion ${tag}`}
               >
                 ×
               </button>
@@ -752,12 +993,6 @@ export function FilterBar({
             ) : null}
           </button>
           {showReset ? <ResetFiltersButton /> : null}
-          <button
-            type="submit"
-            className="h-7 rounded-md border border-hairline bg-surface-2 px-2.5 font-mono text-[11px] text-heading hover:bg-surface-hover"
-          >
-            Apply
-          </button>
         </div>
       </div>
     </Form>
@@ -838,7 +1073,7 @@ function ParsedQuerySummary({
     return null;
   }
   return (
-    <div className="flex w-full flex-wrap items-center gap-1 border border-hairline bg-surface-1 px-2 py-1.5 font-mono text-[11px] text-muted">
+    <div className="flex w-full flex-wrap items-center gap-1 rounded-md border border-hairline bg-surface-1 px-2 py-1.5 font-mono text-[11px] text-muted">
       <span>NL parsed: {parsedQuery.explanation}</span>
       {parts.map((part) => (
         <span

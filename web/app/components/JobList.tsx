@@ -1,9 +1,10 @@
 import type { JobRow } from "../db/schema";
-import { parseJobIntelligence } from "../db/queries";
+import { parseJobIntelligence } from "../lib/jobIntel";
 import {
   formatExperienceLabel,
   formatRelativeTime,
   formatSalary,
+  safeHttpUrl,
 } from "../lib/format";
 import type { JobMatchScore } from "../lib/matching";
 import type { PipelineStage } from "../lib/pipeline";
@@ -85,6 +86,7 @@ export function JobList({
           const matchScore = matchScores?.[job.id];
           const pipelineStage = pipelineStages?.[job.id];
           const warnings = getJobWarningFlags(job);
+          const safeApplyUrl = safeHttpUrl(job.applyUrl);
 
           return (
             <li key={job.id}>
@@ -95,7 +97,13 @@ export function JobList({
                 data-job-id={job.id}
                 onClick={() => onSelect(job.id)}
                 onDoubleClick={() => onInspect(job.id)}
-                className={`grid cursor-pointer grid-cols-[1.75rem_minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 border-b border-hairline px-2 py-1.5 last:border-b-0 lg:grid-cols-[1.75rem_minmax(0,1fr)_8rem_13rem_5.5rem_auto] ${
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault();
+                    onSelect(job.id);
+                  }
+                }}
+                className={`grid cursor-pointer grid-cols-[1.75rem_minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 border-b border-hairline px-2 py-1.5 last:border-b-0 md:grid-cols-[1.75rem_minmax(0,1fr)_6.5rem_5.25rem_4.5rem_auto] lg:grid-cols-[1.75rem_minmax(0,1fr)_8rem_13rem_5.5rem_auto] ${
                   selected ? "bg-surface-2" : "hover:bg-surface-hover"
                 }`}
               >
@@ -105,7 +113,10 @@ export function JobList({
 
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5">
-                    <span className="truncate text-sm font-medium text-heading">
+                    <span
+                      title={job.title}
+                      className="truncate text-sm font-medium text-heading"
+                    >
                       {job.title}
                     </span>
                     {saved ? (
@@ -147,7 +158,12 @@ export function JobList({
                   <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-muted">
                     <span className="text-body">{job.company}</span>
                     <span aria-hidden="true">·</span>
-                    <span className="truncate">{job.location}</span>
+                    <span
+                      title={job.location}
+                      className="truncate"
+                    >
+                      {job.location}
+                    </span>
                     {tags.map((tag) => (
                       <span
                         key={tag}
@@ -159,24 +175,24 @@ export function JobList({
                   </div>
                 </div>
 
-                <span className="hidden font-mono text-[11px] tabular-nums text-body lg:block">
+                <span className="hidden font-mono text-[11px] tabular-nums text-body md:block">
                   {salary ?? "—"}
                 </span>
 
-                <div className="hidden flex-wrap items-center gap-1 lg:flex">
+                <div className="hidden flex-wrap items-center gap-1 md:flex">
                   <span className="rounded border border-hairline bg-surface-2 px-1 py-0.5 font-mono text-[10px] uppercase tracking-wide text-remote">
                     {job.workMode}
                   </span>
-                  <span className="rounded border border-hairline bg-surface-2 px-1 py-0.5 font-mono text-[10px] uppercase tracking-wide text-muted">
+                  <span className="hidden rounded border border-hairline bg-surface-2 px-1 py-0.5 font-mono text-[10px] uppercase tracking-wide text-muted lg:inline-flex">
                     {job.region}
                   </span>
                   {job.experienceLevel !== "unspecified" ? (
-                    <span className="rounded border border-hairline bg-surface-2 px-1 py-0.5 font-mono text-[10px] uppercase tracking-wide text-body">
+                    <span className="hidden rounded border border-hairline bg-surface-2 px-1 py-0.5 font-mono text-[10px] uppercase tracking-wide text-body lg:inline-flex">
                       {formatExperienceLabel(job.experienceLevel)}
                     </span>
                   ) : null}
                   <span
-                    className={`rounded border border-hairline px-1 py-0.5 font-mono text-[10px] uppercase tracking-wide ${
+                    className={`hidden rounded border border-hairline px-1 py-0.5 font-mono text-[10px] uppercase tracking-wide lg:inline-flex ${
                       job.source === "yc" || job.source === "hn"
                         ? "border-accent bg-accent-soft text-accent"
                         : "border-hairline bg-surface-2 text-muted"
@@ -189,7 +205,7 @@ export function JobList({
                 <time
                   dateTime={job.postedAt}
                   suppressHydrationWarning
-                  className="hidden font-mono text-[11px] tabular-nums text-muted lg:block"
+                  className="hidden font-mono text-[11px] tabular-nums text-muted md:block"
                 >
                   {formatRelativeTime(job.postedAt)}
                 </time>
@@ -203,7 +219,7 @@ export function JobList({
                       event.stopPropagation();
                       onToggleSave(job.id);
                     }}
-                    className={`flex h-6 w-6 items-center justify-center rounded border font-mono text-[11px] ${
+                    className={`flex h-9 w-9 items-center justify-center rounded border font-mono text-xs lg:h-6 lg:w-6 lg:text-[11px] ${
                       saved
                         ? "border-accent bg-accent-soft text-accent"
                         : "border-hairline bg-surface-1 text-muted hover:text-heading"
@@ -219,20 +235,29 @@ export function JobList({
                       event.stopPropagation();
                       onToggleHide(job.id);
                     }}
-                    className="flex h-6 w-6 items-center justify-center rounded border border-hairline bg-surface-1 font-mono text-[11px] text-muted hover:text-heading"
+                    className="flex h-9 w-9 items-center justify-center rounded border border-hairline bg-surface-1 font-mono text-xs text-muted hover:text-heading lg:h-6 lg:w-6 lg:text-[11px]"
                   >
                     {view === "hidden" ? "↺" : "✕"}
                   </button>
-                  <a
-                    href={job.applyUrl}
-                    target="_blank"
-                    rel="noreferrer noopener"
-                    aria-label={`Apply to ${job.title}`}
-                    onClick={(event) => event.stopPropagation()}
-                    className="flex h-6 w-6 items-center justify-center rounded border border-hairline bg-surface-1 font-mono text-[11px] text-muted hover:text-accent"
-                  >
-                    ↗
-                  </a>
+                  {safeApplyUrl ? (
+                    <a
+                      href={safeApplyUrl}
+                      target="_blank"
+                      rel="noreferrer noopener"
+                      aria-label={`Apply to ${job.title}`}
+                      onClick={(event) => event.stopPropagation()}
+                      className="flex h-9 w-9 items-center justify-center rounded border border-hairline bg-surface-1 font-mono text-xs text-muted hover:text-accent lg:h-6 lg:w-6 lg:text-[11px]"
+                    >
+                      ↗
+                    </a>
+                  ) : (
+                    <span
+                      aria-disabled="true"
+                      className="flex h-9 w-9 items-center justify-center rounded border border-hairline bg-surface-1 font-mono text-xs text-muted opacity-40 lg:h-6 lg:w-6 lg:text-[11px]"
+                    >
+                      ↗
+                    </span>
+                  )}
                 </div>
               </div>
             </li>

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { inArray } from "drizzle-orm";
 import {
   Link,
   useLocation,
@@ -28,7 +29,7 @@ import { HeaderBar, type HeaderUser } from "../components/HeaderBar";
 import { JobDetailInspector } from "../components/JobDetailInspector";
 import { JobList } from "../components/JobList";
 import { getDb, getRadarTelemetry, queryJobs, type JobFacets } from "../db/queries";
-import type { JobRow } from "../db/schema";
+import { jobs as jobsTable, type JobRow } from "../db/schema";
 import {
   buildInterestSummary,
   hasConfiguredInterests,
@@ -57,8 +58,6 @@ import {
   saveTheme,
   searchParamsToRadarFilters,
   suggestRadarName,
-  toggleHiddenId,
-  toggleSavedId,
   type Radar,
   type RadarFilters,
   type RadarView,
@@ -87,7 +86,26 @@ import {
   type SortOrder,
   type WorkMode,
 } from "../lib/validation";
+import { safeHttpUrl } from "../lib/format";
 import type { Route } from "./+types/home";
+
+export function meta() {
+  return [
+    { title: "Jobot — Remote Job Radar" },
+    {
+      name: "description",
+      content:
+        "Remote software engineering jobs aggregated nightly from ATS boards, startup directories, and remote job boards.",
+    },
+  ];
+}
+
+interface ToastState {
+  message: string;
+  tone: "info" | "error";
+  undoLabel?: string;
+  onUndo?: () => void;
+}
 
 interface AccountSyncResponse {
   radars?: Radar[];
@@ -210,6 +228,9 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     }
   }
 
+  const viewParam = url.searchParams.get("view");
+  const initialView: RadarView =
+    viewParam === "saved" || viewParam === "hidden" ? viewParam : "all";
   let result: Awaited<ReturnType<typeof queryJobs>>;
   let telemetry: Awaited<ReturnType<typeof getRadarTelemetry>>;
   let accountState: UserSyncState | null;
@@ -232,6 +253,32 @@ export async function loader({ request, context }: Route.LoaderArgs) {
       session ? loadUserSyncState(env, session.user.id) : Promise.resolve(null),
       session ? loadUserInterests(env, session.user.id) : Promise.resolve(null),
     ]);
+  }
+
+  let viewJobs: JobRow[] | null = null;
+  if (session && accountState && (initialView === "saved" || initialView === "hidden")) {
+    const targetIds =
+      initialView === "saved" ? accountState.savedIds : accountState.hiddenIds;
+    if (targetIds.length > 0) {
+      const chunks: string[][] = [];
+      for (let i = 0; i < targetIds.length; i += 80) {
+        chunks.push(targetIds.slice(i, i + 80));
+      }
+      const loaded: JobRow[] = [];
+      for (const chunkIds of chunks) {
+        const chunkRows = await db
+          .select()
+          .from(jobsTable)
+          .where(inArray(jobsTable.id, chunkIds));
+        loaded.push(...chunkRows);
+      }
+      const byId = new Map(loaded.map((row) => [row.id, row]));
+      viewJobs = targetIds
+        .map((id) => byId.get(id))
+        .filter((row): row is JobRow => Boolean(row));
+    } else {
+      viewJobs = [];
+    }
   }
 
   let matchScores: Record<string, JobMatchScore> | null = null;
@@ -335,6 +382,8 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     applications,
     activeProfile,
     feedbackByJob,
+    initialView,
+    viewJobs,
   };
 }
 
@@ -382,6 +431,8 @@ export default function Home({ loaderData }: Route.ComponentProps) {
     applications,
     activeProfile,
     feedbackByJob: initialFeedbackByJob,
+    initialView,
+    viewJobs,
   } = loaderData;
 
   const navigate = useNavigate();
@@ -391,8 +442,10 @@ export default function Home({ loaderData }: Route.ComponentProps) {
   const isNavigating = navigation.state !== "idle";
   const signedIn = Boolean(user);
   const searchInputRef = useRef<HTMLInputElement>(null);
-  const hydratedRef = useRef(false);
+  const bootstrappedUserIdRef = useRef<string | null>(null);
+  const lastCachedLoaderDataRef = useRef<typeof loaderData | null>(null);
   const revalidatedKeyRef = useRef<string | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const routeKey = location.pathname + location.search;
   const [radars, setRadars] = useState<Radar[]>(() =>
     accountState
@@ -411,11 +464,18 @@ export default function Home({ loaderData }: Route.ComponentProps) {
   const [theme, setTheme] = useState<ThemeMode>(
     () => accountState?.theme ?? "dark",
   );
-  const [view, setView] = useState<RadarView>("all");
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [view, setView] = useState<RadarView>(initialView ?? "all");
+  const [selectedId, setSelectedId] = useState<string | null>(() => {
+    const params = new URLSearchParams(location.search);
+    return params.get("job");
+  });
+  const [inspectorOpen, setInspectorOpen] = useState<boolean>(() => {
+    const params = new URLSearchParams(location.search);
+    return Boolean(params.get("job"));
+  });
   const [noticeDismissed, setNoticeDismissed] = useState(false);
   const [facets, setFacets] = useState<JobFacets | null>(null);
+  const [toast, setToast] = useState<ToastState | null>(null);
   const [applicationsByJobId, setApplicationsByJobId] = useState<
     Record<string, JobApplicationRecord | null>
   >(() => {
@@ -472,6 +532,38 @@ export default function Home({ loaderData }: Route.ComponentProps) {
     [],
   );
 
+  const showToast = useCallback((next: ToastState, durationMs = 4000) => {
+    setToast(next);
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = setTimeout(() => {
+      setToast(null);
+    }, durationMs);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) {
+        clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
+
+  const syncSelectedJobUrl = useCallback((jobId: string | null) => {
+    if (typeof window === "undefined") {
+      return;
+    }
+    const url = new URL(window.location.href);
+    if (jobId) {
+      url.searchParams.set("job", jobId);
+    } else {
+      url.searchParams.delete("job");
+    }
+    const nextUrl = `${url.pathname}${url.search}${url.hash}`;
+    window.history.replaceState(window.history.state, "", nextUrl);
+  }, []);
+
   const loadFacets = useCallback(async () => {
     if (facetsReadyRef.current) {
       return;
@@ -483,9 +575,13 @@ export default function Home({ loaderData }: Route.ComponentProps) {
         setFacets((await response.json()) as JobFacets);
       } else {
         facetsReadyRef.current = false;
+        console.error("facets_fetch_failed", { status: response.status });
       }
-    } catch {
+    } catch (error) {
       facetsReadyRef.current = false;
+      console.error("facets_fetch_failed", {
+        message: error instanceof Error ? error.message : String(error),
+      });
     }
   }, []);
 
@@ -495,9 +591,14 @@ export default function Home({ loaderData }: Route.ComponentProps) {
     }
     const cached = getCachedRouteData<typeof loaderData>(routeKey);
     if (!cached) {
-      setCachedRouteData(routeKey, loaderData, getRouteCacheVersion());
+      // Avoid re-caching stale pre-mutation loaderData after invalidateRouteCache().
+      if (lastCachedLoaderDataRef.current !== loaderData) {
+        lastCachedLoaderDataRef.current = loaderData;
+        setCachedRouteData(routeKey, loaderData, getRouteCacheVersion());
+      }
       return;
     }
+    lastCachedLoaderDataRef.current = loaderData;
     if (!cached.isStale) {
       revalidatedKeyRef.current = null;
       return;
@@ -538,6 +639,7 @@ export default function Home({ loaderData }: Route.ComponentProps) {
     const syncMarkerKey = "jobot.synced_user.v1";
 
     if (!accountState || !user) {
+      bootstrappedUserIdRef.current = null;
       if (storage) {
         try {
           storage.removeItem(syncMarkerKey);
@@ -554,10 +656,12 @@ export default function Home({ loaderData }: Route.ComponentProps) {
       return;
     }
 
-    if (hydratedRef.current) {
+    applyAccountState(accountState);
+
+    if (bootstrappedUserIdRef.current === user.id) {
       return;
     }
-    hydratedRef.current = true;
+    bootstrappedUserIdRef.current = user.id;
 
     let alreadySyncedUser = false;
     if (storage) {
@@ -574,8 +678,6 @@ export default function Home({ loaderData }: Route.ComponentProps) {
     const localTheme = loadTheme(storage);
     const hasLocalState =
       localRadars.length > 0 || localSaved.size > 0 || localHidden.size > 0;
-
-    applyAccountState(accountState);
 
     if (storage) {
       try {
@@ -648,6 +750,8 @@ export default function Home({ loaderData }: Route.ComponentProps) {
       filters.excludeTags,
       filters.tagMode,
       filters.minSalary,
+      filters.queries,
+      filters.locations,
       filters.minMatchScore,
       filters.days,
       filters.salaryOnly,
@@ -679,80 +783,160 @@ export default function Home({ loaderData }: Route.ComponentProps) {
 
   const visibleJobs = useMemo(() => {
     if (view === "saved") {
-      return jobs.filter((job) => savedIds.has(job.id));
+      const source = view === initialView && viewJobs ? viewJobs : jobs;
+      return source.filter((job) => savedIds.has(job.id));
     }
     if (view === "hidden") {
-      return jobs.filter((job) => hiddenIds.has(job.id));
+      const source = view === initialView && viewJobs ? viewJobs : jobs;
+      return source.filter((job) => hiddenIds.has(job.id));
     }
     return jobs.filter((job) => !hiddenIds.has(job.id));
-  }, [jobs, view, savedIds, hiddenIds]);
+  }, [jobs, view, initialView, viewJobs, savedIds, hiddenIds]);
 
   const selectedJob = useMemo(
     () => visibleJobs.find((job) => job.id === selectedId) ?? null,
     [visibleJobs, selectedId],
   );
 
-  const hiddenOnPage = jobs.length - visibleJobs.length;
+  const hiddenOnPage =
+    view === "all" ? jobs.length - visibleJobs.length : 0;
   const rangeStart = (page - 1) * pageSize + 1;
   const rangeEnd = rangeStart + Math.max(visibleJobs.length - 1, 0);
 
   const showFilterReset =
     activeFilterCount > 0 && !(view === "all" && visibleJobs.length === 0);
 
-  const selectJob = useCallback((id: string) => {
-    setSelectedId(id);
-    setInspectorOpen(true);
-  }, []);
+  const selectJob = useCallback(
+    (id: string) => {
+      setSelectedId(id);
+      setInspectorOpen(true);
+      syncSelectedJobUrl(id);
+    },
+    [syncSelectedJobUrl],
+  );
 
-  const inspectJob = useCallback((id: string) => {
-    setSelectedId(id);
-    setInspectorOpen(true);
-  }, []);
+  const inspectJob = useCallback(
+    (id: string) => {
+      setSelectedId(id);
+      setInspectorOpen(true);
+      syncSelectedJobUrl(id);
+    },
+    [syncSelectedJobUrl],
+  );
 
   const toggleSave = useCallback(
     (id: string) => {
-      const next = toggleSavedId(id, getBrowserStorage());
+      const previous = new Set(savedIds);
+      const next = new Set(savedIds);
+      const willSave = !next.has(id);
+      if (willSave) {
+        next.add(id);
+      } else {
+        next.delete(id);
+      }
       setSavedIds(next);
+      saveIdSet(STORAGE_KEYS.savedIds, next, getBrowserStorage());
+      showToast({
+        message: willSave ? "Job saved" : "Removed from saved",
+        tone: "info",
+      });
       if (signedIn) {
         void postAccountSync({
           action: "toggle_job",
           jobId: id,
-          state: next.has(id) ? "saved" : null,
+          state: willSave ? "saved" : null,
+        }).then((result) => {
+          if (!result) {
+            setSavedIds(previous);
+            saveIdSet(STORAGE_KEYS.savedIds, previous, getBrowserStorage());
+            showToast({
+              message: "Could not sync saved state. Reverted.",
+              tone: "error",
+            });
+          }
         });
       }
     },
-    [signedIn],
+    [savedIds, showToast, signedIn],
   );
 
   const hideJob = useCallback(
     (id: string) => {
+      const previous = new Set(hiddenIds);
+      const next = new Set(hiddenIds);
+      const willHide = !next.has(id);
+      if (willHide) {
+        next.add(id);
+      } else {
+        next.delete(id);
+      }
       const index = visibleJobs.findIndex((job) => job.id === id);
       const nextJob =
         index >= 0
           ? (visibleJobs[index + 1] ?? visibleJobs[index - 1] ?? null)
           : null;
-      const next = toggleHiddenId(id, getBrowserStorage());
+      const previousSelectedId = selectedId;
       setHiddenIds(next);
-      if (signedIn) {
-        void postAccountSync({
-          action: "toggle_job",
-          jobId: id,
-          state: next.has(id) ? "hidden" : null,
-        });
-      }
-      if (id === selectedId) {
-        setSelectedId(nextJob?.id ?? null);
+      saveIdSet(STORAGE_KEYS.hiddenIds, next, getBrowserStorage());
+
+      if (willHide && id === selectedId) {
+        const nextId = nextJob?.id ?? null;
+        setSelectedId(nextId);
+        syncSelectedJobUrl(nextId);
         if (!nextJob) {
           setInspectorOpen(false);
         }
       }
+
+      if (willHide) {
+        showToast({
+          message: "Job hidden",
+          tone: "info",
+          undoLabel: "Undo",
+          onUndo: () => {
+            setHiddenIds(previous);
+            saveIdSet(STORAGE_KEYS.hiddenIds, previous, getBrowserStorage());
+            if (previousSelectedId === id) {
+              setSelectedId(id);
+              syncSelectedJobUrl(id);
+            }
+            if (signedIn) {
+              void postAccountSync({
+                action: "toggle_job",
+                jobId: id,
+                state: null,
+              });
+            }
+          },
+        });
+      } else {
+        showToast({ message: "Job unhidden", tone: "info" });
+      }
+
+      if (signedIn) {
+        void postAccountSync({
+          action: "toggle_job",
+          jobId: id,
+          state: willHide ? "hidden" : null,
+        }).then((result) => {
+          if (!result) {
+            setHiddenIds(previous);
+            saveIdSet(STORAGE_KEYS.hiddenIds, previous, getBrowserStorage());
+            showToast({
+              message: "Could not sync hidden state. Reverted.",
+              tone: "error",
+            });
+          }
+        });
+      }
     },
-    [visibleJobs, selectedId, signedIn],
+    [hiddenIds, selectedId, showToast, signedIn, syncSelectedJobUrl, visibleJobs],
   );
 
   const applyJob = useCallback((job: JobRow) => {
-    if (typeof window !== "undefined") {
-      window.open(job.applyUrl, "_blank", "noopener,noreferrer");
+    const safeUrl = safeHttpUrl(job.applyUrl);
+    if (safeUrl && typeof window !== "undefined") {
+      window.open(safeUrl, "_blank", "noopener,noreferrer");
     }
   }, []);
 
@@ -776,9 +960,16 @@ export default function Home({ loaderData }: Route.ComponentProps) {
       const next = visibleJobs[nextIndex];
       if (next) {
         setSelectedId(next.id);
+        syncSelectedJobUrl(next.id);
+        if (typeof document !== "undefined") {
+          const row = document.querySelector<HTMLElement>(
+            `[data-job-id="${CSS.escape(next.id)}"]`,
+          );
+          row?.scrollIntoView({ block: "nearest" });
+        }
       }
     },
-    [visibleJobs, selectedId],
+    [visibleJobs, selectedId, syncSelectedJobUrl],
   );
 
   const selectRadar = useCallback(
@@ -810,6 +1001,7 @@ export default function Home({ loaderData }: Route.ComponentProps) {
     );
     setRadars(getRadars(storage));
     setView("all");
+    showToast({ message: `Saved radar "${radar.name}"`, tone: "info" });
     if (signedIn) {
       void postAccountSync({
         action: "add_radar",
@@ -821,7 +1013,7 @@ export default function Home({ loaderData }: Route.ComponentProps) {
         },
       });
     }
-  }, [currentFilters, signedIn]);
+  }, [currentFilters, showToast, signedIn]);
 
   const deleteRadar = useCallback(
     (id: string) => {
@@ -854,6 +1046,12 @@ export default function Home({ loaderData }: Route.ComponentProps) {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        typeof document !== "undefined" &&
+        document.querySelector('[role="dialog"]')
+      ) {
+        return;
+      }
       const target = event.target as HTMLElement | null;
       const isTyping = Boolean(
         target &&
@@ -877,11 +1075,20 @@ export default function Home({ loaderData }: Route.ComponentProps) {
       }
 
       if (key === "Escape") {
-        if (inspectorOpen) {
+        const isDesktop =
+          typeof window !== "undefined" &&
+          window.matchMedia("(min-width: 1024px)").matches;
+        if (isDesktop && (inspectorOpen || selectedId)) {
+          event.preventDefault();
+          setInspectorOpen(false);
+          setSelectedId(null);
+          syncSelectedJobUrl(null);
+        } else if (inspectorOpen) {
           event.preventDefault();
           setInspectorOpen(false);
         } else if (selectedId) {
           setSelectedId(null);
+          syncSelectedJobUrl(null);
         }
         return;
       }
@@ -900,6 +1107,7 @@ export default function Home({ loaderData }: Route.ComponentProps) {
         if (selectedJob) {
           event.preventDefault();
           setInspectorOpen(true);
+          syncSelectedJobUrl(selectedJob.id);
         }
       } else if (key === "s") {
         if (selectedJob) {
@@ -928,6 +1136,7 @@ export default function Home({ loaderData }: Route.ComponentProps) {
     moveSelection,
     selectedId,
     selectedJob,
+    syncSelectedJobUrl,
     toggleSave,
   ]);
 
@@ -1011,7 +1220,19 @@ export default function Home({ loaderData }: Route.ComponentProps) {
               Showing {formatCount(rangeStart)}–{formatCount(rangeEnd)} of{" "}
               {formatCount(total)}{" "}
               {activeFilterCount > 0 ? "matching jobs" : "active jobs"}
-              {hiddenOnPage > 0 ? ` (${formatCount(hiddenOnPage)} hidden)` : ""}
+              {hiddenOnPage > 0 ? ` (${formatCount(hiddenOnPage)} hidden on page)` : ""}
+            </p>
+          ) : view === "saved" && visibleJobs.length > 0 ? (
+            <p className="mb-2 font-mono text-[11px] tabular-nums text-muted">
+              Showing {formatCount(visibleJobs.length)} of{" "}
+              {formatCount(savedIds.size)} saved jobs
+              {savedIds.size > visibleJobs.length ? " on this page" : ""}
+            </p>
+          ) : view === "hidden" && visibleJobs.length > 0 ? (
+            <p className="mb-2 font-mono text-[11px] tabular-nums text-muted">
+              Showing {formatCount(visibleJobs.length)} of{" "}
+              {formatCount(hiddenIds.size)} hidden jobs
+              {hiddenIds.size > visibleJobs.length ? " on this page" : ""}
             </p>
           ) : null}
 
@@ -1033,6 +1254,8 @@ export default function Home({ loaderData }: Route.ComponentProps) {
             <EmptyState
               view={view}
               total={total}
+              hiddenOnPage={hiddenOnPage}
+              pageJobCount={jobs.length}
               activeFilterCount={activeFilterCount}
               onBrowseAll={() => setView("all")}
             />
@@ -1054,7 +1277,16 @@ export default function Home({ loaderData }: Route.ComponentProps) {
           open={inspectorOpen}
           saved={selectedJob ? savedIds.has(selectedJob.id) : false}
           hidden={selectedJob ? hiddenIds.has(selectedJob.id) : false}
-          onClose={() => setInspectorOpen(false)}
+          onClose={() => {
+            setInspectorOpen(false);
+            if (
+              typeof window !== "undefined" &&
+              window.matchMedia("(min-width: 1024px)").matches
+            ) {
+              setSelectedId(null);
+              syncSelectedJobUrl(null);
+            }
+          }}
           onToggleSave={toggleSave}
           onToggleHide={hideJob}
           matchScore={
@@ -1076,6 +1308,36 @@ export default function Home({ loaderData }: Route.ComponentProps) {
           onFeedbackChange={handleFeedbackChange}
         />
       </main>
+
+      {toast ? (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-4 right-4 z-50 flex items-center gap-3 rounded-md border border-hairline bg-surface-1 px-3 py-2 font-mono text-xs text-heading shadow-lg"
+        >
+          <span
+            className={toast.tone === "error" ? "text-danger" : "text-body"}
+          >
+            {toast.message}
+          </span>
+          {toast.onUndo ? (
+            <button
+              type="button"
+              onClick={() => {
+                const fn = toast.onUndo;
+                setToast(null);
+                if (toastTimerRef.current) {
+                  clearTimeout(toastTimerRef.current);
+                }
+                fn?.();
+              }}
+              className="rounded border border-accent bg-accent-soft px-2 py-0.5 text-[11px] font-medium text-accent hover:bg-accent hover:text-accent-fg"
+            >
+              {toast.undoLabel ?? "Undo"}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -1087,6 +1349,8 @@ function formatCount(value: number): string {
 interface EmptyStateProps {
   view: RadarView;
   total: number;
+  hiddenOnPage: number;
+  pageJobCount: number;
   activeFilterCount: number;
   onBrowseAll: () => void;
 }
@@ -1094,6 +1358,8 @@ interface EmptyStateProps {
 function EmptyState({
   view,
   total,
+  hiddenOnPage,
+  pageJobCount,
   activeFilterCount,
   onBrowseAll,
 }: EmptyStateProps) {
@@ -1140,9 +1406,11 @@ function EmptyState({
       <p className="text-sm text-body">
         {activeFilterCount > 0
           ? "Loosen the filters to see the rest of the radar."
-          : total > 0
-            ? "Every active job is currently hidden."
-            : "The scraper runs nightly. New roles will appear here."}
+          : total > 0 && hiddenOnPage >= pageJobCount && total > pageJobCount
+            ? "All jobs on this page are hidden."
+            : total > 0
+              ? "Every active job is currently hidden."
+              : "The scraper runs nightly. New roles will appear here."}
       </p>
       {activeFilterCount > 0 ? <ResetFiltersButton /> : null}
     </section>
