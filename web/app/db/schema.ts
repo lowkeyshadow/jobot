@@ -45,26 +45,26 @@ export const jobs = sqliteTable(
     intelligenceJson: text("intelligence_json").notNull().default("{}"),
   },
   (table) => [
-    index("idx_jobs_active_posted").on(table.isActive, table.postedAt),
+    index("idx_jobs_active_posted").on(table.isActive, desc(table.postedAt)),
     index("idx_jobs_active_mode_posted").on(
       table.isActive,
       table.workMode,
-      table.postedAt,
+      desc(table.postedAt),
     ),
     index("idx_jobs_active_role_posted").on(
       table.isActive,
       table.roleCategory,
-      table.postedAt,
+      desc(table.postedAt),
     ),
     index("idx_jobs_active_region_posted").on(
       table.isActive,
       table.region,
-      table.postedAt,
+      desc(table.postedAt),
     ),
     index("idx_jobs_active_exp_posted").on(
       table.isActive,
       table.experienceLevel,
-      table.postedAt,
+      desc(table.postedAt),
     ),
     index("idx_jobs_source_active").on(table.source, table.isActive),
     index("idx_jobs_last_seen").on(table.isActive, table.lastSeenAt),
@@ -124,7 +124,7 @@ export const ingestRuns = sqliteTable(
     durationMs: integer("duration_ms").notNull().default(0),
     notes: text("notes"),
   },
-  (table) => [index("idx_ingest_runs_started").on(table.startedAt)],
+  (table) => [index("idx_ingest_runs_started").on(desc(table.startedAt))],
 );
 
 export const users = sqliteTable("users", {

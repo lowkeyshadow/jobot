@@ -42,7 +42,7 @@ const MAX_COMPANIES = 50;
 const MAX_SKILL_LENGTH = 64;
 const MAX_COMPANY_LENGTH = 256;
 const MAX_RECOMMENDATIONS = 20;
-const MAX_COMPANY_FILTER = 35;
+const MAX_COMPANY_FILTER = 20;
 const MAX_SAMPLE_JOBS = 3;
 const COMPANY_LOOKUP_CHUNK_SIZE = 80;
 
@@ -547,8 +547,13 @@ export function buildOrFtsQuery(skills: readonly string[]): string {
   return clauses.join(" OR ");
 }
 
+export interface InterestFilterConditionOptions {
+  maxCompanies?: number;
+}
+
 export function buildInterestFilterConditions(
   interests: UserInterests,
+  options: InterestFilterConditionOptions = {},
 ): SQL[] {
   const conditions: SQL[] = [];
 
@@ -588,17 +593,25 @@ export function buildInterestFilterConditions(
     }
   }
   if (interests.companies.length > 0) {
-    const keys = interests.companies.slice(0, MAX_COMPANY_FILTER);
-    const companyConds = keys.map(
-      (key) =>
-        or(
-          eq(sql`lower(${jobs.company})`, key),
-          eq(sql`lower(${jobs.companySlug})`, key),
-        ),
+    const cap = Math.max(
+      0,
+      Math.min(MAX_COMPANY_FILTER, options.maxCompanies ?? MAX_COMPANY_FILTER),
     );
-    const companyCondition = or(...companyConds);
-    if (companyCondition) {
-      conditions.push(companyCondition);
+    const keys = Array.from(
+      new Set(
+        interests.companies
+          .map((company) => company.trim().toLowerCase())
+          .filter(Boolean),
+      ),
+    ).slice(0, cap);
+    if (keys.length > 0) {
+      const companyCondition = or(
+        inArray(sql`lower(${jobs.company})`, keys),
+        inArray(sql`lower(${jobs.companySlug})`, keys),
+      );
+      if (companyCondition) {
+        conditions.push(companyCondition);
+      }
     }
   }
 
@@ -1189,7 +1202,7 @@ export async function findInterestRecommendationsForUser(
     }
 
     let radarMatches = 0;
-    for (const radar of radars) {
+    if (radars.length > 0) {
       const radarTags = parseJobTagsInInterests(row.tagsJson);
       const tokens = textTokens(
         row.title,
@@ -1197,11 +1210,13 @@ export async function findInterestRecommendationsForUser(
         row.descriptionSnippet,
         ...radarTags,
       );
-      if (
-        jobMatchesRadarFilters(row, radar.filters, nowMs, radarTags, tokens)
-      ) {
-        radarMatches += 1;
-        reasons.push(`radar:${radar.name}`);
+      for (const radar of radars) {
+        if (
+          jobMatchesRadarFilters(row, radar.filters, nowMs, radarTags, tokens)
+        ) {
+          radarMatches += 1;
+          reasons.push(`radar:${radar.name}`);
+        }
       }
     }
     if (radarMatches > 0) {

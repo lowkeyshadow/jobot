@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { JobRow } from "../db/schema";
+import { and } from "drizzle-orm";
+import { getDb } from "../db/queries";
+import { jobs, type JobRow } from "../db/schema";
 import {
   buildInterestFilterConditions,
   buildInterestSummary,
@@ -809,6 +811,28 @@ describe("buildInterestFilterConditions", () => {
       interestsOf({ excludedSkills: ["cobol", "go"] }),
     );
     expect(conditions).toHaveLength(1);
+  });
+
+  it("uses IN on lower(company)/lower(company_slug) and caps bound params safely", () => {
+    const mock = createD1Mock();
+    try {
+      const db = getDb(mock.d1);
+      const companies = Array.from({ length: 50 }, (_, i) => `company-${i}`);
+      const conditions = buildInterestFilterConditions(
+        interestsOf({ companies }),
+      );
+      expect(conditions).toHaveLength(1);
+      const compiled = db
+        .select({ id: jobs.id })
+        .from(jobs)
+        .where(and(...conditions))
+        .toSQL();
+      expect(compiled.sql.toLowerCase()).toContain("in (");
+      expect(compiled.params.length).toBeLessThan(90);
+      expect(compiled.params.length).toBe(40);
+    } finally {
+      mock.close();
+    }
   });
 });
 

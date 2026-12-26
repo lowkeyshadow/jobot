@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { safeHttpUrl } from "./format";
 import { normalizeTagAlias } from "./tagTaxonomy";
 
 export const WORK_MODES = ["remote", "hybrid", "onsite", "unknown"] as const;
@@ -110,8 +111,20 @@ export const ingestJobSchema = z
     salary_min: salary.nullable().optional(),
     salary_max: salary.nullable().optional(),
     salary_currency: z.string().max(8).nullable().optional(),
-    apply_url: z.string().url().max(2048),
-    source_url: z.string().max(2048).default(""),
+    apply_url: z
+      .string()
+      .url()
+      .max(2048)
+      .refine((value) => safeHttpUrl(value) !== null, {
+        message: "apply_url must use http or https scheme",
+      }),
+    source_url: z
+      .string()
+      .max(2048)
+      .default("")
+      .refine((value) => value === "" || safeHttpUrl(value) !== null, {
+        message: "source_url must use http or https scheme when provided",
+      }),
     description_snippet: z.string().max(360).default(""),
     description_html: z.string().max(20_000).default(""),
     description_key: z.string().max(512).default(""),
@@ -128,6 +141,19 @@ export const ingestJobSchema = z
     intelligence_json: z
       .union([z.string().max(20_000), z.record(z.string(), z.unknown())])
       .default("{}")
+      .refine(
+        (value) => {
+          if (typeof value === "string") {
+            return value.length <= 20_000;
+          }
+          try {
+            return JSON.stringify(value).length <= 20_000;
+          } catch {
+            return false;
+          }
+        },
+        { message: "intelligence_json exceeds 20000 characters" },
+      )
       .transform((value) =>
         typeof value === "string" ? value : JSON.stringify(value),
       ),
@@ -202,7 +228,7 @@ export const jobsQuerySchema = z.object({
     .optional(),
   salary: z.enum(["0", "1", "true", "false"]).optional(),
   interests: z.enum(["0", "1", "true", "false"]).optional(),
-  page: z.coerce.number().int().min(1).max(10_000).default(1),
+  page: z.coerce.number().int().min(1).max(50).default(1),
   page_size: z.coerce.number().int().min(1).max(50).default(25),
 });
 
@@ -484,7 +510,7 @@ export function parseJobsQuery(params: URLSearchParams): JobsQueryInput {
       }
       return "remote_first";
     })(),
-    page: clampInt(params.get("page"), 1, 1, 10_000),
+    page: clampInt(params.get("page"), 1, 1, 50),
     pageSize: clampInt(
       params.get("page_size") ?? params.get("pageSize"),
       25,

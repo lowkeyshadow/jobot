@@ -653,4 +653,88 @@ describe("D1 row-read optimizations", () => {
     expect(page.jobs).toHaveLength(2);
     expect(preparesUsed).toBe(1);
   });
+
+  it("keeps total bound params strictly below 90 with many companies, hiddenJobIds, and filters", () => {
+    const db = getDb(env.DB);
+    const companies = Array.from({ length: 50 }, (_, i) => `company-${i}`);
+    const hiddenJobIds = Array.from({ length: 60 }, (_, i) => `hidden-${i}`);
+    const interests: UserInterests = {
+      ...emptyUserInterests(),
+      roles: ["backend", "frontend", "fullstack", "swe"],
+      workModes: ["remote", "hybrid"],
+      regions: ["global", "india", "us"],
+      experienceLevels: ["internship", "fresher", "entry"],
+      companies,
+      excludedSkills: ["cobol"],
+    };
+    const input = parseJobsQuery(
+      new URLSearchParams(
+        "q=rust&days=7&locations=bangalore&sources=greenhouse,lever,ashby,workable,rippling",
+      ),
+    );
+    const { conditions } = buildJobsWhereConditions(input, {
+      interests,
+      hiddenJobIds,
+      excludeHiddenForUserId: "user-1",
+    });
+    const compiled = db
+      .select({ id: jobs.id })
+      .from(jobs)
+      .where(and(...conditions))
+      .limit(2500)
+      .toSQL();
+    expect(compiled.params.length).toBeLessThan(90);
+
+    const noUserId = buildJobsWhereConditions(input, {
+      interests,
+      hiddenJobIds,
+    });
+    const compiledNoUser = db
+      .select({ id: jobs.id })
+      .from(jobs)
+      .where(and(...noUserId.conditions))
+      .limit(2500)
+      .toSQL();
+    expect(compiledNoUser.params.length).toBeLessThan(90);
+  });
+
+  it("omits descriptionHtml in queryJobs and clamps page to 50", async () => {
+    mock.raw
+      .prepare(
+        `INSERT INTO jobs (
+          id, content_hash, source, company, title, role_category, apply_url,
+          description_snippet, description_html,
+          posted_at, first_seen_at, last_seen_at, is_active
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+      )
+      .run(
+        "job-slim-1",
+        "hash-slim-1",
+        "greenhouse",
+        "SlimCo",
+        "Backend Engineer",
+        "backend",
+        "https://example.com/apply/slim-1",
+        "Short snippet",
+        "<p>Huge HTML payload</p>",
+        "2026-12-01T00:00:00.000Z",
+        "2026-12-01T00:00:00.000Z",
+        "2026-12-01T00:00:00.000Z",
+      );
+
+    const db = getDb(env.DB);
+    const result = await queryJobs(
+      db,
+      parseJobsQuery(new URLSearchParams("role=backend")),
+    );
+    expect(result.jobs[0]?.descriptionHtml).toBe("");
+    expect(result.jobs[0]?.descriptionSnippet).toBe("Short snippet");
+
+    const clamped = await queryJobs(db, {
+      ...parseJobsQuery(new URLSearchParams("role=backend")),
+      page: 999,
+      pageSize: 50,
+    });
+    expect(clamped.page).toBe(50);
+  });
 });

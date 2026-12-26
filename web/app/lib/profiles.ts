@@ -527,17 +527,16 @@ export async function upsertCandidateProfile(
   }
 
   const db = getDb(env.DB);
-  const existingRows = await db
+  const existingByIdRows = await db
     .select()
     .from(candidateProfiles)
-    .where(
-      and(
-        eq(candidateProfiles.userId, userId),
-        eq(candidateProfiles.id, profileId),
-      ),
-    )
+    .where(eq(candidateProfiles.id, profileId))
     .limit(1);
-  const existing = existingRows[0];
+  const existingById = existingByIdRows[0];
+  if (existingById && existingById.userId !== userId) {
+    throw new Error("profile_id_conflict");
+  }
+  const existing = existingById;
 
   if (!existing) {
     const allRows = await db
@@ -646,12 +645,53 @@ export async function upsertCandidateProfile(
       })
       .where(
         and(
-          eq(candidateProfiles.userId, userId),
           eq(candidateProfiles.id, profileId),
+          eq(candidateProfiles.userId, userId),
         ),
       );
   } else {
-    await db.insert(candidateProfiles).values(values);
+    const upserted = await db
+      .insert(candidateProfiles)
+      .values(values)
+      .onConflictDoUpdate({
+        target: candidateProfiles.id,
+        setWhere: and(
+          eq(candidateProfiles.id, profileId),
+          eq(candidateProfiles.userId, userId),
+        ),
+        set: {
+          name: values.name,
+          isDefault: values.isDefault,
+          targetTitlesJson: values.targetTitlesJson,
+          rolesJson: values.rolesJson,
+          workModesJson: values.workModesJson,
+          regionsJson: values.regionsJson,
+          preferredLocationsJson: values.preferredLocationsJson,
+          experienceLevelsJson: values.experienceLevelsJson,
+          yearsExperience: values.yearsExperience,
+          educationLevel: values.educationLevel,
+          degree: values.degree,
+          graduationYear: values.graduationYear,
+          skillsJson: values.skillsJson,
+          learningSkillsJson: values.learningSkillsJson,
+          excludedSkillsJson: values.excludedSkillsJson,
+          projectsJson: values.projectsJson,
+          experienceJson: values.experienceJson,
+          linksJson: values.linksJson,
+          resumeText: values.resumeText,
+          salaryMin: values.salaryMin,
+          salaryCurrency: values.salaryCurrency,
+          salaryOnly: values.salaryOnly,
+          workAuthJson: values.workAuthJson,
+          companiesJson: values.companiesJson,
+          completeness: values.completeness,
+          updatedAt: values.updatedAt,
+        },
+      })
+      .returning({ id: candidateProfiles.id });
+    if (upserted.length === 0) {
+      throw new Error("profile_id_conflict");
+    }
   }
 
   if (!next.isDefault && existing?.isDefault) {

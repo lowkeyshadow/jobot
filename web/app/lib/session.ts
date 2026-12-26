@@ -2,6 +2,9 @@ import { and, desc, eq, gt, ne, sql } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import { getDb, type Database } from "../db/queries";
 import {
+  candidateProfiles,
+  jobApplications,
+  jobFeedback,
   oauthAccounts,
   oauthAccessTokens,
   oauthAuthorizationCodes,
@@ -407,6 +410,9 @@ export async function deleteUserAccount(
 ): Promise<void> {
   const db = getDb(env.DB);
   await db.batch([
+    db.delete(jobFeedback).where(eq(jobFeedback.userId, userId)),
+    db.delete(jobApplications).where(eq(jobApplications.userId, userId)),
+    db.delete(candidateProfiles).where(eq(candidateProfiles.userId, userId)),
     db.delete(userJobStates).where(eq(userJobStates.userId, userId)),
     db.delete(userInterests).where(eq(userInterests.userId, userId)),
     db.delete(userRadars).where(eq(userRadars.userId, userId)),
@@ -623,6 +629,7 @@ export async function upsertUserRadar(
     .values(row)
     .onConflictDoUpdate({
       target: userRadars.id,
+      setWhere: eq(userRadars.userId, userId),
       set: {
         name: row.name,
         filtersJson: row.filtersJson,

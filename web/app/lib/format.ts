@@ -232,6 +232,28 @@ const ALLOWED_TAGS = new Set([
 const VOID_TAGS = new Set(["br", "hr"]);
 const SAFE_URL = /^(?:https?:\/\/|mailto:|\/(?!\/)|#)/i;
 
+export function safeHttpUrl(url: string | null | undefined): string | null {
+  if (typeof url !== "string") {
+    return null;
+  }
+  const trimmed = url.trim();
+  if (!trimmed) {
+    return null;
+  }
+  if (stripControlCharacters(trimmed) !== trimmed) {
+    return null;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      return trimmed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export function sanitizeUrl(raw: string): string | null {
   const trimmed = raw.trim();
   if (!trimmed) {
@@ -292,7 +314,7 @@ export function sanitizeHtml(value: string): string {
     }
 
     if (tag === "a") {
-      const hrefMatch = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(
+      const hrefMatch = /(?:^|\s)href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(
         opening[2],
       );
       const rawHref = hrefMatch

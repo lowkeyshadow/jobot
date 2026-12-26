@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { applyIngestBatch, getDb, queryJobs } from "../db/queries";
+import { safeHttpUrl, sanitizeHtml } from "../lib/format";
 import {
   EXPERIENCE_LEVELS,
   ingestPayloadSchema,
@@ -189,6 +190,85 @@ describe("ingestPayloadSchema", () => {
     if (!result.success) return;
     expect(result.data.run?.status).toBe("ok");
     expect(result.data.source_stats[0]?.enabled).toBe(true);
+  });
+
+  it("rejects non-http(s) apply_url and source_url schemes", () => {
+    for (const bad of [
+      "javascript:alert(1)",
+      "data:text/html,<script>alert(1)</script>",
+      "ftp://example.com/job",
+    ]) {
+      expect(
+        ingestPayloadSchema.safeParse({
+          jobs: [{ ...validJob, apply_url: bad }],
+        }).success,
+      ).toBe(false);
+      expect(
+        ingestPayloadSchema.safeParse({
+          jobs: [{ ...validJob, source_url: bad }],
+        }).success,
+      ).toBe(false);
+    }
+
+    expect(
+      ingestPayloadSchema.safeParse({
+        jobs: [{ ...validJob, source_url: "https://example.com/board" }],
+      }).success,
+    ).toBe(true);
+    expect(
+      ingestPayloadSchema.safeParse({
+        jobs: [{ ...validJob, source_url: "" }],
+      }).success,
+    ).toBe(true);
+  });
+
+  it("rejects object intelligence_json larger than 20000 serialized chars", () => {
+    const oversized = { blob: "x".repeat(20_000) };
+    const result = ingestPayloadSchema.safeParse({
+      jobs: [{ ...validJob, intelligence_json: oversized }],
+    });
+    expect(result.success).toBe(false);
+
+    const ok = ingestPayloadSchema.safeParse({
+      jobs: [{ ...validJob, intelligence_json: { geoScope: "remote_worldwide" } }],
+    });
+    expect(ok.success).toBe(true);
+  });
+
+  it("caps page in parseJobsQuery to 50", () => {
+    expect(parseJobsQuery(new URLSearchParams("page=999")).page).toBe(50);
+    expect(parseJobsQuery(new URLSearchParams("page=10000")).page).toBe(50);
+    expect(parseJobsQuery(new URLSearchParams("page=12")).page).toBe(12);
+  });
+});
+
+describe("safeHttpUrl and sanitizeHtml href hardening", () => {
+  it("safeHttpUrl allows only http and https URLs", () => {
+    expect(safeHttpUrl("https://example.com/apply?id=1")).toBe(
+      "https://example.com/apply?id=1",
+    );
+    expect(safeHttpUrl("http://example.com/job")).toBe(
+      "http://example.com/job",
+    );
+    expect(safeHttpUrl("javascript:alert(1)")).toBeNull();
+    expect(safeHttpUrl("data:text/html,hi")).toBeNull();
+    expect(safeHttpUrl("vbscript:msgbox(1)")).toBeNull();
+    expect(safeHttpUrl("ftp://example.com/file")).toBeNull();
+    expect(safeHttpUrl("mailto:hi@example.com")).toBeNull();
+    expect(safeHttpUrl("https://example.com/\tbad")).toBeNull();
+    expect(safeHttpUrl(null)).toBeNull();
+    expect(safeHttpUrl(undefined)).toBeNull();
+    expect(safeHttpUrl("")).toBeNull();
+  });
+
+  it("sanitizeHtml does not promote data-href to href", () => {
+    const html = `<a data-href="https://evil.example">Click</a>`;
+    expect(sanitizeHtml(html)).toBe("<a>Click</a>");
+
+    const real = `<a data-href="https://evil.example" href="https://good.example">Click</a>`;
+    expect(sanitizeHtml(real)).toBe(
+      `<a href="https://good.example" target="_blank" rel="noreferrer noopener">Click</a>`,
+    );
   });
 });
 
@@ -501,7 +581,7 @@ describe("api.ingest action", () => {
     expect(ftsMatches).toEqual([{ id: "api-job-1" }]);
   });
 
-  it("returns 500 JSON { error: 'ingest_failed', message } when D1 throws an error", async () => {
+  it("returns 500 JSON { error: 'ingest_failed' } without leaking D1 errors", async () => {
     const consoleErrorSpy = vi
       .spyOn(console, "error")
       .mockImplementation(() => {});
@@ -537,10 +617,9 @@ describe("api.ingest action", () => {
     expect(response.status).toBe(500);
     expect(response.headers.get("cache-control")).toBe("no-store");
 
-    const body = (await response.json()) as { error: string; message: string };
+    const body = (await response.json()) as { error: string };
     expect(body).toEqual({
       error: "ingest_failed",
-      message: "D1_ERROR: SQLITE_FULL database or disk is full",
     });
     expect(consoleErrorSpy).toHaveBeenCalledWith(
       "ingest_failed",

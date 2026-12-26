@@ -12,6 +12,7 @@ export interface ParsedNaturalLanguageQuery {
   extractedSkills: string[];
   extractedLocations: string[];
   explanation: string;
+  rawQuery?: string;
 }
 
 interface CityEntry {
@@ -305,6 +306,7 @@ export function parseNaturalLanguageQuery(
     extractedSkills: skills,
     extractedLocations: locations,
     explanation,
+    rawQuery: input,
   };
 }
 
@@ -319,8 +321,10 @@ export function applyNaturalLanguageQuery(
 ): AppliedNaturalLanguageQuery {
   const parsedQuery = parseNaturalLanguageQuery(text);
   const parsed = parsedQuery.filters;
+  const hasParsedFilters =
+    Object.keys(parsed).length > 0 || parsedQuery.extractedLocations.length > 0;
   const base: JobsQueryInput = { ...input, nl: false };
-  if (base.q === text) {
+  if (base.q === text && hasParsedFilters) {
     base.q = undefined;
   }
 
@@ -329,6 +333,8 @@ export function applyNaturalLanguageQuery(
   const region = base.region ?? parsed.region;
   const exp = base.exp ?? parsed.exp;
   const days = base.days ?? parsed.days;
+  const eligibleCountry = base.eligibleCountry ?? parsed.eligibleCountry;
+  const geoMode = base.geoMode ?? parsed.geoMode;
 
   const tags =
     base.tags.length > 0
@@ -356,6 +362,8 @@ export function applyNaturalLanguageQuery(
     ...(region ? { region } : {}),
     ...(exp ? { exp } : {}),
     ...(days ? { days } : {}),
+    ...(eligibleCountry ? { eligibleCountry } : {}),
+    ...(geoMode ? { geoMode } : {}),
     tags,
     ...(tagMode ? { tagMode } : {}),
     salaryOnly,

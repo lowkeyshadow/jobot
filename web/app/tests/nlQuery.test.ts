@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { parseNaturalLanguageQuery } from "../lib/nlQuery";
+import {
+  applyNaturalLanguageQuery,
+  parseNaturalLanguageQuery,
+} from "../lib/nlQuery";
+import { parseJobsQuery } from "../lib/validation";
 
 describe("parseNaturalLanguageQuery", () => {
   it("parses the final-year CSE student benchmark query", () => {
@@ -157,5 +161,41 @@ describe("parseNaturalLanguageQuery", () => {
     const noise = parseNaturalLanguageQuery("hello there");
     expect(noise.filters).toEqual({});
     expect(noise.explanation).toBe("No filters recognized");
+  });
+});
+
+describe("applyNaturalLanguageQuery", () => {
+  it("forwards eligibleCountry and geoMode from parsed India query", () => {
+    const input = parseJobsQuery(
+      new URLSearchParams("nl=1&q=remote+backend+internships+in+India"),
+    );
+    const applied = applyNaturalLanguageQuery(input);
+
+    expect(applied.input.region).toBe("india");
+    expect(applied.input.eligibleCountry).toBe("IN");
+    expect(applied.input.geoMode).toBe("confirmed");
+    expect(applied.parsedQuery.rawQuery).toBe(
+      "remote backend internships in India",
+    );
+  });
+
+  it("respects explicit user overrides for eligibleCountry and geoMode", () => {
+    const input = parseJobsQuery(
+      new URLSearchParams(
+        "nl=1&q=remote+backend+in+India&eligible_country=US&geo_mode=include_uncertain",
+      ),
+    );
+    const applied = applyNaturalLanguageQuery(input);
+
+    expect(applied.input.eligibleCountry).toBe("US");
+    expect(applied.input.geoMode).toBe("include_uncertain");
+  });
+
+  it("preserves q when no structured filters are recognized", () => {
+    const input = parseJobsQuery(new URLSearchParams("nl=1&q=acme+corp"));
+    const applied = applyNaturalLanguageQuery(input);
+
+    expect(applied.input.q).toBe("acme corp");
+    expect(applied.parsedQuery.rawQuery).toBe("acme corp");
   });
 });

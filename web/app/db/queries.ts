@@ -10,6 +10,18 @@ import { sanitizeFtsQuery, sanitizeTagFtsQuery, combineFtsQueries } from "../lib
   type UserInterests,
 } from "../lib/interests";
 import { evaluateJobGeoEligibility, type GeoTarget, type JobLike } from "../lib/geo";
+import {
+  NON_TECHNICAL_JOB_TAGS,
+  parseJobIntelligence,
+  safeParseJson,
+  toStringList,
+  type JobIntelligence,
+} from "../lib/jobIntel";
+export {
+  NON_TECHNICAL_JOB_TAGS,
+  parseJobIntelligence,
+  type JobIntelligence,
+};
 export type { JobRow } from "./schema";
 import type {
   ExperienceLevel,
@@ -24,38 +36,48 @@ import type {
 
 const JOB_COLUMNS_PER_ROW = 31;
 const SAFE_BOUND_PARAMS = 90;
+const MAX_QUERY_BOUND_PARAMS = 88;
+const MAX_QUERY_PAGE = 50;
+const MAX_FETCH_LIMIT = 2_500;
 const JOB_INSERT_CHUNK_SIZE = Math.floor(SAFE_BOUND_PARAMS / JOB_COLUMNS_PER_ROW);
 const EXPIRE_CHUNK_SIZE = 80;
 const BATCH_STATEMENT_LIMIT = 25;
 const PRUNE_LIMIT = 50;
 
-export const NON_TECHNICAL_JOB_TAGS = new Set([
-  "equity",
-  "performance",
-  "systems",
-  "platform",
-  "async",
-  "visa-sponsorship",
-  "early-stage",
-  "founding-engineer",
-  "relocation",
-  "4-day-week",
-  "open-source",
-  "fintech",
-  "devtools",
-  "saas",
-  "healthtech",
-  "edtech",
-  "ecommerce",
-  "gaming",
-  "robotics",
-  "climate",
-  "compliance",
-  "b2b",
-  "early-career",
-  "new-grad",
-  "international",
-]);
+function slimJobColumns() {
+  return {
+    id: jobs.id,
+    contentHash: jobs.contentHash,
+    source: jobs.source,
+    externalId: jobs.externalId,
+    company: jobs.company,
+    companySlug: jobs.companySlug,
+    title: jobs.title,
+    location: jobs.location,
+    workMode: jobs.workMode,
+    region: jobs.region,
+    roleCategory: jobs.roleCategory,
+    experienceLevel: jobs.experienceLevel,
+    tagsJson: jobs.tagsJson,
+    tagsText: jobs.tagsText,
+    salaryMin: jobs.salaryMin,
+    salaryMax: jobs.salaryMax,
+    salaryCurrency: jobs.salaryCurrency,
+    applyUrl: jobs.applyUrl,
+    sourceUrl: jobs.sourceUrl,
+    descriptionSnippet: jobs.descriptionSnippet,
+    descriptionKey: jobs.descriptionKey,
+    postedAt: jobs.postedAt,
+    firstSeenAt: jobs.firstSeenAt,
+    lastSeenAt: jobs.lastSeenAt,
+    isActive: jobs.isActive,
+    canonicalKey: jobs.canonicalKey,
+    yearsMin: jobs.yearsMin,
+    yearsMax: jobs.yearsMax,
+    qualityScore: jobs.qualityScore,
+    intelligenceJson: jobs.intelligenceJson,
+  };
+}
 
 export type Database = DrizzleD1Database<typeof schema>;
 
@@ -82,211 +104,6 @@ export async function getActiveJobHashes(
     })
     .from(jobs)
     .where(eq(jobs.isActive, true));
-}
-
-export interface JobIntelligence {
-  requiredSkills: string[];
-  optionalSkills: string[];
-  seniority: string | null;
-  summary: string;
-  qualitySignals: string[];
-  geoScope: string | null;
-  eligibleCountries: string[];
-  functionalArea: string | null;
-  roleConfidence: number | null;
-  expConfidence: number | null;
-  geoConfidence: number | null;
-  raw: Record<string, unknown>;
-}
-
-function firstStringValue(
-  raw: Record<string, unknown>,
-  keys: readonly string[],
-): string | null {
-  for (const key of keys) {
-    const value = raw[key];
-    if (typeof value === "string" && value.trim()) {
-      return value.trim();
-    }
-  }
-  return null;
-}
-
-function firstNumberValue(
-  raw: Record<string, unknown>,
-  keys: readonly string[],
-): number | null {
-  for (const key of keys) {
-    const value = raw[key];
-    if (typeof value === "number" && Number.isFinite(value)) {
-      return value;
-    }
-    if (typeof value === "string" && value.trim()) {
-      const parsed = Number(value);
-      if (Number.isFinite(parsed)) {
-        return parsed;
-      }
-    }
-  }
-  return null;
-}
-
-function toStringListPreserveCase(value: unknown): string[] {
-  if (!Array.isArray(value)) {
-    return [];
-  }
-  const seen = new Set<string>();
-  const result: string[] = [];
-  for (const entry of value) {
-    if (typeof entry !== "string") {
-      continue;
-    }
-    const normalized = entry.trim();
-    const dedupeKey = normalized.toLowerCase();
-    if (normalized && !seen.has(dedupeKey)) {
-      seen.add(dedupeKey);
-      result.push(normalized);
-    }
-  }
-  return result;
-}
-
-function firstStringListPreserveCase(
-  raw: Record<string, unknown>,
-  keys: readonly string[],
-): string[] {
-  for (const key of keys) {
-    const list = toStringListPreserveCase(raw[key]);
-    if (list.length > 0) {
-      return list;
-    }
-  }
-  return [];
-}
-
-function toStringList(value: unknown): string[] {
-  if (!Array.isArray(value)) {
-    return [];
-  }
-  const seen = new Set<string>();
-  const result: string[] = [];
-  for (const entry of value) {
-    if (typeof entry !== "string") {
-      continue;
-    }
-    const normalized = entry.trim().toLowerCase();
-    if (normalized && !seen.has(normalized)) {
-      seen.add(normalized);
-      result.push(normalized);
-    }
-  }
-  return result;
-}
-
-function firstList(...values: unknown[]): string[] {
-  for (const value of values) {
-    const list = toStringList(value);
-    if (list.length > 0) {
-      return list;
-    }
-  }
-  return [];
-}
-
-export function parseJobIntelligence(
-  job: Pick<JobRow, "intelligenceJson" | "tagsJson" | "yearsMin" | "yearsMax" | "qualityScore" | "canonicalKey">,
-): JobIntelligence {
-  let raw: Record<string, unknown> = {};
-  try {
-    const parsed: unknown = JSON.parse(job.intelligenceJson || "{}");
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      raw = parsed as Record<string, unknown>;
-    }
-  } catch {
-    raw = {};
-  }
-
-  const requiredSkills = firstList(
-    raw.requiredSkills,
-    raw.reqSkills,
-    raw.required_skills,
-    raw.mustHaveSkills,
-  );
-  const optionalSkills = firstList(
-    raw.optionalSkills,
-    raw.optSkills,
-    raw.optional_skills,
-    raw.niceToHaveSkills,
-    raw.preferredSkills,
-  );
-
-  const jobTags = toStringList(job.tagsJson ? safeParseJson(job.tagsJson) : []);
-  const technicalJobTags = jobTags.filter(
-    (tag) => !NON_TECHNICAL_JOB_TAGS.has(tag),
-  );
-  const filteredRequired = requiredSkills.filter(
-    (tag) => !NON_TECHNICAL_JOB_TAGS.has(tag),
-  );
-  const filteredOptional = optionalSkills.filter(
-    (tag) => !NON_TECHNICAL_JOB_TAGS.has(tag),
-  );
-
-  const seniorityValue = raw.seniority ?? raw.level ?? raw.seniorityLevel;
-  const seniority =
-    typeof seniorityValue === "string" && seniorityValue.trim()
-      ? seniorityValue.trim().toLowerCase()
-      : null;
-  const summaryValue = raw.summary ?? raw.roleSummary;
-  const summary =
-    typeof summaryValue === "string" ? summaryValue.trim() : "";
-  const qualitySignals = firstList(
-    raw.qualitySignals,
-    raw.flags,
-    raw.qualityFlags,
-    raw.signals,
-  );
-
-  return {
-    requiredSkills: filteredRequired.length > 0 ? filteredRequired : [],
-    optionalSkills:
-      filteredRequired.length > 0
-        ? filteredOptional
-        : [...filteredOptional, ...technicalJobTags],
-    seniority,
-    summary,
-    qualitySignals,
-    geoScope: firstStringValue(raw, ["geoScope", "geo_scope", "scope"]),
-    eligibleCountries: firstStringListPreserveCase(raw, [
-      "eligibleCountries",
-      "eligible_countries",
-      "countries",
-      "eligibleRegions",
-      "eligible_regions",
-    ]),
-    functionalArea: firstStringValue(raw, [
-      "functionalArea",
-      "functional_area",
-      "function",
-      "department",
-    ]),
-    roleConfidence: firstNumberValue(raw, ["roleConfidence", "role_confidence"]),
-    expConfidence: firstNumberValue(raw, [
-      "expConfidence",
-      "exp_confidence",
-      "experienceConfidence",
-      "experience_confidence",
-    ]),
-    geoConfidence: firstNumberValue(raw, ["geoConfidence", "geo_confidence"]),
-    raw,
-  };
-}
-
-function safeParseJson(value: string): unknown {
-  try {
-    return JSON.parse(value);
-  } catch {
-    return [];
-  }
 }
 
 export interface JobPage {
@@ -720,8 +537,48 @@ export function buildJobsWhereConditions(
   options: JobsQueryOptions = {},
 ): { conditions: SQL[]; ftsQuery: string | undefined; isCompletelyUnfiltered: boolean } {
   const conditions: SQL[] = [eq(jobs.isActive, true)];
+  let usedParams = 1;
   const ftsExclusionClauses: string[] = [];
   let ftsQuery: string | undefined;
+
+  const locationQuery = buildLocationFtsQuery(input.locations);
+  const requestedRoles: string[] =
+    input.roles && input.roles.length > 0
+      ? input.roles
+      : input.role
+        ? [input.role]
+        : [];
+  const requestedExps: string[] = [];
+  if (input.exps && input.exps.length > 0) {
+    requestedExps.push(...input.exps);
+  } else if (input.exp) {
+    requestedExps.push(input.exp);
+  }
+  const hasIcExclusion =
+    requestedRoles.length > 0 &&
+    requestedRoles.every((role) => IC_ENGINEERING_QUERY_ROLES.has(role)) &&
+    !requestsManagementTitle(input.q, input.queries);
+  const hasIndiaExclusion = Boolean(
+    getIndiaScopedRegions(input, options) || input.eligibleCountry === "IN",
+  );
+  const sourceParamCount =
+    input.sources && input.sources.length > 0
+      ? input.sources.length
+      : input.source
+        ? 1
+        : 0;
+  const daysParamCount = input.days ? 1 : 0;
+  const locationParamCount = locationQuery ? 1 : 0;
+  const hiddenParamsReserve =
+    options.hiddenJobIds !== undefined
+      ? options.hiddenJobIds.length === 0
+        ? 0
+        : options.excludeHiddenForUserId
+          ? 1
+          : Math.min(options.hiddenJobIds.length, 40)
+      : options.excludeHiddenForUserId
+        ? 1
+        : 0;
 
   const interests = options.interests ?? null;
   const useInterests = Boolean(
@@ -734,14 +591,6 @@ export function buildJobsWhereConditions(
     const tagFtsQuery = sanitizeTagFtsQuery(input.tags, input.tagMode ?? "all");
     const skillsFtsQuery = buildOrFtsQuery(effective.skills);
     const conditionInterests = { ...effective, skills: [] };
-    const interestConditions = buildInterestFilterConditions(
-      conditionInterests,
-    );
-    for (const condition of interestConditions) {
-      if (condition) {
-        conditions.push(condition);
-      }
-    }
     const combined = combineFtsQueries(
       userFtsQuery,
       tagFtsQuery,
@@ -750,21 +599,70 @@ export function buildJobsWhereConditions(
     if (combined) {
       ftsQuery = combined;
     }
+
+    const nonCompanyInterestParams =
+      effective.roles.length +
+      effective.workModes.length +
+      effective.regions.length +
+      effective.experienceLevels.length +
+      (effective.excludedSkills.length > 0 ? 1 : 0);
+    const hasPotentialExclusion =
+      hasIcExclusion || hasIndiaExclusion || requestedExps.length > 0;
+    const reservedForRest =
+      locationParamCount +
+      sourceParamCount +
+      daysParamCount +
+      hiddenParamsReserve +
+      (hasPotentialExclusion ? 1 : 0) +
+      (ftsQuery ? 1 : 0);
+    const maxCompanies = Math.max(
+      0,
+      Math.floor(
+        (MAX_QUERY_BOUND_PARAMS -
+          usedParams -
+          nonCompanyInterestParams -
+          reservedForRest) /
+          2,
+      ),
+    );
+    const appliedCompanies = Math.min(
+      new Set(
+        effective.companies.map((c) => c.trim().toLowerCase()).filter(Boolean),
+      ).size,
+      maxCompanies,
+      20,
+    );
+    const interestConditions = buildInterestFilterConditions(
+      conditionInterests,
+      { maxCompanies },
+    );
+    for (const condition of interestConditions) {
+      if (condition) {
+        conditions.push(condition);
+      }
+    }
+    usedParams += nonCompanyInterestParams + appliedCompanies * 2;
   } else {
     if (input.modes && input.modes.length > 0) {
       conditions.push(inArray(jobs.workMode, input.modes));
+      usedParams += input.modes.length;
     } else if (input.mode) {
       conditions.push(eq(jobs.workMode, input.mode));
+      usedParams += 1;
     }
     if (input.roles && input.roles.length > 0) {
       conditions.push(inArray(jobs.roleCategory, input.roles));
+      usedParams += input.roles.length;
     } else if (input.role) {
       conditions.push(eq(jobs.roleCategory, input.role));
+      usedParams += 1;
     }
     if (input.regions && input.regions.length > 0) {
       conditions.push(inArray(jobs.region, input.regions));
+      usedParams += input.regions.length;
     } else if (input.region) {
       conditions.push(eq(jobs.region, input.region));
+      usedParams += 1;
     }
     if (input.exps && input.exps.length > 0) {
       const expValues = Array.from(
@@ -775,13 +673,16 @@ export function buildJobsWhereConditions(
         ),
       );
       conditions.push(inArray(jobs.experienceLevel, expValues));
+      usedParams += expValues.length;
     } else if (input.exp) {
       if (input.exp === "beginner") {
         conditions.push(
           inArray(jobs.experienceLevel, ["internship", "fresher"]),
         );
+        usedParams += 2;
       } else {
         conditions.push(eq(jobs.experienceLevel, input.exp));
+        usedParams += 1;
       }
     }
     if (input.salaryOnly) {
@@ -793,6 +694,7 @@ export function buildJobsWhereConditions(
       conditions.push(
         sql`(COALESCE(jobs.salary_min, jobs.salary_max) * (${SALARY_USD_MULTIPLIER})) >= ${input.minSalary}`,
       );
+      usedParams += 1;
     }
     const query = buildUserSearchFtsQuery(input.q, input.queries);
     const tagQuery = sanitizeTagFtsQuery(input.tags, input.tagMode ?? "all");
@@ -802,33 +704,17 @@ export function buildJobsWhereConditions(
     }
   }
 
-  const locationQuery = buildLocationFtsQuery(input.locations);
   if (locationQuery) {
     conditions.push(
       sql`jobs.rowid IN (SELECT rowid FROM jobs_fts WHERE jobs_fts MATCH ${locationQuery})`,
     );
+    usedParams += 1;
   }
 
-  const requestedRoles: string[] =
-    input.roles && input.roles.length > 0
-      ? input.roles
-      : input.role
-        ? [input.role]
-        : [];
-  if (
-    requestedRoles.length > 0 &&
-    requestedRoles.every((role) => IC_ENGINEERING_QUERY_ROLES.has(role)) &&
-    !requestsManagementTitle(input.q, input.queries)
-  ) {
+  if (hasIcExclusion) {
     ftsExclusionClauses.push(buildIcTitleExclusionFts());
   }
 
-  const requestedExps: string[] = [];
-  if (input.exps && input.exps.length > 0) {
-    requestedExps.push(...input.exps);
-  } else if (input.exp) {
-    requestedExps.push(input.exp);
-  }
   if (requestedExps.length > 0) {
     const expSet = new Set(requestedExps);
     const hasSenior = expSet.has("senior");
@@ -859,7 +745,7 @@ export function buildJobsWhereConditions(
     }
   }
 
-  if (getIndiaScopedRegions(input, options) || input.eligibleCountry === "IN") {
+  if (hasIndiaExclusion) {
     conditions.push(
       sql`NOT (
         lower(coalesce(jobs.intelligence_json, '')) LIKE '%remote_us_only%'
@@ -884,31 +770,17 @@ export function buildJobsWhereConditions(
 
   if (input.sources && input.sources.length > 0) {
     conditions.push(inArray(jobs.source, input.sources));
+    usedParams += input.sources.length;
   } else if (input.source) {
     conditions.push(eq(jobs.source, input.source));
+    usedParams += 1;
   }
   if (input.days) {
     const cutoff = new Date(
       Date.now() - input.days * 24 * 60 * 60 * 1000,
     ).toISOString();
     conditions.push(sql`jobs.posted_at >= ${cutoff}`);
-  }
-
-  if (options.hiddenJobIds !== undefined) {
-    if (options.hiddenJobIds.length > 0 && options.hiddenJobIds.length <= 40) {
-      conditions.push(notInArray(jobs.id, options.hiddenJobIds));
-    } else if (
-      options.hiddenJobIds.length > 40 &&
-      options.excludeHiddenForUserId
-    ) {
-      conditions.push(
-        sql`NOT EXISTS (SELECT 1 FROM user_job_states WHERE user_id = ${options.excludeHiddenForUserId} AND job_id = jobs.id AND state = 'hidden')`,
-      );
-    }
-  } else if (options.excludeHiddenForUserId) {
-    conditions.push(
-      sql`NOT EXISTS (SELECT 1 FROM user_job_states WHERE user_id = ${options.excludeHiddenForUserId} AND job_id = jobs.id AND state = 'hidden')`,
-    );
+    usedParams += 1;
   }
 
   if (!useInterests && input.excludeTags && input.excludeTags.length > 0) {
@@ -916,6 +788,34 @@ export function buildJobsWhereConditions(
     if (excludeQuery) {
       ftsExclusionClauses.push(excludeQuery);
     }
+  }
+
+  const reservedAfterHidden =
+    (ftsExclusionClauses.length > 0 ? 1 : 0) + (ftsQuery ? 1 : 0);
+  const remainingForHidden = Math.max(
+    0,
+    MAX_QUERY_BOUND_PARAMS - usedParams - reservedAfterHidden,
+  );
+
+  if (options.hiddenJobIds !== undefined) {
+    if (
+      options.hiddenJobIds.length > 0 &&
+      options.hiddenJobIds.length <= 40 &&
+      options.hiddenJobIds.length <= remainingForHidden
+    ) {
+      conditions.push(notInArray(jobs.id, options.hiddenJobIds));
+    } else if (options.hiddenJobIds.length > 0 && options.excludeHiddenForUserId) {
+      conditions.push(
+        sql`NOT EXISTS (SELECT 1 FROM user_job_states WHERE user_id = ${options.excludeHiddenForUserId} AND job_id = jobs.id AND state = 'hidden')`,
+      );
+    } else if (options.hiddenJobIds.length > 0 && remainingForHidden > 0) {
+      const cappedHidden = options.hiddenJobIds.slice(0, remainingForHidden);
+      conditions.push(notInArray(jobs.id, cappedHidden));
+    }
+  } else if (options.excludeHiddenForUserId) {
+    conditions.push(
+      sql`NOT EXISTS (SELECT 1 FROM user_job_states WHERE user_id = ${options.excludeHiddenForUserId} AND job_id = jobs.id AND state = 'hidden')`,
+    );
   }
 
   if (ftsExclusionClauses.length > 0) {
@@ -988,7 +888,9 @@ export async function queryJobs(
   );
 
   const where = and(...conditions);
-  const offset = (input.page - 1) * input.pageSize;
+  const page = Math.min(MAX_QUERY_PAGE, Math.max(1, input.page));
+  const pageSize = Math.min(50, Math.max(1, input.pageSize));
+  const offset = (page - 1) * pageSize;
   const indiaScoped =
     Boolean(getIndiaScopedRegions(input, options)) || input.eligibleCountry === "IN";
   const indiaOrderClause: SQL[] = indiaScoped
@@ -1034,14 +936,15 @@ export async function queryJobs(
   // Fetch an extra window from the start so duplicates (and restricted
   // non-India rows) removed in JS do not shrink the requested page.
   let fetchLimit = Math.max(
-    input.pageSize,
-    input.page === 1 ? input.pageSize * 3 : offset + input.pageSize * 2,
+    pageSize,
+    page === 1 ? pageSize * 3 : offset + pageSize * 2,
   );
   if (indiaScoped) {
     fetchLimit = Math.max(fetchLimit, 300);
   }
+  fetchLimit = Math.min(MAX_FETCH_LIMIT, fetchLimit);
   const rowsQuery = db
-    .select()
+    .select(slimJobColumns())
     .from(jobs)
     .where(where)
     .orderBy(...orderByClause)
@@ -1069,7 +972,9 @@ export async function queryJobs(
       countRows = await countQuery;
     }
   }
-  const rows: JobRow[] = Array.isArray(rowsResult) ? rowsResult : [];
+  const rows: JobRow[] = Array.isArray(rowsResult)
+    ? rowsResult.map((row) => ({ ...row, descriptionHtml: "" }))
+    : [];
 
   const countRow = (Array.isArray(countRows) ? countRows[0] : undefined) as
     | { total?: number; count?: number }
@@ -1127,17 +1032,17 @@ export async function queryJobs(
   if (fetchedAllRows) {
     total = processedRows.length;
   }
-  const totalPages = Math.max(1, Math.ceil(total / input.pageSize));
-  const pageRows = processedRows.slice(offset, offset + input.pageSize);
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const pageRows = processedRows.slice(offset, offset + pageSize);
 
   return {
     jobs: pageRows,
-    page: input.page,
-    pageSize: input.pageSize,
+    page,
+    pageSize,
     total,
     totalPages,
-    hasNext: input.page < totalPages,
-    hasPrev: input.page > 1,
+    hasNext: page < totalPages,
+    hasPrev: page > 1,
   };
 }
 

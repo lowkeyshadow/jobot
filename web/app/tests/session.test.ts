@@ -301,4 +301,68 @@ describe("session and account sync", () => {
     expect(count(mock, "user_radars")).toBe(0);
     expect(count(mock, "user_job_states")).toBe(0);
   });
+
+  it("prevents cross-user radar overwrite in upsertUserRadar", async () => {
+    const alice = await upsertGoogleUserAndCreateSession(env, PROFILE);
+    const bob = await upsertGoogleUserAndCreateSession(env, {
+      sub: "google-sub-2",
+      email: "bob@example.com",
+      emailVerified: true,
+      name: "Bob",
+      avatarUrl: "https://example.com/bob.png",
+    });
+
+    await upsertUserRadar(env, alice.user.id, {
+      id: "shared-radar-id",
+      name: "Alice Radar",
+      filters: { mode: "remote" },
+    });
+
+    await upsertUserRadar(env, bob.user.id, {
+      id: "shared-radar-id",
+      name: "Bob Hijack",
+      filters: { mode: "onsite" },
+    });
+
+    const stored = mock.raw
+      .prepare("SELECT user_id, name, filters_json FROM user_radars WHERE id = ?")
+      .get("shared-radar-id") as {
+      user_id: string;
+      name: string;
+      filters_json: string;
+    };
+    expect(stored.user_id).toBe(alice.user.id);
+    expect(stored.name).toBe("Alice Radar");
+    expect(JSON.parse(stored.filters_json).mode).toBe("remote");
+  });
+
+  it("deletes candidate_profiles, job_applications, and job_feedback in deleteUserAccount", async () => {
+    const created = await upsertGoogleUserAndCreateSession(env, PROFILE);
+    const now = new Date().toISOString();
+    mock.raw
+      .prepare(
+        `INSERT INTO candidate_profiles (id, user_id, name, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?)`,
+      )
+      .run("prof-1", created.user.id, "Main", now, now);
+    mock.raw
+      .prepare(
+        `INSERT INTO job_applications (user_id, job_id, profile_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?)`,
+      )
+      .run(created.user.id, "job-1", "prof-1", now, now);
+    mock.raw
+      .prepare(
+        `INSERT INTO job_feedback (user_id, job_id, signal, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?)`,
+      )
+      .run(created.user.id, "job-1", "like", now, now);
+
+    await deleteUserAccount(env, created.user.id);
+
+    expect(count(mock, "candidate_profiles")).toBe(0);
+    expect(count(mock, "job_applications")).toBe(0);
+    expect(count(mock, "job_feedback")).toBe(0);
+    expect(count(mock, "users")).toBe(0);
+  });
 });
