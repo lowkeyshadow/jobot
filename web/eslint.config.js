@@ -36,7 +36,10 @@ export default tseslint.config(
   {
     files: ["app/routes/**/*.tsx", "app/root.tsx"],
     rules: {
-      "@typescript-eslint/no-unused-vars": "off",
+      "@typescript-eslint/no-unused-vars": [
+        "error",
+        { argsIgnorePattern: "^_", varsIgnorePattern: "^_" },
+      ],
     },
   },
 );

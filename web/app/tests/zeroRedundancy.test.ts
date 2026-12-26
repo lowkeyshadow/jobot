@@ -49,6 +49,32 @@ describe("zero redundancy and semantic tokens", () => {
     expect(violations).toEqual([]);
   });
 
+  it("bans raw hex, color functions, and white/black utilities in TSX components/routes", () => {
+    const tsxFiles = SOURCE_FILES.filter(
+      (file) =>
+        file.endsWith(".tsx") &&
+        (file.includes(join(APP_DIR, "components")) ||
+          file.includes(join(APP_DIR, "routes"))),
+    );
+    const banned =
+      /(?<![A-Za-z0-9_/-])#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})\b|\b(?:rgb|rgba|hsl|oklch)\(|\b(?:bg|text)-(?:white|black)\b/g;
+    const violations: string[] = [];
+
+    for (const file of tsxFiles) {
+      const lines = read(file).split(/\r?\n/);
+      lines.forEach((line, index) => {
+        const matches = line.match(banned);
+        if (matches) {
+          violations.push(
+            `${relative(APP_DIR, file)}:${index + 1}: ${Array.from(new Set(matches)).join(", ")}`,
+          );
+        }
+      });
+    }
+
+    expect(violations).toEqual([]);
+  });
+
   it("renders each canonical action label exactly once", () => {
     const componentFiles = SOURCE_FILES.filter(
       (file) =>
