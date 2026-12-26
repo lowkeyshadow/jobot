@@ -1,10 +1,12 @@
 import { and, desc, eq, sql } from "drizzle-orm";
 import { getDb } from "../db/queries";
 import {
+  candidateProfiles,
   jobApplications,
   jobs,
   type JobApplicationRow,
 } from "../db/schema";
+import { isRecord } from "./apiHelpers";
 
 export const PIPELINE_STAGES = [
   "discovered",
@@ -63,10 +65,6 @@ const APPLIED_OR_LATER = new Set<PipelineStage>([
   "interviewing",
   "offer",
 ]);
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function parseJsonObject(value: string | null | undefined): Record<string, unknown> {
   if (!value) {
@@ -328,6 +326,21 @@ export async function upsertApplication(
       typeof rawProfile === "string" && rawProfile.trim()
         ? rawProfile.trim().slice(0, 128)
         : null;
+    if (profileId) {
+      const owned = await db
+        .select({ id: candidateProfiles.id })
+        .from(candidateProfiles)
+        .where(
+          and(
+            eq(candidateProfiles.id, profileId),
+            eq(candidateProfiles.userId, userId),
+          ),
+        )
+        .limit(1);
+      if (!owned[0]) {
+        throw new Error("profile_not_found");
+      }
+    }
   }
 
   let appliedAt: string | null = existing?.appliedAt ?? null;

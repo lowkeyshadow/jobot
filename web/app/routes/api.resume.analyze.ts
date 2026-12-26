@@ -1,6 +1,7 @@
 import { eq } from "drizzle-orm";
 import { getDb } from "../db/queries";
 import { jobs } from "../db/schema";
+import { isRecord, readBoundedJsonBody } from "../lib/apiHelpers";
 import { verifySameOrigin } from "../lib/google-oauth";
 import {
   computeProfileCompleteness,
@@ -18,10 +19,6 @@ import { getSessionFromRequest } from "../lib/session";
 import type { Route } from "./+types/api.resume.analyze";
 
 const NO_STORE = { "cache-control": "no-store" } as const;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function applyResumeToProfile(
   profile: CandidateProfile,
@@ -81,15 +78,14 @@ export async function action({ request, context }: Route.ActionArgs) {
     );
   }
 
-  let body: unknown;
-  try {
-    body = await request.json();
-  } catch {
+  const parsedBody = await readBoundedJsonBody(request);
+  if (!parsedBody.ok) {
     return Response.json(
-      { error: "invalid_json" },
-      { status: 400, headers: NO_STORE },
+      { error: parsedBody.error },
+      { status: parsedBody.status, headers: NO_STORE },
     );
   }
+  const body = parsedBody.data;
   if (!isRecord(body)) {
     return Response.json(
       { error: "invalid_json" },

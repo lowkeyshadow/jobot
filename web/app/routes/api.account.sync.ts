@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { readBoundedJsonBody } from "../lib/apiHelpers";
 import { verifySameOrigin } from "../lib/google-oauth";
 import { saveUserInterests } from "../lib/interests";
 import {
@@ -143,15 +144,14 @@ export async function action({ request, context }: Route.ActionArgs) {
     );
   }
 
-  let body: unknown;
-  try {
-    body = await request.json();
-  } catch {
+  const parsedBody = await readBoundedJsonBody(request);
+  if (!parsedBody.ok) {
     return Response.json(
-      { error: "invalid_json" },
-      { status: 400, headers: NO_STORE },
+      { error: parsedBody.error },
+      { status: parsedBody.status, headers: NO_STORE },
     );
   }
+  const body = parsedBody.data;
 
   const parsed = syncPayloadSchema.safeParse(body);
   if (!parsed.success) {

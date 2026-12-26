@@ -15,40 +15,50 @@ export interface RateLimitResult {
 
 const buckets = new Map<string, RateLimitBucket>();
 
+// Deleting keys from a JS Map during iteration is spec-safe; also handle
+// non-finite timestamps defensively so expired entries can always be reclaimed.
 function pruneExpired(now: number): void {
   for (const [key, bucket] of buckets) {
-    if (bucket.resetTime <= now) {
+    if (!Number.isFinite(bucket.resetTime) || bucket.resetTime <= now) {
       buckets.delete(key);
     }
   }
 }
 
-function evictOldest(): void {
+function evictOldest(): boolean {
   const oldest = buckets.keys().next();
-  if (!oldest.done) {
-    buckets.delete(oldest.value);
+  if (oldest.done) {
+    return false;
   }
+  return buckets.delete(oldest.value);
 }
 
+/**
+ * Fixed-window, isolate-local rate limiter bounded by MAX_RATE_LIMIT_BUCKETS.
+ * Expired entries are pruned lazily before evicting oldest keys.
+ */
 export function checkRateLimit(
   key: string,
   limit: number,
   windowMs: number,
   now: number = Date.now(),
 ): RateLimitResult {
-  const safeLimit = Math.max(1, Math.floor(limit));
-  const safeWindow = Math.max(1, Math.floor(windowMs));
+  const safeNow = Number.isFinite(now) ? now : Date.now();
+  const safeLimit = Number.isFinite(limit) ? Math.max(1, Math.floor(limit)) : 1;
+  const safeWindow = Number.isFinite(windowMs)
+    ? Math.max(1, Math.floor(windowMs))
+    : 1;
 
   let bucket = buckets.get(key);
-  if (!bucket || bucket.resetTime <= now) {
+  if (!bucket || !Number.isFinite(bucket.resetTime) || bucket.resetTime <= safeNow) {
     if (buckets.size >= MAX_RATE_LIMIT_BUCKETS) {
-      pruneExpired(now);
-      while (buckets.size >= MAX_RATE_LIMIT_BUCKETS) {
-        evictOldest();
+      pruneExpired(safeNow);
+      while (buckets.size >= MAX_RATE_LIMIT_BUCKETS && evictOldest()) {
+        // Keep map bounded even when all entries remain active.
       }
     }
     buckets.delete(key);
-    bucket = { count: 0, resetTime: now + safeWindow };
+    bucket = { count: 0, resetTime: safeNow + safeWindow };
     buckets.set(key, bucket);
   }
 
@@ -60,7 +70,7 @@ export function checkRateLimit(
       resetTime: bucket.resetTime,
       retryAfterSeconds: Math.max(
         1,
-        Math.ceil((bucket.resetTime - now) / 1000),
+        Math.ceil((bucket.resetTime - safeNow) / 1000),
       ),
     };
   }

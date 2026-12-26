@@ -1,3 +1,4 @@
+import { isRecord, readBoundedJsonBody } from "../lib/apiHelpers";
 import { verifySameOrigin } from "../lib/google-oauth";
 import {
   deleteJobFeedback,
@@ -9,18 +10,6 @@ import { getSessionFromRequest } from "../lib/session";
 import type { Route } from "./+types/api.feedback";
 
 const NO_STORE = { "cache-control": "no-store" } as const;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-async function readJsonBody(request: Request): Promise<unknown | null> {
-  try {
-    return await request.json();
-  } catch {
-    return null;
-  }
-}
 
 export async function loader({ request, context }: Route.LoaderArgs) {
   const env = context.cloudflare.env;
@@ -74,9 +63,18 @@ export async function action({ request, context }: Route.ActionArgs) {
       url.searchParams.get("id") ??
       "";
     if (!jobId) {
-      const body = await readJsonBody(request);
-      if (isRecord(body)) {
-        const candidate = body.jobId ?? body.job_id ?? body.id;
+      const parsedBody = await readBoundedJsonBody(request);
+      if (!parsedBody.ok && parsedBody.status === 413) {
+        return Response.json(
+          { error: parsedBody.error },
+          { status: 413, headers: NO_STORE },
+        );
+      }
+      if (parsedBody.ok && isRecord(parsedBody.data)) {
+        const candidate =
+          parsedBody.data.jobId ??
+          parsedBody.data.job_id ??
+          parsedBody.data.id;
         if (typeof candidate === "string") {
           jobId = candidate;
         }
@@ -98,7 +96,14 @@ export async function action({ request, context }: Route.ActionArgs) {
     return Response.json({ ok: true, deleted: true }, { headers: NO_STORE });
   }
 
-  const body = await readJsonBody(request);
+  const parsedBody = await readBoundedJsonBody(request);
+  if (!parsedBody.ok) {
+    return Response.json(
+      { error: parsedBody.error },
+      { status: parsedBody.status, headers: NO_STORE },
+    );
+  }
+  const body = parsedBody.data;
   if (!isRecord(body)) {
     return Response.json(
       { error: "invalid_json" },
