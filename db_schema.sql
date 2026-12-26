@@ -34,7 +34,9 @@ CREATE TABLE IF NOT EXISTS jobs (
   years_min INTEGER,                                -- Extracted minimum years of experience
   years_max INTEGER,                                -- Extracted maximum years of experience
   quality_score INTEGER NOT NULL DEFAULT 70,        -- 0..100 listing quality & reliability score
-  intelligence_json TEXT NOT NULL DEFAULT '{}'      -- Required/optional skills, education, salary status, flags, functionalArea, geoScope, confidence
+  intelligence_json TEXT NOT NULL DEFAULT '{}',     -- Required/optional skills, education, salary status, flags, functionalArea, geoScope, confidence
+  geo_scope TEXT NOT NULL DEFAULT '',               -- Extracted geo scope for indexed filtering
+  salary_usd_max INTEGER                            -- Normalized USD max salary for indexed sorting
 );
 
 CREATE INDEX IF NOT EXISTS idx_jobs_active_posted ON jobs (is_active, posted_at DESC);
@@ -55,6 +57,8 @@ CREATE INDEX IF NOT EXISTS idx_jobs_company_lower_first_seen ON jobs (lower(comp
 CREATE INDEX IF NOT EXISTS idx_jobs_active_company_slug_lower ON jobs (is_active, lower(company_slug));
 CREATE INDEX IF NOT EXISTS idx_jobs_active_canonical ON jobs (is_active, canonical_key);
 CREATE INDEX IF NOT EXISTS idx_jobs_active_quality_posted ON jobs (is_active, quality_score DESC, posted_at DESC);
+CREATE INDEX IF NOT EXISTS idx_jobs_active_geo_posted ON jobs (is_active, geo_scope, posted_at DESC);
+CREATE INDEX IF NOT EXISTS idx_jobs_active_salary_usd ON jobs (is_active, salary_usd_max DESC, posted_at DESC);
 
 -- External-content FTS5 index synced via triggers (avoids full-table LIKE scans)
 CREATE VIRTUAL TABLE IF NOT EXISTS jobs_fts USING fts5(
@@ -327,3 +331,9 @@ CREATE TABLE IF NOT EXISTS job_feedback (
 );
 
 CREATE INDEX IF NOT EXISTS idx_job_feedback_user ON job_feedback (user_id, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS facet_snapshots (
+  id INTEGER PRIMARY KEY,
+  snapshot_json TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);

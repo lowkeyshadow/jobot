@@ -35,6 +35,7 @@ const REQUIRED_TABLES = [
   "candidate_profiles",
   "job_applications",
   "job_feedback",
+  "facet_snapshots",
 ];
 const REQUIRED_INDEXES = [
   "idx_jobs_active_posted",
@@ -64,6 +65,8 @@ const REQUIRED_INDEXES = [
   "idx_candidate_profiles_user",
   "idx_job_applications_user_stage",
   "idx_job_feedback_user",
+  "idx_jobs_active_geo_posted",
+  "idx_jobs_active_salary_usd",
 ];
 
 const errors = [];

@@ -2,7 +2,15 @@ import { and, asc, desc, eq, inArray, lt, notInArray, sql, type SQL } from "driz
 import type { BatchItem } from "drizzle-orm/batch";
 import { drizzle, type DrizzleD1Database } from "drizzle-orm/d1";
 import * as schema from "./schema";
-import { ingestRuns, jobs, sources, userJobStates, type JobRow, type NewJobRow } from "./schema";
+import {
+  facetSnapshots,
+  ingestRuns,
+  jobs,
+  sources,
+  userJobStates,
+  type JobRow,
+  type NewJobRow,
+} from "./schema";
 import { sanitizeFtsQuery, sanitizeTagFtsQuery, combineFtsQueries } from "../lib/fts";import {
   buildInterestFilterConditions,
   buildOrFtsQuery,
@@ -34,7 +42,7 @@ import type {
   WorkMode,
 } from "../lib/validation";
 
-const JOB_COLUMNS_PER_ROW = 31;
+const JOB_COLUMNS_PER_ROW = 33;
 const SAFE_BOUND_PARAMS = 90;
 const MAX_QUERY_BOUND_PARAMS = 88;
 const MAX_QUERY_PAGE = 50;
@@ -76,6 +84,8 @@ function slimJobColumns() {
     yearsMax: jobs.yearsMax,
     qualityScore: jobs.qualityScore,
     intelligenceJson: jobs.intelligenceJson,
+    geoScope: jobs.geoScope,
+    salaryUsdMax: jobs.salaryUsdMax,
   };
 }
 
@@ -138,22 +148,71 @@ export async function getHiddenJobIdsForUser(
   return rows.map((row) => row.jobId);
 }
 
+const SALARY_USD_MULTIPLIERS: Record<string, number> = {
+  EUR: 1.08,
+  GBP: 1.25,
+  CHF: 1.12,
+  CAD: 0.72,
+  AUD: 0.65,
+  SGD: 0.74,
+  INR: 0.012,
+  JPY: 0.0067,
+  BRL: 0.18,
+  MXN: 0.05,
+  PLN: 0.25,
+  RUB: 0.01,
+};
+
 const SALARY_USD_MULTIPLIER = sql.raw(
   "CASE upper(coalesce(jobs.salary_currency, 'USD')) " +
-    "WHEN 'EUR' THEN 1.08 " +
-    "WHEN 'GBP' THEN 1.25 " +
-    "WHEN 'CHF' THEN 1.12 " +
-    "WHEN 'CAD' THEN 0.72 " +
-    "WHEN 'AUD' THEN 0.65 " +
-    "WHEN 'SGD' THEN 0.74 " +
-    "WHEN 'INR' THEN 0.012 " +
-    "WHEN 'JPY' THEN 0.0067 " +
-    "WHEN 'BRL' THEN 0.18 " +
-    "WHEN 'MXN' THEN 0.05 " +
-    "WHEN 'PLN' THEN 0.25 " +
-    "WHEN 'RUB' THEN 0.01 " +
-    "ELSE 1.0 END",
+    Object.entries(SALARY_USD_MULTIPLIERS)
+      .map(([currency, multiplier]) => `WHEN '${currency}' THEN ${multiplier}`)
+      .join(" ") +
+    " ELSE 1.0 END",
 );
+
+export function extractGeoScope(
+  intelligenceJson: string | null | undefined,
+): string {
+  if (!intelligenceJson) {
+    return "";
+  }
+  try {
+    const parsed: unknown = JSON.parse(intelligenceJson);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return "";
+    }
+    const record = parsed as Record<string, unknown>;
+    for (const key of ["geoScope", "geo_scope", "scope"]) {
+      const value = record[key];
+      if (typeof value === "string" && value.trim()) {
+        return value.trim().toLowerCase();
+      }
+    }
+    return "";
+  } catch {
+    return "";
+  }
+}
+
+export function computeSalaryUsdMax(
+  salaryMin: number | null | undefined,
+  salaryMax: number | null | undefined,
+  salaryCurrency: string | null | undefined,
+): number | null {
+  const rawMax =
+    typeof salaryMax === "number" && Number.isFinite(salaryMax)
+      ? salaryMax
+      : typeof salaryMin === "number" && Number.isFinite(salaryMin)
+        ? salaryMin
+        : null;
+  if (rawMax === null) {
+    return null;
+  }
+  const currency = (salaryCurrency ?? "USD").trim().toUpperCase() || "USD";
+  const multiplier = SALARY_USD_MULTIPLIERS[currency] ?? 1.0;
+  return Math.round(rawMax * multiplier);
+}
 
 const IC_ENGINEERING_QUERY_ROLES = new Set([
   "backend",
@@ -748,8 +807,14 @@ export function buildJobsWhereConditions(
   if (hasIndiaExclusion) {
     conditions.push(
       sql`NOT (
-        lower(coalesce(jobs.intelligence_json, '')) LIKE '%remote_us_only%'
-        OR lower(coalesce(jobs.intelligence_json, '')) LIKE '%remote_eu_only%'
+        jobs.geo_scope IN ('remote_us_only', 'remote_eu_only')
+        OR (
+          jobs.geo_scope = ''
+          AND (
+            lower(coalesce(jobs.intelligence_json, '')) LIKE '%remote_us_only%'
+            OR lower(coalesce(jobs.intelligence_json, '')) LIKE '%remote_eu_only%'
+          )
+        )
       )`,
     );
     ftsExclusionClauses.push(
@@ -896,7 +961,7 @@ export async function queryJobs(
   const indiaOrderClause: SQL[] = indiaScoped
     ? [
         asc(
-          sql`CASE WHEN jobs.region = 'india' THEN 0 WHEN lower(coalesce(jobs.intelligence_json, '')) LIKE '%remote_worldwide%' OR lower(coalesce(jobs.intelligence_json, '')) LIKE '%india%' OR lower(coalesce(jobs.intelligence_json, '')) LIKE '%"in"%' THEN 0 ELSE 1 END`,
+          sql`CASE WHEN jobs.region = 'india' OR jobs.geo_scope = 'remote_worldwide' THEN 0 WHEN lower(coalesce(jobs.intelligence_json, '')) LIKE '%remote_worldwide%' OR lower(coalesce(jobs.intelligence_json, '')) LIKE '%india%' OR lower(coalesce(jobs.intelligence_json, '')) LIKE '%"in"%' THEN 0 ELSE 1 END`,
         ),
       ]
     : [];
@@ -917,8 +982,10 @@ export async function queryJobs(
   } else if (input.sort === "salary_desc") {
     orderByClause = [
       ...indiaOrderClause,
-      sql`CASE WHEN COALESCE(jobs.salary_max, jobs.salary_min) IS NOT NULL THEN 0 ELSE 1 END`,
-      desc(sql`(COALESCE(jobs.salary_max, jobs.salary_min) * (${SALARY_USD_MULTIPLIER}))`),
+      sql`CASE WHEN COALESCE(jobs.salary_usd_max, jobs.salary_max, jobs.salary_min) IS NOT NULL THEN 0 ELSE 1 END`,
+      desc(
+        sql`COALESCE(jobs.salary_usd_max, (COALESCE(jobs.salary_max, jobs.salary_min) * (${SALARY_USD_MULTIPLIER})))`,
+      ),
       desc(jobs.postedAt),
       desc(jobs.id),
     ];
@@ -1099,7 +1166,7 @@ export interface JobFacets {
   tagCounts: Record<string, number>;
 }
 
-export async function getJobFacets(db: Database): Promise<JobFacets> {
+async function computeLiveJobFacets(db: Database): Promise<JobFacets> {
   const [workModes, roleCategories, regions, experienceLevels, sourcesRows, tagsRows] = await Promise.all([
     db
       .select({
@@ -1180,6 +1247,71 @@ export async function getJobFacets(db: Database): Promise<JobFacets> {
     topTags,
     tagCounts: tagCountsObject,
   };
+}
+
+function isJobFacets(value: unknown): value is JobFacets {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return false;
+  }
+  const candidate = value as Partial<JobFacets>;
+  return (
+    typeof candidate.totalActive === "number" &&
+    Array.isArray(candidate.workModes) &&
+    Array.isArray(candidate.roleCategories) &&
+    Array.isArray(candidate.regions) &&
+    Array.isArray(candidate.experienceLevels) &&
+    Array.isArray(candidate.sources) &&
+    Array.isArray(candidate.topTags) &&
+    candidate.tagCounts !== null &&
+    typeof candidate.tagCounts === "object" &&
+    !Array.isArray(candidate.tagCounts)
+  );
+}
+
+export async function refreshFacetSnapshot(
+  db: Database,
+): Promise<JobFacets | null> {
+  try {
+    const facets = await computeLiveJobFacets(db);
+    const updatedAt = new Date().toISOString();
+    await db
+      .insert(facetSnapshots)
+      .values({
+        id: 1,
+        snapshotJson: JSON.stringify(facets),
+        updatedAt,
+      })
+      .onConflictDoUpdate({
+        target: facetSnapshots.id,
+        set: {
+          snapshotJson: sql`excluded.snapshot_json`,
+          updatedAt: sql`excluded.updated_at`,
+        },
+      });
+    return facets;
+  } catch {
+    return null;
+  }
+}
+
+export async function getJobFacets(db: Database): Promise<JobFacets> {
+  try {
+    const rows = await db
+      .select({ snapshotJson: facetSnapshots.snapshotJson })
+      .from(facetSnapshots)
+      .where(eq(facetSnapshots.id, 1))
+      .limit(1);
+    const raw = rows[0]?.snapshotJson;
+    if (typeof raw === "string" && raw.length > 0) {
+      const parsed: unknown = JSON.parse(raw);
+      if (isJobFacets(parsed)) {
+        return parsed;
+      }
+    }
+  } catch {
+    // Fall back to live facet aggregation when snapshot table/row is missing or malformed.
+  }
+  return computeLiveJobFacets(db);
 }
 
 function mergeInputIntoInterests(
@@ -1608,6 +1740,8 @@ export async function applyIngestBatch(
             yearsMax: sql`excluded.years_max`,
             qualityScore: sql`excluded.quality_score`,
             intelligenceJson: sql`excluded.intelligence_json`,
+            geoScope: sql`excluded.geo_scope`,
+            salaryUsdMax: sql`excluded.salary_usd_max`,
           },
         }),
     );
@@ -1660,6 +1794,10 @@ export async function applyIngestBatch(
     if (index === pruneStatementIndex) {
       jobsPruned = extractChanges(batchResults[index]);
     }
+  }
+
+  if (payload.jobs.length > 0 || payload.expire_ids.length > 0) {
+    await refreshFacetSnapshot(db);
   }
 
   return {
@@ -1762,6 +1900,12 @@ function toJobRow(job: IngestJob): NewJobRow {
     yearsMax: job.years_max ?? null,
     qualityScore: job.quality_score,
     intelligenceJson: job.intelligence_json,
+    geoScope: extractGeoScope(job.intelligence_json),
+    salaryUsdMax: computeSalaryUsdMax(
+      job.salary_min,
+      job.salary_max,
+      job.salary_currency,
+    ),
   };
 }
 

@@ -43,6 +43,8 @@ export const jobs = sqliteTable(
     yearsMax: integer("years_max"),
     qualityScore: integer("quality_score").notNull().default(70),
     intelligenceJson: text("intelligence_json").notNull().default("{}"),
+    geoScope: text("geo_scope").notNull().default(""),
+    salaryUsdMax: integer("salary_usd_max"),
   },
   (table) => [
     index("idx_jobs_active_posted").on(table.isActive, desc(table.postedAt)),
@@ -93,6 +95,16 @@ export const jobs = sqliteTable(
     index("idx_jobs_active_quality_posted").on(
       table.isActive,
       desc(table.qualityScore),
+      desc(table.postedAt),
+    ),
+    index("idx_jobs_active_geo_posted").on(
+      table.isActive,
+      table.geoScope,
+      desc(table.postedAt),
+    ),
+    index("idx_jobs_active_salary_usd").on(
+      table.isActive,
+      desc(table.salaryUsdMax),
       desc(table.postedAt),
     ),
   ],
@@ -438,6 +450,12 @@ export const jobFeedback = sqliteTable(
   ],
 );
 
+export const facetSnapshots = sqliteTable("facet_snapshots", {
+  id: integer("id").primaryKey(),
+  snapshotJson: text("snapshot_json").notNull(),
+  updatedAt: text("updated_at").notNull(),
+});
+
 export type JobRow = typeof jobs.$inferSelect;
 export type NewJobRow = typeof jobs.$inferInsert;
 export type SourceRow = typeof sources.$inferSelect;
@@ -465,3 +483,5 @@ export type JobApplicationRow = typeof jobApplications.$inferSelect;
 export type NewJobApplicationRow = typeof jobApplications.$inferInsert;
 export type JobFeedbackRow = typeof jobFeedback.$inferSelect;
 export type NewJobFeedbackRow = typeof jobFeedback.$inferInsert;
+export type FacetSnapshotRow = typeof facetSnapshots.$inferSelect;
+export type NewFacetSnapshotRow = typeof facetSnapshots.$inferInsert;

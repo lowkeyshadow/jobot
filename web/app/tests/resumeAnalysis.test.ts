@@ -70,6 +70,8 @@ function makeInternshipJob(overrides: Partial<JobRow> = {}): JobRow {
       optionalSkills: ["redux", "mongodb", "redis"],
       seniority: "internship",
     }),
+    geoScope: "",
+    salaryUsdMax: null,
     ...overrides,
   };
 }

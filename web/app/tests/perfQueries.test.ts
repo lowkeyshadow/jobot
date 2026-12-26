@@ -1,12 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { and } from "drizzle-orm";
 import {
+  applyIngestBatch,
   buildJobsWhereConditions,
+  computeSalaryUsdMax,
+  extractGeoScope,
   getDb,
   getHiddenJobIdsForUser,
+  getJobFacets,
   getRadarTelemetry,
-  queryJobs,
   jobMatchesQueryFilter,
+  queryJobs,
+  refreshFacetSnapshot,
 } from "../db/queries";
 import { jobs } from "../db/schema";
 import { formatSalary } from "../lib/format";
@@ -19,7 +24,7 @@ import {
 import { profileFromInterests } from "../lib/matching";
 import { emptyRadarFilters, type Radar } from "../lib/radars";
 import { loadUserSyncState } from "../lib/session";
-import { parseJobsQuery, type JobsQueryInput } from "../lib/validation";
+import { ingestPayloadSchema, parseJobsQuery, type JobsQueryInput } from "../lib/validation";
 import { createD1Mock, type D1Mock } from "./d1Mock";
 
 const HOUR_MS = 60 * 60 * 1000;
@@ -736,5 +741,185 @@ describe("D1 row-read optimizations", () => {
       pageSize: 50,
     });
     expect(clamped.page).toBe(50);
+  });
+
+  it("extractGeoScope and computeSalaryUsdMax normalize values cleanly", () => {
+    expect(extractGeoScope('{"geoScope":"Remote_US_Only"}')).toBe(
+      "remote_us_only",
+    );
+    expect(extractGeoScope('{"geo_scope":"remote_worldwide"}')).toBe(
+      "remote_worldwide",
+    );
+    expect(extractGeoScope('{"scope":"remote_eu_only"}')).toBe("remote_eu_only");
+    expect(extractGeoScope("not-json")).toBe("");
+    expect(extractGeoScope("")).toBe("");
+    expect(extractGeoScope(null)).toBe("");
+
+    expect(computeSalaryUsdMax(100_000, 150_000, "USD")).toBe(150_000);
+    expect(computeSalaryUsdMax(100_000, null, "EUR")).toBe(108_000);
+    expect(computeSalaryUsdMax(null, 100_000, "gbp")).toBe(125_000);
+    expect(computeSalaryUsdMax(null, null, "USD")).toBeNull();
+    expect(computeSalaryUsdMax(50_000, 80_000, "")).toBe(80_000);
+  });
+
+  it("getJobFacets reads snapshot row id=1 in 1 query and falls back when empty or invalid", async () => {
+    insertSimpleJob("job-facet-1");
+    const db = getDb(env.DB);
+
+    // Empty facet_snapshots -> falls back to live queries (1 snapshot read + 6 live queries).
+    const beforeFallback = mock.prepareCount();
+    const liveFacets = await getJobFacets(db);
+    expect(liveFacets.totalActive).toBe(1);
+    expect(mock.prepareCount() - beforeFallback).toBe(7);
+
+    // Refresh populates id=1; subsequent reads take exactly 1 prepare.
+    const refreshed = await refreshFacetSnapshot(db);
+    expect(refreshed?.totalActive).toBe(1);
+
+    const beforeSnapshot = mock.prepareCount();
+    const snapFacets = await getJobFacets(db);
+    expect(mock.prepareCount() - beforeSnapshot).toBe(1);
+    expect(snapFacets).toEqual(liveFacets);
+
+    // Malformed snapshot JSON falls back cleanly.
+    mock.raw
+      .prepare("UPDATE facet_snapshots SET snapshot_json = ? WHERE id = 1")
+      .run("{broken");
+    const recovered = await getJobFacets(db);
+    expect(recovered.totalActive).toBe(1);
+  });
+
+  it("applyIngestBatch populates geo_scope/salary_usd_max and refreshes facet_snapshots only on mutations", async () => {
+    const db = getDb(env.DB);
+
+    const payload = ingestPayloadSchema.parse({
+      jobs: [
+        {
+          id: "perf-geo-1",
+          content_hash: "hash-geo-1",
+          source: "greenhouse",
+          company: "GeoCo",
+          title: "Backend Engineer",
+          apply_url: "https://example.com/jobs/geo-1",
+          posted_at: "2026-12-01T00:00:00.000Z",
+          first_seen_at: "2026-12-01T00:00:00.000Z",
+          last_seen_at: "2026-12-02T00:00:00.000Z",
+          role_category: "backend",
+          tags: ["rust", "sqlite"],
+          salary_min: 100_000,
+          salary_max: 120_000,
+          salary_currency: "GBP",
+          intelligence_json: { geoScope: "remote_worldwide" },
+        },
+        {
+          id: "perf-geo-2",
+          content_hash: "hash-geo-2",
+          source: "greenhouse",
+          company: "UsOnlyCo",
+          title: "Platform Engineer",
+          apply_url: "https://example.com/jobs/geo-2",
+          posted_at: "2026-12-01T00:00:00.000Z",
+          first_seen_at: "2026-12-01T00:00:00.000Z",
+          last_seen_at: "2026-12-02T00:00:00.000Z",
+          role_category: "backend",
+          salary_min: 90_000,
+          salary_max: null,
+          salary_currency: "EUR",
+          intelligence_json: { geo_scope: "remote_us_only" },
+        },
+      ],
+    });
+
+    await applyIngestBatch(db, payload);
+
+    const rows = mock.raw
+      .prepare(
+        "SELECT id, geo_scope, salary_usd_max FROM jobs ORDER BY id ASC",
+      )
+      .all() as Array<{
+      id: string;
+      geo_scope: string;
+      salary_usd_max: number | null;
+    }>;
+    expect(rows).toEqual([
+      { id: "perf-geo-1", geo_scope: "remote_worldwide", salary_usd_max: 150_000 },
+      { id: "perf-geo-2", geo_scope: "remote_us_only", salary_usd_max: 97_200 },
+    ]);
+
+    const beforeRead = mock.prepareCount();
+    const facets = await getJobFacets(db);
+    expect(mock.prepareCount() - beforeRead).toBe(1);
+    expect(facets.totalActive).toBe(2);
+    expect(facets.topTags).toEqual(["rust", "sqlite"]);
+
+    // Insert an unbackfilled row with salary_usd_max IS NULL and verify salary_desc fallback.
+    mock.raw
+      .prepare(
+        `INSERT INTO jobs (
+          id, content_hash, source, company, title, role_category, apply_url,
+          salary_min, salary_max, salary_currency, salary_usd_max,
+          posted_at, first_seen_at, last_seen_at, is_active
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+      )
+      .run(
+        "perf-legacy-sal",
+        "hash-legacy-sal",
+        "greenhouse",
+        "LegacyCo",
+        "Staff Engineer",
+        "backend",
+        "https://example.com/jobs/legacy-sal",
+        200_000,
+        250_000,
+        "USD",
+        null,
+        "2026-12-01T00:00:00.000Z",
+        "2026-12-01T00:00:00.000Z",
+        "2026-12-02T00:00:00.000Z",
+      );
+
+    const sorted = await queryJobs(
+      db,
+      parseJobsQuery(new URLSearchParams("sort=salary_desc")),
+    );
+    expect(sorted.jobs.map((job) => job.id)).toEqual([
+      "perf-legacy-sal",
+      "perf-geo-1",
+      "perf-geo-2",
+    ]);
+
+    // India-scoped query excludes geo_scope='remote_us_only'.
+    const indiaPage = await queryJobs(
+      db,
+      parseJobsQuery(new URLSearchParams("country=IN")),
+    );
+    expect(indiaPage.jobs.map((job) => job.id)).not.toContain("perf-geo-2");
+    expect(indiaPage.jobs.map((job) => job.id)).toContain("perf-geo-1");
+
+    // Zero-mutation ingest skips snapshot refresh so snapshot remains stale at totalActive=2.
+    const beforeZeroMutation = mock.raw
+      .prepare("SELECT updated_at FROM facet_snapshots WHERE id = 1")
+      .get() as { updated_at: string };
+    await applyIngestBatch(
+      db,
+      ingestPayloadSchema.parse({ jobs: [], expire_ids: [] }),
+    );
+    const unchangedSnapshot = await getJobFacets(db);
+    expect(unchangedSnapshot.totalActive).toBe(2);
+    const afterZeroMutation = mock.raw
+      .prepare("SELECT updated_at FROM facet_snapshots WHERE id = 1")
+      .get() as { updated_at: string };
+    expect(afterZeroMutation.updated_at).toBe(beforeZeroMutation.updated_at);
+
+    // Expiring jobs refreshes snapshot (3 active -> 1 active).
+    await applyIngestBatch(
+      db,
+      ingestPayloadSchema.parse({
+        jobs: [],
+        expire_ids: ["perf-geo-2", "perf-legacy-sal"],
+      }),
+    );
+    const updatedSnapshot = await getJobFacets(db);
+    expect(updatedSnapshot.totalActive).toBe(1);
   });
 });

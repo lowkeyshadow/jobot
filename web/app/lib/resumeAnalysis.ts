@@ -1,5 +1,5 @@
 import type { JobRow } from "../db/schema";
-import { parseJobIntelligence } from "../db/queries";
+import { parseJobIntelligence } from "./jobIntel";
 import {
   scoreJobForCandidate,
   type CandidateProfile,

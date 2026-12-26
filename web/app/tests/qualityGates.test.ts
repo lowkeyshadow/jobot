@@ -47,6 +47,8 @@ function makeJob(overrides: Partial<JobRow> = {}): JobRow {
     yearsMax: null,
     qualityScore: 80,
     intelligenceJson: "{}",
+    geoScope: "",
+    salaryUsdMax: null,
     ...overrides,
   };
 }

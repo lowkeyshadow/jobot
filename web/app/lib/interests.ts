@@ -486,6 +486,8 @@ function slimJobColumns() {
     yearsMax: jobs.yearsMax,
     qualityScore: jobs.qualityScore,
     intelligenceJson: jobs.intelligenceJson,
+    geoScope: jobs.geoScope,
+    salaryUsdMax: jobs.salaryUsdMax,
   };
 }
 
