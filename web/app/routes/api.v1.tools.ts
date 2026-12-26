@@ -6,6 +6,7 @@ import {
   OAUTH_ACCESS_PREFIX,
   type McpAuth,
 } from "../lib/mcp/auth";
+import { checkRateLimit, extractClientIp } from "../lib/mcp/rateLimit";
 import { getSessionFromRequest } from "../lib/session";
 import { executeToolCall, MCP_TOOLS } from "../lib/mcp/tools";
 import {
@@ -15,6 +16,72 @@ import {
 import type { Route } from "./+types/api.v1.tools";
 
 const NO_STORE = { "cache-control": "no-store" } as const;
+const MAX_TOOLS_BODY_BYTES = 256 * 1024;
+const TOOLS_GET_IP_LIMIT = 120;
+const TOOLS_GET_USER_LIMIT = 120;
+const TOOLS_POST_IP_LIMIT = 180;
+const TOOLS_POST_USER_LIMIT = 180;
+const TOOLS_RATE_WINDOW_MS = 60 * 1000;
+const decoder = new TextDecoder();
+
+async function readBodyWithLimit(
+  request: Request,
+  maxBytes: number,
+): Promise<string | null> {
+  const contentLength = request.headers.get("content-length");
+  if (contentLength) {
+    const declared = Number(contentLength);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      return null;
+    }
+  }
+  if (!request.body) {
+    const text = await request.text();
+    if (new TextEncoder().encode(text).byteLength > maxBytes) {
+      return null;
+    }
+    return text;
+  }
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) {
+        break;
+      }
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return null;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return decoder.decode(merged);
+}
+
+function rateLimited(retryAfterSeconds: number): Response {
+  return Response.json(
+    { error: "too_many_requests" },
+    {
+      status: 429,
+      headers: {
+        ...NO_STORE,
+        "retry-after": String(retryAfterSeconds),
+      },
+    },
+  );
+}
 
 const toolsCallSchema = z.object({
   name: z.string().min(1).max(128),
@@ -60,6 +127,16 @@ async function authenticateV1(
 }
 
 export async function loader({ request, context }: Route.LoaderArgs) {
+  const ip = extractClientIp(request);
+  const ipLimit = checkRateLimit(
+    `v1-tools-get-ip:${ip}`,
+    TOOLS_GET_IP_LIMIT,
+    TOOLS_RATE_WINDOW_MS,
+  );
+  if (!ipLimit.allowed) {
+    return rateLimited(ipLimit.retryAfterSeconds);
+  }
+
   const env = context.cloudflare.env;
   const { auth } = await authenticateV1(
     request,
@@ -72,10 +149,30 @@ export async function loader({ request, context }: Route.LoaderArgs) {
       { status: 401, headers: NO_STORE },
     );
   }
+
+  const userLimit = checkRateLimit(
+    `v1-tools-get-user:${auth.userId}`,
+    TOOLS_GET_USER_LIMIT,
+    TOOLS_RATE_WINDOW_MS,
+  );
+  if (!userLimit.allowed) {
+    return rateLimited(userLimit.retryAfterSeconds);
+  }
+
   return Response.json({ tools: MCP_TOOLS }, { headers: NO_STORE });
 }
 
 export async function action({ request, context }: Route.ActionArgs) {
+  const ip = extractClientIp(request);
+  const ipLimit = checkRateLimit(
+    `v1-tools-post-ip:${ip}`,
+    TOOLS_POST_IP_LIMIT,
+    TOOLS_RATE_WINDOW_MS,
+  );
+  if (!ipLimit.allowed) {
+    return rateLimited(ipLimit.retryAfterSeconds);
+  }
+
   const env = context.cloudflare.env;
   const { auth, reason } = await authenticateV1(
     request,
@@ -90,9 +187,26 @@ export async function action({ request, context }: Route.ActionArgs) {
     );
   }
 
+  const userLimit = checkRateLimit(
+    `v1-tools-post-user:${auth.userId}`,
+    TOOLS_POST_USER_LIMIT,
+    TOOLS_RATE_WINDOW_MS,
+  );
+  if (!userLimit.allowed) {
+    return rateLimited(userLimit.retryAfterSeconds);
+  }
+
+  const rawBody = await readBodyWithLimit(request, MAX_TOOLS_BODY_BYTES);
+  if (rawBody === null) {
+    return Response.json(
+      { error: "payload_too_large" },
+      { status: 413, headers: NO_STORE },
+    );
+  }
+
   let body: unknown;
   try {
-    body = await request.json();
+    body = JSON.parse(rawBody);
   } catch {
     return Response.json(
       { error: "invalid_json" },

@@ -25,7 +25,8 @@ const CLIENT_PREFIX = "jobot_client_";
 const PENDING_TTL_MS = 10 * 60 * 1000;
 const CODE_TTL_MS = 5 * 60 * 1000;
 const ACCESS_TTL_MS = 24 * 60 * 60 * 1000;
-const REFRESH_TTL_MS = 365 * 24 * 60 * 60 * 1000;
+const REFRESH_TTL_MS = 90 * 24 * 60 * 60 * 1000;
+const REFRESH_MAX_LIFETIME_MS = 90 * 24 * 60 * 60 * 1000;
 const REFRESH_GRACE_MS = 60 * 1000;
 const encoder = new TextEncoder();
 
@@ -240,7 +241,7 @@ function validateResource(value: string, requestOrigin: string): string {
   if (url.username || url.password || url.hash) {
     throw new McpError(-32602, "invalid_target", { status: 400 });
   }
-  if (url.origin !== requestOrigin || !url.pathname.endsWith("/mcp")) {
+  if (url.origin !== requestOrigin || url.pathname !== "/mcp") {
     throw new McpError(-32602, "invalid_target", { status: 400 });
   }
   return `${url.origin}${url.pathname}`;
@@ -551,10 +552,16 @@ export async function approvePendingOAuthRequest(
     createdAt: nowIso,
   });
 
+  const clientRows = await db
+    .select({ clientName: oauthClients.clientName })
+    .from(oauthClients)
+    .where(eq(oauthClients.clientId, pending.clientId))
+    .limit(1);
+
   return {
     id: pending.id,
     clientId: pending.clientId,
-    clientName: "",
+    clientName: clientRows[0]?.clientName ?? "",
     redirectUri: pending.redirectUri,
     state: pending.state,
     scope: pending.scope,
@@ -665,6 +672,20 @@ async function exchangeAuthorizationCode(
   }
 
   const db = getDb(env.DB);
+  const clientRows = await db
+    .select({ grantTypesJson: oauthClients.grantTypesJson })
+    .from(oauthClients)
+    .where(eq(oauthClients.clientId, clientId))
+    .limit(1);
+  const client = clientRows[0];
+  if (!client) {
+    throw oauthError("invalid_client");
+  }
+  const grantTypes = parseStringArray(client.grantTypesJson);
+  if (!grantTypes.includes("authorization_code")) {
+    throw oauthError("unauthorized_client");
+  }
+
   const nowIso = iso(now);
   const codeHash = await sha256Hex(code);
 
@@ -751,9 +772,40 @@ async function exchangeRefreshToken(
 
   const current = currentRows[0];
   if (current) {
-    if (clientId && clientId !== current.clientId) {
+    if (!clientId || clientId !== current.clientId) {
       throw oauthError("invalid_grant");
     }
+
+    const clientRows = await db
+      .select({ grantTypesJson: oauthClients.grantTypesJson })
+      .from(oauthClients)
+      .where(eq(oauthClients.clientId, current.clientId))
+      .limit(1);
+    const client = clientRows[0];
+    if (!client || !parseStringArray(client.grantTypesJson).includes("refresh_token")) {
+      throw oauthError("unauthorized_client");
+    }
+
+    const createdMs = Date.parse(current.createdAt);
+    const absoluteMaxExpiresMs = Number.isFinite(createdMs)
+      ? createdMs + REFRESH_MAX_LIFETIME_MS
+      : now + REFRESH_TTL_MS;
+    if (now >= absoluteMaxExpiresMs) {
+      await db
+        .update(oauthAccessTokens)
+        .set({ revokedAt: nowIso })
+        .where(
+          and(
+            eq(oauthAccessTokens.id, current.id),
+            isNull(oauthAccessTokens.revokedAt),
+          ),
+        );
+      throw oauthError("invalid_grant");
+    }
+    const nextRefreshExpiresMs = Math.min(
+      now + REFRESH_TTL_MS,
+      absoluteMaxExpiresMs,
+    );
 
     const accessToken = `${OAUTH_ACCESS_PREFIX}${randomToken(32)}`;
     const nextRefreshToken = `${OAUTH_REFRESH_PREFIX}${randomToken(32)}`;
@@ -768,7 +820,7 @@ async function exchangeRefreshToken(
         previousRefreshTokenHash: refreshTokenHash,
         rotatedAt: nowIso,
         accessExpiresAt: iso(now + ACCESS_TTL_MS),
-        refreshExpiresAt: iso(now + REFRESH_TTL_MS),
+        refreshExpiresAt: iso(nextRefreshExpiresMs),
         lastUsedAt: nowIso,
       })
       .where(
@@ -786,7 +838,10 @@ async function exchangeRefreshToken(
         token_type: "Bearer",
         expires_in: Math.floor(ACCESS_TTL_MS / 1000),
         refresh_token: nextRefreshToken,
-        refresh_expires_in: Math.floor(REFRESH_TTL_MS / 1000),
+        refresh_expires_in: Math.max(
+          0,
+          Math.floor((nextRefreshExpiresMs - now) / 1000),
+        ),
         scope: current.scope,
         resource: current.resource,
       };
@@ -800,7 +855,6 @@ async function exchangeRefreshToken(
       and(
         eq(oauthAccessTokens.previousRefreshTokenHash, refreshTokenHash),
         isNull(oauthAccessTokens.revokedAt),
-        gt(oauthAccessTokens.refreshExpiresAt, nowIso),
       ),
     )
     .limit(1);
@@ -809,8 +863,21 @@ async function exchangeRefreshToken(
   if (!source) {
     throw oauthError("invalid_grant");
   }
-  if (clientId && clientId !== source.clientId) {
+  if (!clientId || clientId !== source.clientId) {
     throw oauthError("invalid_grant");
+  }
+
+  const graceClientRows = await db
+    .select({ grantTypesJson: oauthClients.grantTypesJson })
+    .from(oauthClients)
+    .where(eq(oauthClients.clientId, source.clientId))
+    .limit(1);
+  const graceClient = graceClientRows[0];
+  if (
+    !graceClient ||
+    !parseStringArray(graceClient.grantTypesJson).includes("refresh_token")
+  ) {
+    throw oauthError("unauthorized_client");
   }
 
   const rotatedAt = source.rotatedAt ? Date.parse(source.rotatedAt) : Number.NaN;
@@ -819,19 +886,81 @@ async function exchangeRefreshToken(
     rotatedAt > now ||
     now - rotatedAt > REFRESH_GRACE_MS
   ) {
+    await db
+      .update(oauthAccessTokens)
+      .set({ revokedAt: nowIso })
+      .where(
+        and(
+          eq(oauthAccessTokens.id, source.id),
+          isNull(oauthAccessTokens.revokedAt),
+        ),
+      );
     throw oauthError("invalid_grant");
   }
 
-  return mintTokenPair(
-    env,
-    {
-      clientId: source.clientId,
-      userId: source.userId,
-      scope: source.scope,
-      resource: source.resource,
-    },
-    now,
+  const sourceCreatedMs = Date.parse(source.createdAt);
+  const sourceMaxExpiresMs = Number.isFinite(sourceCreatedMs)
+    ? sourceCreatedMs + REFRESH_MAX_LIFETIME_MS
+    : now + REFRESH_TTL_MS;
+  if (now >= sourceMaxExpiresMs || source.refreshExpiresAt <= nowIso) {
+    await db
+      .update(oauthAccessTokens)
+      .set({ revokedAt: nowIso })
+      .where(
+        and(
+          eq(oauthAccessTokens.id, source.id),
+          isNull(oauthAccessTokens.revokedAt),
+        ),
+      );
+    throw oauthError("invalid_grant");
+  }
+  const graceRefreshExpiresMs = Math.min(
+    now + REFRESH_TTL_MS,
+    sourceMaxExpiresMs,
   );
+
+  // Rotate the existing row in place instead of forking a new independent row.
+  // Preserve previousRefreshTokenHash and rotatedAt so the grace window cannot
+  // be extended indefinitely and replays outside the window revoke the family.
+  const accessToken = `${OAUTH_ACCESS_PREFIX}${randomToken(32)}`;
+  const nextRefreshToken = `${OAUTH_REFRESH_PREFIX}${randomToken(32)}`;
+  const accessTokenHash = await sha256Hex(accessToken);
+  const nextRefreshTokenHash = await sha256Hex(nextRefreshToken);
+
+  const graceUpdated = await db
+    .update(oauthAccessTokens)
+    .set({
+      accessTokenHash,
+      refreshTokenHash: nextRefreshTokenHash,
+      accessExpiresAt: iso(now + ACCESS_TTL_MS),
+      refreshExpiresAt: iso(graceRefreshExpiresMs),
+      lastUsedAt: nowIso,
+    })
+    .where(
+      and(
+        eq(oauthAccessTokens.id, source.id),
+        eq(oauthAccessTokens.previousRefreshTokenHash, refreshTokenHash),
+        isNull(oauthAccessTokens.revokedAt),
+      ),
+    )
+    .returning({ id: oauthAccessTokens.id });
+
+  if (graceUpdated.length === 0) {
+    throw oauthError("invalid_grant");
+  }
+
+  return {
+    access_token: accessToken,
+    token_type: "Bearer",
+    expires_in: Math.floor(ACCESS_TTL_MS / 1000),
+    refresh_token: nextRefreshToken,
+    refresh_expires_in: Math.max(
+      0,
+      Math.floor((graceRefreshExpiresMs - now) / 1000),
+    ),
+    scope: source.scope,
+    resource: source.resource,
+  };
 }
 
 export async function exchangeOAuthToken(

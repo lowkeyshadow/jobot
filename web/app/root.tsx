@@ -10,10 +10,17 @@ import {
 } from "react-router";
 import "./app.css";
 
-const THEME_INIT_SCRIPT = `(function(){try{var t=localStorage.getItem("jobot.theme.v1");if(t!=="light"&&t!=="dark"){t="dark";}var r=document.documentElement;r.classList.toggle("light",t==="light");r.dataset.theme=t;}catch(e){}})();`;
+const THEME_INIT_SCRIPT = `(function(){try{var t=localStorage.getItem("jobot.theme.v1");if(t!=="light"&&t!=="dark"){t="dark";}var r=document.documentElement;r.classList.toggle("light",t==="light");r.dataset.theme=t;var m=document.querySelector('meta[name="theme-color"]');if(m){m.setAttribute("content",t==="light"?"#fbfbfd":"#0d111a");}}catch(e){}})();`;
 
 export function meta() {
-  return [{ title: "Jobot" }];
+  return [
+    { title: "Jobot" },
+    {
+      name: "description",
+      content:
+        "Search and track curated software engineering jobs, remote roles, and personalized radars.",
+    },
+  ];
 }
 
 export function Layout({ children }: { children: ReactNode }) {
@@ -45,12 +52,14 @@ export default function App() {
 export function ErrorBoundary() {
   const error = useRouteError();
 
-  const status = isRouteErrorResponse(error) ? error.status : 500;
-  const message = isRouteErrorResponse(error)
-    ? error.statusText || "Request failed"
-    : error instanceof Error
-      ? error.message
-      : "Unexpected error";
+  const isRouteError = isRouteErrorResponse(error);
+  const status = isRouteError ? error.status : 500;
+  const message =
+    isRouteError && status < 500
+      ? error.statusText || "Request failed"
+      : !import.meta.env.PROD && error instanceof Error
+        ? error.message
+        : "An unexpected error occurred. Please try again.";
 
   return (
     <main className="mx-auto flex min-h-screen w-full max-w-2xl flex-col items-start justify-center gap-3 px-6">

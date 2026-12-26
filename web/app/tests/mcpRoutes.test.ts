@@ -878,6 +878,17 @@ describe("GET/POST /api/v1/tools", () => {
       ),
     );
     expect(badPayload.status).toBe(422);
+
+    const oversized = await toolsAction(
+      actionArgs(
+        bearerJsonRequest(`${ORIGIN}/api/v1/tools`, key.token, {
+          name: "search_jobs",
+          arguments: { q: "x".repeat(260 * 1024) },
+        }),
+        context,
+      ),
+    );
+    expect(oversized.status).toBe(413);
   });
 });
 

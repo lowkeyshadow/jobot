@@ -379,3 +379,35 @@ describe("exchangeGoogleCode", () => {
     ).rejects.toMatchObject({ code: "token_exchange_failed" });
   });
 });
+
+describe("auth.google.callback state verification", () => {
+  it("rejects mismatched OAuth state using constant-time comparison", async () => {
+    const { loader: callbackLoader } = await import(
+      "../routes/auth.google.callback"
+    );
+    const stateCookie = await buildOAuthStateCookie(SECRET, stateInput());
+    const cookiePair = stateCookie.split(";")[0];
+    const response = await callbackLoader({
+      request: new Request(
+        "https://jobot.example/auth/google/callback?state=wrong-state&code=abc",
+        {
+          headers: { cookie: cookiePair },
+        },
+      ),
+      params: {},
+      context: {
+        cloudflare: {
+          env: {
+            GOOGLE_CLIENT_ID: "cid",
+            GOOGLE_CLIENT_SECRET: "csecret",
+            AUTH_SECRET: SECRET,
+          } as unknown as Env,
+          ctx: { waitUntil: () => {}, passThroughOnException: () => {} },
+        },
+      },
+    } as any);
+    expect(response.status).toBe(302);
+    expect(response.headers.get("location")).toContain("auth_error=invalid_state");
+    expect(response.headers.get("cache-control")).toBe("no-store");
+  });
+});

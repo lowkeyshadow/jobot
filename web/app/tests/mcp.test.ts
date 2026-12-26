@@ -608,6 +608,7 @@ describe("OAuth authorization, PKCE exchange, and refresh rotation", () => {
       ctx,
     );
     expect(authorizeResponse?.status).toBe(302);
+    expect(authorizeResponse?.headers.get("access-control-allow-origin")).toBeNull();
     const location = authorizeResponse?.headers.get("location") ?? "";
     expect(location.startsWith("/connect?oauth_request_id=")).toBe(true);
     const requestId = decodeURIComponent(location.split("=")[1] ?? "");
@@ -617,6 +618,7 @@ describe("OAuth authorization, PKCE exchange, and refresh rotation", () => {
 
     const approved = await approvePendingOAuthRequest(env, requestId, user.id);
     expect(approved.code).toMatch(/^jobot_code_/);
+    expect(approved.clientName).toBe(client.client_name);
     expect(await getPendingOAuthRequestInfo(env, requestId)).toBeNull();
 
     const denyUrl = new URL("https://jobot.example/oauth/deny");
@@ -627,16 +629,45 @@ describe("OAuth authorization, PKCE exchange, and refresh rotation", () => {
     denyUrl.searchParams.set("code_challenge_method", "S256");
     denyUrl.searchParams.set("state", "deny-state");
     const pending = await createPendingOAuthRequest(env, denyUrl);
+    const denyGet = await handleMcpOrOAuthRequest(
+      new Request(`https://jobot.example/oauth/deny?id=${encodeURIComponent(pending.id)}`, {
+        method: "GET",
+      }),
+      env,
+      ctx,
+    );
+    expect(denyGet?.status).toBe(405);
+    expect(denyGet?.headers.get("access-control-allow-origin")).toBeNull();
+
+    const denyCrossOrigin = await handleMcpOrOAuthRequest(
+      new Request("https://jobot.example/oauth/deny", {
+        method: "POST",
+        headers: {
+          "content-type": "application/x-www-form-urlencoded",
+          origin: "https://evil.example",
+        },
+        body: new URLSearchParams({ id: pending.id }).toString(),
+      }),
+      env,
+      ctx,
+    );
+    expect(denyCrossOrigin?.status).toBe(403);
+    expect(denyCrossOrigin?.headers.get("access-control-allow-origin")).toBeNull();
+
     const denyResponse = await handleMcpOrOAuthRequest(
       new Request("https://jobot.example/oauth/deny", {
         method: "POST",
-        headers: { "content-type": "application/x-www-form-urlencoded" },
+        headers: {
+          "content-type": "application/x-www-form-urlencoded",
+          origin: "https://jobot.example",
+        },
         body: new URLSearchParams({ id: pending.id }).toString(),
       }),
       env,
       ctx,
     );
     expect(denyResponse?.status).toBe(302);
+    expect(denyResponse?.headers.get("access-control-allow-origin")).toBeNull();
     const denyLocation = denyResponse?.headers.get("location") ?? "";
     expect(denyLocation).toContain("error=access_denied");
     expect(denyLocation).toContain("state=deny-state");
@@ -703,7 +734,7 @@ describe("OAuth authorization, PKCE exchange, and refresh rotation", () => {
     ).rejects.toMatchObject({ message: "invalid_grant" });
   });
 
-  it("rotates refresh tokens with a 60 second grace window", async () => {
+  it("rotates refresh tokens without forking and revokes on late replay", async () => {
     const { user } = await createUser(env);
     const client = await registerClient(env);
     const verifier = randomToken(32);
@@ -723,18 +754,24 @@ describe("OAuth authorization, PKCE exchange, and refresh rotation", () => {
       start,
     );
 
-    const refresh = (token: string, now: number) =>
+    const refresh = (token: string, now: number, clientId = client.client_id) =>
       exchangeOAuthToken(
         env,
         "https://jobot.example",
         {
           grant_type: "refresh_token",
           refresh_token: token,
-          client_id: client.client_id,
+          ...(clientId ? { client_id: clientId } : {}),
         },
         now,
       );
 
+    // Requires matching client_id on refresh
+    await expect(
+      refresh(tokens.refresh_token, start + 500, ""),
+    ).rejects.toMatchObject({ message: "invalid_grant" });
+
+    // Concurrent refresh inside grace window must NOT fork a second row
     const [first, second] = await Promise.all([
       refresh(tokens.refresh_token, start + 1000),
       refresh(tokens.refresh_token, start + 1000),
@@ -742,13 +779,81 @@ describe("OAuth authorization, PKCE exchange, and refresh rotation", () => {
     expect(first.access_token).not.toBe(second.access_token);
     expect(first.refresh_token).not.toBe(second.refresh_token);
     expect(first.refresh_token).not.toBe(tokens.refresh_token);
+    const rowCount = mock.raw
+      .prepare("SELECT COUNT(*) AS count FROM oauth_access_tokens")
+      .get() as { count: number };
+    expect(Number(rowCount.count)).toBe(1);
 
-    const third = await refresh(first.refresh_token, start + 2000);
+    // Latest token rotates cleanly
+    const third = await refresh(second.refresh_token, start + 2000);
     expect(third.access_token).toMatch(/^jobot_oauth_/);
 
+    // Replaying rotated token outside grace window rejects AND revokes active token
     await expect(
-      refresh(tokens.refresh_token, start + 62_000),
+      refresh(second.refresh_token, start + 64_000),
     ).rejects.toMatchObject({ message: "invalid_grant" });
+    await expect(
+      refresh(third.refresh_token, start + 65_000),
+    ).rejects.toMatchObject({ message: "invalid_grant" });
+  });
+
+  it("enforces strict /mcp resource path and client grant_types", async () => {
+    const { user } = await createUser(env);
+    const client = await registerClient(env);
+    const verifier = randomToken(32);
+    const challenge = await computeCodeChallenge(verifier);
+
+    const badResourceUrl = new URL("https://jobot.example/oauth/authorize");
+    badResourceUrl.searchParams.set("client_id", client.client_id);
+    badResourceUrl.searchParams.set("redirect_uri", "https://client.example/callback");
+    badResourceUrl.searchParams.set("response_type", "code");
+    badResourceUrl.searchParams.set("code_challenge", challenge);
+    badResourceUrl.searchParams.set("code_challenge_method", "S256");
+    badResourceUrl.searchParams.set("resource", "https://jobot.example/evil/mcp");
+    await expect(
+      createPendingOAuthRequest(env, badResourceUrl),
+    ).rejects.toMatchObject({ message: "invalid_target" });
+
+    // Token with tampered non-exact resource path must fail authentication
+    const { approved } = await authorizeForUser(env, client.client_id, user.id, verifier);
+    const tokens = await exchangeCode(env, approved.code, verifier, client.client_id);
+    mock.raw
+      .prepare("UPDATE oauth_access_tokens SET resource = ?")
+      .run("https://jobot.example/fake/mcp");
+    expect(
+      await authenticateMcpRequest(mcpRequest("/mcp", tokens.access_token), env),
+    ).toBeNull();
+
+    // Client without refresh_token grant cannot refresh
+    const authOnlyClient = await registerOAuthClient(env, {
+      client_name: "Auth Only",
+      redirect_uris: ["https://client.example/callback"],
+      grant_types: ["authorization_code"],
+    });
+    const authOnly = await authorizeForUser(env, authOnlyClient.client_id, user.id, verifier);
+    const authOnlyTokens = await exchangeCode(
+      env,
+      authOnly.approved.code,
+      verifier,
+      authOnlyClient.client_id,
+    );
+    await expect(
+      exchangeOAuthToken(env, "https://jobot.example", {
+        grant_type: "refresh_token",
+        refresh_token: authOnlyTokens.refresh_token,
+        client_id: authOnlyClient.client_id,
+      }),
+    ).rejects.toMatchObject({ message: "unauthorized_client" });
+  });
+
+  it("caps active API keys per user at 20", async () => {
+    const { user } = await createUser(env, "key-cap");
+    for (let index = 0; index < 20; index += 1) {
+      await createUserApiKey(env, user.id, `Key ${index}`);
+    }
+    await expect(
+      createUserApiKey(env, user.id, "Key 21"),
+    ).rejects.toMatchObject({ message: "api_key_limit_reached" });
   });
 
   it("lists and revokes OAuth connections and rejects non-MCP paths", async () => {
@@ -1607,5 +1712,135 @@ describe("MCP JSON-RPC batch handling and set_job_state schema", () => {
       env,
     )) as { jobs: Array<{ id: string }> };
     expect(saved.jobs).toEqual([]);
+  });
+
+  it("enforces 256 KB body cap, batch cap of 10, batch rate-limit units, and pre-auth rate limit", async () => {
+    const { ctx } = makeContext();
+
+    // 256 KB body cap -> 413
+    const oversized = JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "ping",
+      params: { pad: "x".repeat(260 * 1024) },
+    });
+    const tooLarge = await handleMcpOrOAuthRequest(
+      new Request("https://jobot.example/mcp", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${keyToken}`,
+          "content-type": "application/json",
+          "cf-connecting-ip": "203.0.113.80",
+        },
+        body: oversized,
+      }),
+      env,
+      ctx,
+    );
+    expect(tooLarge?.status).toBe(413);
+
+    // Batch cap > 10 -> -32600
+    const elevenCalls = Array.from({ length: 11 }, (_, idx) => ({
+      jsonrpc: "2.0",
+      id: idx + 1,
+      method: "ping",
+    }));
+    const batchTooLarge = await postMcp(env, ctx, keyToken, elevenCalls);
+    expect(batchTooLarge.status).toBe(200);
+    expect((await batchTooLarge.json()) as { error: { code: number } }).toMatchObject({
+      error: { code: -32600 },
+    });
+
+    // Batch consumes 1 rate-limit unit per batched call (180 limit => 18 batches of 10)
+    resetRateLimiterForTests();
+    const tenCalls = Array.from({ length: 10 }, (_, idx) => ({
+      jsonrpc: "2.0",
+      id: idx + 1,
+      method: "ping",
+    }));
+    for (let index = 0; index < 18; index += 1) {
+      const ok = await handleMcpOrOAuthRequest(
+        new Request("https://jobot.example/mcp", {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${keyToken}`,
+            "content-type": "application/json",
+            "cf-connecting-ip": "203.0.113.81",
+          },
+          body: JSON.stringify(tenCalls),
+        }),
+        env,
+        ctx,
+      );
+      expect(ok?.status).toBe(200);
+    }
+    const batchLimited = await handleMcpOrOAuthRequest(
+      new Request("https://jobot.example/mcp", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${keyToken}`,
+          "content-type": "application/json",
+          "cf-connecting-ip": "203.0.113.81",
+        },
+        body: JSON.stringify([{ jsonrpc: "2.0", id: 1, method: "ping" }]),
+      }),
+      env,
+      ctx,
+    );
+    expect(batchLimited?.status).toBe(429);
+
+    // Pre-auth per-IP rate limit blocks before authenticating (240 limit)
+    resetRateLimiterForTests();
+    for (let index = 0; index < 240; index += 1) {
+      const res = await handleMcpOrOAuthRequest(
+        new Request("https://jobot.example/mcp", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "cf-connecting-ip": "203.0.113.82",
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }),
+        }),
+        env,
+        ctx,
+      );
+      expect(res?.status).toBe(401);
+    }
+    const preAuthLimited = await handleMcpOrOAuthRequest(
+      new Request("https://jobot.example/mcp", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "cf-connecting-ip": "203.0.113.82",
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }),
+      }),
+      env,
+      ctx,
+    );
+    expect(preAuthLimited?.status).toBe(429);
+
+    // GET /oauth/authorize rate-limited per IP (60 limit)
+    resetRateLimiterForTests();
+    for (let index = 0; index < 60; index += 1) {
+      const res = await handleMcpOrOAuthRequest(
+        new Request("https://jobot.example/oauth/authorize", {
+          headers: { "cf-connecting-ip": "203.0.113.83" },
+        }),
+        env,
+        ctx,
+      );
+      expect(res?.status).toBe(400);
+      expect(res?.headers.get("access-control-allow-origin")).toBeNull();
+    }
+    const authLimited = await handleMcpOrOAuthRequest(
+      new Request("https://jobot.example/oauth/authorize", {
+        headers: { "cf-connecting-ip": "203.0.113.83" },
+      }),
+      env,
+      ctx,
+    );
+    expect(authLimited?.status).toBe(429);
+    expect(authLimited?.headers.get("access-control-allow-origin")).toBeNull();
   });
 });

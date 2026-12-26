@@ -5,6 +5,7 @@ import { applyNaturalLanguageQuery } from "../lib/nlQuery";
 import { getDefaultCandidateProfile } from "../lib/profiles";
 import { loadFeedbackAdjustments } from "../lib/feedback";
 import { scoreJobForCandidate, type JobMatchScore } from "../lib/matching";
+import { loadUserInterests } from "../lib/interests";
 import { getSessionFromRequest } from "../lib/session";
 import type { Route } from "./+types/api.jobs";
 
@@ -22,10 +23,32 @@ export async function loader({ request, context }: Route.LoaderArgs) {
   const db = getDb(env.DB);
 
   if (countOnly) {
-    const total = await countJobs(db, input);
+    const wantsInterests = url.searchParams.get("interests") === "1";
+    let interests = undefined;
+    if (wantsInterests) {
+      const session = await getSessionFromRequest(
+        request,
+        env,
+        context.cloudflare.ctx,
+      );
+      if (session) {
+        interests = await loadUserInterests(env, session.user.id);
+      }
+    }
+    const total = await countJobs(
+      db,
+      input,
+      interests ? { interests } : undefined,
+    );
     return Response.json(
       { total },
-      { headers: { "cache-control": EDGE_CACHE_CONTROL } },
+      {
+        headers: {
+          "cache-control": wantsInterests
+            ? "private, no-store"
+            : EDGE_CACHE_CONTROL,
+        },
+      },
     );
   }
 

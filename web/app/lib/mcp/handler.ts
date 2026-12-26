@@ -1,3 +1,4 @@
+import { verifySameOrigin } from "../google-oauth";
 import {
   authenticateMcpRequest,
   withMcpOAuthChallenge,
@@ -20,13 +21,80 @@ import { McpError } from "./validation";
 
 const MCP_PROTOCOL_VERSION = "2025-03-26";
 const MCP_CSP = "default-src 'none'; connect-src 'self'";
+const MAX_MCP_BODY_BYTES = 256 * 1024;
+const MAX_DENY_BODY_BYTES = 16 * 1024;
+const MAX_BATCH_SIZE = 10;
 const REGISTER_LIMIT = 20;
 const REGISTER_WINDOW_MS = 60 * 60 * 1000;
+const AUTHORIZE_LIMIT = 60;
+const AUTHORIZE_WINDOW_MS = 60 * 1000;
 const TOKEN_LIMIT = 60;
 const TOKEN_WINDOW_MS = 60 * 1000;
+const MCP_PREAUTH_LIMIT = 240;
 const MCP_GET_LIMIT = 60;
 const MCP_POST_LIMIT = 180;
 const MCP_WINDOW_MS = 60 * 1000;
+const bodyDecoder = new TextDecoder();
+
+async function readBodyWithLimit(
+  request: Request,
+  maxBytes: number,
+): Promise<string | null> {
+  const contentLength = request.headers.get("content-length");
+  if (contentLength) {
+    const declared = Number(contentLength);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      return null;
+    }
+  }
+  if (!request.body) {
+    const text = await request.text();
+    if (new TextEncoder().encode(text).byteLength > maxBytes) {
+      return null;
+    }
+    return text;
+  }
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) {
+        break;
+      }
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return null;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return bodyDecoder.decode(merged);
+}
+
+function noCorsJsonResponse(
+  payload: unknown,
+  status: number,
+  extraHeaders: Record<string, string> = {},
+): Response {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: {
+      "content-type": "application/json; charset=utf-8",
+      ...extraHeaders,
+    },
+  });
+}
 
 function withCors(init?: HeadersInit): Headers {
   const headers = new Headers(init);
@@ -298,17 +366,17 @@ async function parseTokenParams(
   return new URLSearchParams(text);
 }
 
-async function readDenyRequestId(request: Request): Promise<string> {
+async function readDenyRequestId(request: Request): Promise<string | null> {
   const url = new URL(request.url);
   const queryId =
     url.searchParams.get("id") ?? url.searchParams.get("oauth_request_id");
   if (queryId) {
     return queryId.trim();
   }
-  if (request.method !== "POST") {
-    return "";
+  const text = await readBodyWithLimit(request, MAX_DENY_BODY_BYTES);
+  if (text === null) {
+    return null;
   }
-  const text = await request.text();
   const contentType = request.headers.get("content-type") ?? "";
   if (contentType.toLowerCase().includes("application/json")) {
     const parsed: unknown = JSON.parse(text);
@@ -355,6 +423,12 @@ export async function handleMcpOrOAuthRequest(
   }
 
   if (request.method === "OPTIONS") {
+    if (pathname === "/oauth/authorize" || pathname === "/oauth/deny") {
+      return new Response(null, {
+        status: 204,
+        headers: { "cache-control": "no-store" },
+      });
+    }
     return new Response(null, {
       status: 204,
       headers: withCors({ "access-control-max-age": "86400" }),
@@ -418,7 +492,22 @@ export async function handleMcpOrOAuthRequest(
 
   if (pathname === "/oauth/authorize") {
     if (request.method !== "GET") {
-      return jsonResponse({ error: "method_not_allowed" }, 405);
+      return noCorsJsonResponse(
+        { error: "method_not_allowed" },
+        405,
+        { "cache-control": "no-store", allow: "GET" },
+      );
+    }
+    const limit = checkRateLimit(
+      `oauth-authorize:${extractClientIp(request)}`,
+      AUTHORIZE_LIMIT,
+      AUTHORIZE_WINDOW_MS,
+    );
+    if (!limit.allowed) {
+      return noCorsJsonResponse({ error: "too_many_requests" }, 429, {
+        "cache-control": "no-store",
+        "retry-after": String(limit.retryAfterSeconds),
+      });
     }
     try {
       const pending = await createPendingOAuthRequest(env, url);
@@ -427,41 +516,64 @@ export async function handleMcpOrOAuthRequest(
       )}`;
       return new Response(null, {
         status: 302,
-        headers: withCors({
+        headers: {
           location,
           "cache-control": "no-store",
-        }),
+        },
       });
     } catch (error) {
       if (error instanceof McpError) {
-        return oauthErrorResponse(error);
+        return noCorsJsonResponse(
+          {
+            error: error.message,
+            error_description: error.message,
+          },
+          error.status,
+          { "cache-control": "no-store" },
+        );
       }
-      return jsonResponse({ error: "server_error" }, 500, {
+      return noCorsJsonResponse({ error: "server_error" }, 500, {
         "cache-control": "no-store",
       });
     }
   }
 
   if (pathname === "/oauth/deny") {
-    if (request.method !== "POST" && request.method !== "GET") {
-      return jsonResponse({ error: "method_not_allowed" }, 405);
+    if (request.method !== "POST") {
+      return noCorsJsonResponse(
+        { error: "method_not_allowed" },
+        405,
+        { "cache-control": "no-store", allow: "POST" },
+      );
     }
-    let id: string;
+    if (!verifySameOrigin(request)) {
+      return noCorsJsonResponse(
+        { error: "forbidden" },
+        403,
+        { "cache-control": "no-store" },
+      );
+    }
+    let id: string | null;
     try {
       id = await readDenyRequestId(request);
     } catch {
-      return jsonResponse({ error: "invalid_request" }, 400, {
+      return noCorsJsonResponse({ error: "invalid_request" }, 400, {
+        "cache-control": "no-store",
+      });
+    }
+    if (id === null) {
+      return noCorsJsonResponse({ error: "payload_too_large" }, 413, {
         "cache-control": "no-store",
       });
     }
     if (!id) {
-      return jsonResponse({ error: "invalid_request" }, 400, {
+      return noCorsJsonResponse({ error: "invalid_request" }, 400, {
         "cache-control": "no-store",
       });
     }
     const info = await getPendingOAuthRequestInfo(env, id);
     if (!info) {
-      return jsonResponse({ error: "invalid_request" }, 400, {
+      return noCorsJsonResponse({ error: "invalid_request" }, 400, {
         "cache-control": "no-store",
       });
     }
@@ -472,10 +584,10 @@ export async function handleMcpOrOAuthRequest(
     });
     return new Response(null, {
       status: 302,
-      headers: withCors({
+      headers: {
         location: redirect,
         "cache-control": "no-store",
-      }),
+      },
     });
   }
 
@@ -526,12 +638,21 @@ export async function handleMcpOrOAuthRequest(
         "cache-control": "no-store",
       });
     }
+    const clientIp = extractClientIp(request);
+    const preAuthLimit = checkRateLimit(
+      `mcp-preauth:${clientIp}`,
+      MCP_PREAUTH_LIMIT,
+      MCP_WINDOW_MS,
+    );
+    if (!preAuthLimit.allowed) {
+      return rateLimitedResponse(preAuthLimit);
+    }
     const auth = await authenticateMcpRequest(request, env, ctx);
     if (!auth) {
       return withMcpOAuthChallenge(request);
     }
     const limit = checkRateLimit(
-      `mcp-get:${auth.userId}:${extractClientIp(request)}`,
+      `mcp-get:${auth.userId}:${clientIp}`,
       MCP_GET_LIMIT,
       MCP_WINDOW_MS,
     );
@@ -545,7 +666,24 @@ export async function handleMcpOrOAuthRequest(
   }
 
   if (isMcpPath && request.method === "POST") {
-    const bodyText = await request.text();
+    const clientIp = extractClientIp(request);
+    const preAuthLimit = checkRateLimit(
+      `mcp-preauth:${clientIp}`,
+      MCP_PREAUTH_LIMIT,
+      MCP_WINDOW_MS,
+    );
+    if (!preAuthLimit.allowed) {
+      return rateLimitedResponse(preAuthLimit, null);
+    }
+
+    const bodyText = await readBodyWithLimit(request, MAX_MCP_BODY_BYTES);
+    if (bodyText === null) {
+      return jsonResponse(rpcError(null, -32600, "payload_too_large"), 413, {
+        "cache-control": "no-store",
+        "content-security-policy": MCP_CSP,
+      });
+    }
+
     let parsed: unknown = null;
     let parseError = false;
     if (bodyText.trim()) {
@@ -566,11 +704,8 @@ export async function handleMcpOrOAuthRequest(
       return withMcpOAuthChallenge(request, { jsonRpc: true, id: rpcId });
     }
 
-    const limit = checkRateLimit(
-      `mcp-post:${auth.userId}:${extractClientIp(request)}`,
-      MCP_POST_LIMIT,
-      MCP_WINDOW_MS,
-    );
+    const postRateKey = `mcp-post:${auth.userId}:${clientIp}`;
+    const limit = checkRateLimit(postRateKey, MCP_POST_LIMIT, MCP_WINDOW_MS);
     if (!limit.allowed) {
       return rateLimitedResponse(limit, rpcId);
     }
@@ -588,6 +723,26 @@ export async function handleMcpOrOAuthRequest(
           "cache-control": "no-store",
           "content-security-policy": MCP_CSP,
         });
+      }
+      if (parsed.length > MAX_BATCH_SIZE) {
+        return jsonResponse(
+          rpcError(null, -32600, `Batch size exceeds maximum of ${MAX_BATCH_SIZE}`),
+          200,
+          {
+            "cache-control": "no-store",
+            "content-security-policy": MCP_CSP,
+          },
+        );
+      }
+      for (let index = 1; index < parsed.length; index += 1) {
+        const batchLimit = checkRateLimit(
+          postRateKey,
+          MCP_POST_LIMIT,
+          MCP_WINDOW_MS,
+        );
+        if (!batchLimit.allowed) {
+          return rateLimitedResponse(batchLimit, null);
+        }
       }
       const responses: Record<string, unknown>[] = [];
       for (const item of parsed) {

@@ -73,6 +73,27 @@ describe("parseCliConfig", () => {
     expect(config.ok).toBe(false);
   });
 
+  it("allows IPv6 loopback with an explicit port and rejects userinfo or fragment", () => {
+    const ipv6 = parseCliConfig(
+      ["--url", "http://[::1]:8787/mcp", "--api-key", "jobot_live_abc"],
+      {},
+    );
+    expect(ipv6.ok).toBe(true);
+    expect(ipv6.serverUrl).toBe("http://[::1]:8787/mcp");
+
+    const withUser = parseCliConfig(
+      ["--url", "https://user:pass@mcp.example.com/mcp", "--api-key", "jobot_live_abc"],
+      {},
+    );
+    expect(withUser.ok).toBe(false);
+
+    const withHash = parseCliConfig(
+      ["--url", "https://mcp.example.com/mcp#frag", "--api-key", "jobot_live_abc"],
+      {},
+    );
+    expect(withHash.ok).toBe(false);
+  });
+
   it("exposes usage text", () => {
     expect(formatUsage()).toContain("--api-key");
     expect(formatUsage()).toContain("JOBOT_API_KEY");

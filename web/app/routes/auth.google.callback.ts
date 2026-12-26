@@ -10,6 +10,7 @@ import {
   verifySignedOAuthState,
   type GoogleUserProfile,
 } from "../lib/google-oauth";
+import { constantTimeEqual } from "../lib/auth";
 import { upsertGoogleUserAndCreateSession } from "../lib/session";
 import type { Route } from "./+types/auth.google.callback";
 
@@ -42,7 +43,7 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     ? await verifySignedOAuthState(env.AUTH_SECRET, cookieValue)
     : null;
 
-  if (!stored || !state || stored.state !== state) {
+  if (!stored || !state || !(await constantTimeEqual(stored.state, state))) {
     return errorRedirect("invalid_state", secure);
   }
 

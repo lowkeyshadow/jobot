@@ -1,4 +1,4 @@
-const BEARER_PREFIX = "Bearer ";
+const BEARER_PATTERN = /^Bearer\s+/i;
 const encoder = new TextEncoder();
 
 async function sha256(value: string): Promise<ArrayBuffer> {
@@ -19,11 +19,17 @@ export async function verifyIngestAuth(
   }
 
   const header = request.headers.get("authorization");
-  if (!header || !header.startsWith(BEARER_PREFIX)) {
+  if (!header) {
     return false;
   }
 
-  const token = header.slice(BEARER_PREFIX.length).trim();
+  const trimmed = header.trim();
+  const match = BEARER_PATTERN.exec(trimmed);
+  if (!match) {
+    return false;
+  }
+
+  const token = trimmed.slice(match[0].length).trim();
   if (!token) {
     return false;
   }

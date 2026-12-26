@@ -2,7 +2,7 @@ import { and, desc, eq, isNull } from "drizzle-orm";
 import { getDb } from "../../db/queries";
 import { oauthAccessTokens, userApiKeys } from "../../db/schema";
 import { randomToken, sha256Hex } from "../google-oauth";
-import { MCP_SCOPES, parseScopes, type McpScope } from "./validation";
+import { MCP_SCOPES, McpError, parseScopes, type McpScope } from "./validation";
 
 export const API_KEY_PREFIX = "jobot_live_";
 export const OAUTH_ACCESS_PREFIX = "jobot_oauth_";
@@ -12,6 +12,7 @@ export const OAUTH_CODE_PREFIX = "jobot_code_";
 const DUMMY_HEX_HASH = "0".repeat(64);
 const HEX_64 = /^[0-9a-f]{64}$/i;
 const LAST_USED_THROTTLE_MS = 5 * 60 * 1000;
+const MAX_ACTIVE_API_KEYS = 20;
 
 export interface McpAuth {
   kind: "api_key" | "oauth";
@@ -80,9 +81,6 @@ function isMcpPath(request: Request): boolean {
 }
 
 function isTrustedResource(resource: string, request: Request): boolean {
-  if (!resource.endsWith("/mcp")) {
-    return false;
-  }
   let parsed: URL;
   try {
     parsed = new URL(resource);
@@ -95,7 +93,7 @@ function isTrustedResource(resource: string, request: Request): boolean {
   if (parsed.username || parsed.password || parsed.hash) {
     return false;
   }
-  if (!parsed.pathname.endsWith("/mcp")) {
+  if (parsed.pathname !== "/mcp") {
     return false;
   }
   return parsed.origin === new URL(request.url).origin;
@@ -218,13 +216,28 @@ export async function createUserApiKey(
   name: string,
   now: number = Date.now(),
 ): Promise<CreatedApiKey> {
+  const db = getDb(env.DB);
+  const active = await db
+    .select({ id: userApiKeys.id })
+    .from(userApiKeys)
+    .where(
+      and(eq(userApiKeys.userId, userId), isNull(userApiKeys.revokedAt)),
+    )
+    .limit(MAX_ACTIVE_API_KEYS);
+  if (active.length >= MAX_ACTIVE_API_KEYS) {
+    throw new McpError(-32000, "api_key_limit_reached", {
+      status: 400,
+      retryable: false,
+    });
+  }
+
   const token = `${API_KEY_PREFIX}${randomToken(32)}`;
   const keyHash = await sha256Hex(token);
   const keyPrefix = token.slice(0, API_KEY_PREFIX.length + 8);
   const id = crypto.randomUUID();
   const createdAt = new Date(now).toISOString();
 
-  await getDb(env.DB).insert(userApiKeys).values({
+  await db.insert(userApiKeys).values({
     id,
     userId,
     name: sanitizeKeyName(name),

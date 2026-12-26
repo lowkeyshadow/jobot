@@ -35,20 +35,36 @@ function validateUrl(rawUrl) {
     return { ok: false, error: `Invalid URL: ${rawUrl}` };
   }
 
+  if (parsed.username || parsed.password) {
+    return {
+      ok: false,
+      error: "URL must not contain credentials (username or password).",
+    };
+  }
+
+  if (parsed.hash) {
+    return {
+      ok: false,
+      error: "URL must not contain a fragment (#...).",
+    };
+  }
+
   if (parsed.protocol === "https:") {
     return { ok: true, url: parsed.toString() };
   }
 
   if (parsed.protocol === "http:") {
     const localHost =
-      parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1";
+      parsed.hostname === "localhost" ||
+      parsed.hostname === "127.0.0.1" ||
+      parsed.hostname === "[::1]";
     if (localHost && parsed.port) {
       return { ok: true, url: parsed.toString() };
     }
     return {
       ok: false,
       error:
-        "URL must use HTTPS (http:// is only allowed for localhost/127.0.0.1 with an explicit port).",
+        "URL must use HTTPS (http:// is only allowed for localhost/127.0.0.1/[::1] with an explicit port).",
     };
   }
 

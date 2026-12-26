@@ -9,7 +9,7 @@ type JobDescriptionEnv = Omit<Env, "R2_PUBLIC_BASE_URL"> & {
   R2_PUBLIC_BASE_URL?: string;
 };
 
-const DESCRIPTION_KEY_PATTERN = /^jobs\/[A-Za-z0-9._-]+$/;
+const DESCRIPTION_KEY_PATTERN = /^jobs\/(?!(?:\.|\.\.)$)(?!.*\.\.)[A-Za-z0-9._-]+$/;
 const R2_CACHE_CONTROL = "public, max-age=3600, s-maxage=86400";
 
 export async function loader({ request, context }: Route.LoaderArgs) {

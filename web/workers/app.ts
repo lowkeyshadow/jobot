@@ -21,6 +21,32 @@ const requestHandler = createRequestHandler(
   import.meta.env.MODE,
 );
 
+const CLEANUP_BATCH_LIMIT = 50;
+
+export async function cleanupExpiredAuthRows(
+  env: Env,
+  now: number = Date.now(),
+): Promise<void> {
+  const nowIso = new Date(now).toISOString();
+  try {
+    await env.DB.batch([
+      env.DB.prepare(
+        "DELETE FROM sessions WHERE id IN (SELECT id FROM sessions WHERE expires_at < ? LIMIT ?)",
+      ).bind(nowIso, CLEANUP_BATCH_LIMIT),
+      env.DB.prepare(
+        "DELETE FROM oauth_pending_requests WHERE id IN (SELECT id FROM oauth_pending_requests WHERE expires_at < ? LIMIT ?)",
+      ).bind(nowIso, CLEANUP_BATCH_LIMIT),
+      env.DB.prepare(
+        "DELETE FROM oauth_authorization_codes WHERE code_hash IN (SELECT code_hash FROM oauth_authorization_codes WHERE expires_at < ? LIMIT ?)",
+      ).bind(nowIso, CLEANUP_BATCH_LIMIT),
+    ]);
+  } catch (error) {
+    console.error("scheduled: cleanupExpiredAuthRows failed", {
+      message: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
 async function dispatchScrapeWorkflow(env: Env): Promise<void> {
   const { GITHUB_OWNER, GITHUB_REPO, GITHUB_WORKFLOW, GITHUB_REF } = env;
   const token = env.GITHUB_DISPATCH_TOKEN;
@@ -36,25 +62,32 @@ async function dispatchScrapeWorkflow(env: Env): Promise<void> {
     GITHUB_WORKFLOW,
   )}/dispatches`;
 
-  const response = await fetch(url, {
-    method: "POST",
-    headers: {
-      Accept: "application/vnd.github+json",
-      Authorization: `Bearer ${token}`,
-      "Content-Type": "application/json",
-      "User-Agent": "JobotRadar/1.0",
-      "X-GitHub-Api-Version": "2022-11-28",
-    },
-    body: JSON.stringify({
-      ref: GITHUB_REF || "main",
-      inputs: { trigger: "cloudflare-cron" },
-    }),
-  });
+  try {
+    const response = await fetch(url, {
+      method: "POST",
+      headers: {
+        Accept: "application/vnd.github+json",
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+        "User-Agent": "JobotRadar/1.0",
+        "X-GitHub-Api-Version": "2022-11-28",
+      },
+      body: JSON.stringify({
+        ref: GITHUB_REF || "main",
+        inputs: { trigger: "cloudflare-cron" },
+      }),
+      signal: AbortSignal.timeout(10_000),
+    });
 
-  if (!response.ok) {
-    console.error(
-      `scheduled: workflow_dispatch failed with status ${response.status}`,
-    );
+    if (!response.ok) {
+      console.error(
+        `scheduled: workflow_dispatch failed with status ${response.status}`,
+      );
+    }
+  } catch (error) {
+    console.error("scheduled: workflow_dispatch request failed", {
+      message: error instanceof Error ? error.message : String(error),
+    });
   }
 }
 
@@ -81,11 +114,18 @@ export default {
       }
     }
     const response = await handleRequest(request, env, ctx);
+    const routeCacheControl = (
+      response?.headers.get("cache-control") ?? ""
+    ).toLowerCase();
+    const isPrivateOrNoStore =
+      routeCacheControl.includes("private") ||
+      routeCacheControl.includes("no-store");
     if (
       isEdgeCacheableRequest(request) &&
       response &&
       response.status === 200 &&
-      !response.headers.has("set-cookie")
+      !response.headers.has("set-cookie") &&
+      !isPrivateOrNoStore
     ) {
       const headers = new Headers(response.headers);
       headers.set("cache-control", EDGE_CACHE_CONTROL);
@@ -101,5 +141,6 @@ export default {
   },
   async scheduled(_controller, env, ctx) {
     ctx.waitUntil(dispatchScrapeWorkflow(env));
+    ctx.waitUntil(cleanupExpiredAuthRows(env));
   },
 } satisfies ExportedHandler<Env>;

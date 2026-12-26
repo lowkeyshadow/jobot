@@ -19,6 +19,7 @@ interface CachesLike {
   default: CacheLike;
 }
 
+const MAX_EDGE_CACHE_KEYS = 500;
 const edgeCacheKeys = new Set<string>();
 
 function getEdgeCache(): CacheLike | undefined {
@@ -75,7 +76,15 @@ export async function putEdgeCache(
     return;
   }
   await cache.put(request, response);
+  edgeCacheKeys.delete(request.url);
   edgeCacheKeys.add(request.url);
+  while (edgeCacheKeys.size > MAX_EDGE_CACHE_KEYS) {
+    const oldest = edgeCacheKeys.values().next().value;
+    if (oldest === undefined) {
+      break;
+    }
+    edgeCacheKeys.delete(oldest);
+  }
 }
 
 export async function purgeEdgeCache(
@@ -85,11 +94,23 @@ export async function purgeEdgeCache(
   if (!cache) {
     return;
   }
+  const toDelete: string[] = [];
   for (const url of edgeCacheKeys) {
     if (!paths.includes(new URL(url).pathname)) {
       continue;
     }
-    await cache.delete(new Request(url));
+    toDelete.push(url);
   }
+  for (const url of toDelete) {
+    await cache.delete(new Request(url));
+    edgeCacheKeys.delete(url);
+  }
+}
+
+export function getEdgeCacheKeyCountForTests(): number {
+  return edgeCacheKeys.size;
+}
+
+export function resetEdgeCacheKeysForTests(): void {
   edgeCacheKeys.clear();
 }
