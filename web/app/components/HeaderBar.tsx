@@ -62,6 +62,8 @@ export function HeaderBar({
   onToggleTheme,
 }: HeaderBarProps) {
   const [menuOpen, setMenuOpen] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const headerRef = useRef<HTMLElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const starterRadars = radars.filter((radar) => radar.builtin);
   const customRadars = radars.filter((radar) => !radar.builtin);
@@ -69,18 +71,46 @@ export function HeaderBar({
     radars.find((radar) => radar.id === activeRadarId) ?? null;
 
   useEffect(() => {
+    const header = headerRef.current;
+    const root = document.documentElement;
+    if (!header) {
+      root.style.setProperty("--header-h", "49px");
+      return;
+    }
+    const updateHeight = () => {
+      const measured = Math.ceil(header.getBoundingClientRect().height);
+      root.style.setProperty("--header-h", `${measured > 0 ? measured : 49}px`);
+    };
+    updateHeight();
+    if (typeof ResizeObserver === "undefined") {
+      return;
+    }
+    const observer = new ResizeObserver(updateHeight);
+    observer.observe(header);
+    return () => {
+      observer.disconnect();
+    };
+  }, []);
+
+  useEffect(() => {
     if (!menuOpen) {
+      setConfirmDeleteId(null);
       return;
     }
 
     const onPointerDown = (event: PointerEvent) => {
       if (!menuRef.current?.contains(event.target as Node)) {
         setMenuOpen(false);
+        setConfirmDeleteId(null);
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.stopPropagation();
+        if (confirmDeleteId !== null) {
+          setConfirmDeleteId(null);
+          return;
+        }
         setMenuOpen(false);
       }
     };
@@ -91,15 +121,19 @@ export function HeaderBar({
       document.removeEventListener("pointerdown", onPointerDown);
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [menuOpen]);
+  }, [menuOpen, confirmDeleteId]);
 
   const selectAndClose = (id: string) => {
     onSelectRadar(id);
+    setConfirmDeleteId(null);
     setMenuOpen(false);
   };
 
   return (
-    <header className="sticky top-0 z-30 border-b border-hairline bg-surface/95 backdrop-blur">
+    <header
+      ref={headerRef}
+      className="sticky top-0 z-30 border-b border-hairline bg-surface/95 backdrop-blur"
+    >
       <div className="mx-auto flex w-full max-w-[1600px] flex-wrap items-center gap-x-4 gap-y-2 px-3 py-2 sm:px-5">
         <div className="flex items-baseline gap-2">
           <span className="font-mono text-[11px] font-semibold uppercase tracking-[0.28em] text-accent">
@@ -114,7 +148,7 @@ export function HeaderBar({
           aria-label="Radar telemetry"
           className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] tabular-nums text-muted"
         >
-          <span className="inline-flex items-center gap-1.5">
+          <span suppressHydrationWarning className="inline-flex items-center gap-1.5">
             <span
               aria-hidden="true"
               className={`h-1.5 w-1.5 rounded-full ${
@@ -125,7 +159,7 @@ export function HeaderBar({
               ? `ingest ${formatRelativeTime(telemetry.lastIngestAt)}`
               : "no ingest yet"}
           </span>
-          <span>{telemetry.activeJobs} active</span>
+          <span>{telemetry.activeJobs.toLocaleString("en-US")} active</span>
           <span>
             {telemetry.activeSources}/{telemetry.totalSources} sources
           </span>
@@ -240,17 +274,46 @@ export function HeaderBar({
                               {formatRadarSummary(radar.filters)}
                             </span>
                           </button>
-                          <button
-                            type="button"
-                            aria-label={`Delete ${radar.name}`}
-                            onClick={(event) => {
-                              event.stopPropagation();
-                              onDeleteRadar(radar.id);
-                            }}
-                            className="mr-1 flex h-6 w-6 shrink-0 items-center justify-center rounded border border-hairline bg-surface-1 font-mono text-[11px] text-muted hover:bg-surface-hover hover:text-danger"
-                          >
-                            ×
-                          </button>
+                          {confirmDeleteId === radar.id ? (
+                            <div className="mr-1 flex shrink-0 items-center gap-1">
+                              <button
+                                type="button"
+                                aria-label={`Confirm delete ${radar.name}`}
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  setConfirmDeleteId(null);
+                                  onDeleteRadar(radar.id);
+                                }}
+                                className="h-6 rounded border border-danger bg-surface-1 px-1.5 font-mono text-[10px] font-medium text-danger hover:bg-surface-hover"
+                              >
+                                Confirm
+                              </button>
+                              <button
+                                type="button"
+                                aria-label={`Cancel delete ${radar.name}`}
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  setConfirmDeleteId(null);
+                                }}
+                                className="flex h-6 w-6 items-center justify-center rounded border border-hairline bg-surface-1 font-mono text-[11px] text-muted hover:bg-surface-hover hover:text-heading"
+                              >
+                                ×
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              aria-label={`Delete ${radar.name}`}
+                              title="Delete saved preset"
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                setConfirmDeleteId(radar.id);
+                              }}
+                              className="mr-1 flex h-6 w-6 shrink-0 items-center justify-center rounded border border-hairline bg-surface-1 font-mono text-[11px] text-muted hover:bg-surface-hover hover:text-danger"
+                            >
+                              ×
+                            </button>
+                          )}
                         </div>
                       );
                     })}
@@ -350,6 +413,7 @@ export function HeaderBar({
           ) : (
             <a
               href="/auth/google"
+              title="Sign in to sync radars, match scoring, resume fit, and pipeline"
               className="flex h-8 items-center rounded-md border border-accent bg-accent-soft px-2.5 font-mono text-[11px] font-medium text-accent hover:bg-accent hover:text-accent-fg"
             >
               Sign in

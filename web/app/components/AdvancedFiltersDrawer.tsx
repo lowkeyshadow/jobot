@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { JobFacets } from "../db/queries";
 import {
   EXP_FILTERS,
@@ -123,6 +123,9 @@ function splitTextList(value: string): string[] {
   return result;
 }
 
+const FOCUSABLE_SELECTOR =
+  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
 const facetCount = (
   facets: JobFacets | null,
   key: "workModes" | "roleCategories" | "regions" | "experienceLevels" | "sources",
@@ -130,6 +133,17 @@ const facetCount = (
 ): number => {
   return facets?.[key]?.find((entry) => entry.value === value)?.count ?? 0;
 };
+
+function renderFacetCount(facets: JobFacets | null, value: number) {
+  if (!facets) {
+    return (
+      <span aria-hidden="true" className="inline-block animate-pulse text-muted">
+        —
+      </span>
+    );
+  }
+  return <span className="tabular-nums">{value.toLocaleString("en-US")}</span>;
+}
 
 export function AdvancedFiltersDrawer({
   open,
@@ -142,6 +156,10 @@ export function AdvancedFiltersDrawer({
   initialTotal,
   facets,
 }: AdvancedFiltersDrawerProps) {
+  const drawerRef = useRef<HTMLDivElement>(null);
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const facetsLoaded = facets !== null;
   const [modes, setModes] = useState<WorkMode[]>(() =>
     filters.modes?.length ? filters.modes : filters.mode ? [filters.mode] : [],
   );
@@ -185,14 +203,50 @@ export function AdvancedFiltersDrawer({
     if (!open) {
       return;
     }
+    previousFocusRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    closeButtonRef.current?.focus();
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.stopPropagation();
         onClose();
+        return;
+      }
+      if (event.key === "Tab") {
+        const container = drawerRef.current;
+        if (!container) {
+          return;
+        }
+        const focusables = Array.from(
+          container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
+        ).filter((el) => el.offsetParent !== null);
+        if (focusables.length === 0) {
+          event.preventDefault();
+          return;
+        }
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement as HTMLElement | null;
+        if (event.shiftKey) {
+          if (!active || active === first || !container.contains(active)) {
+            event.preventDefault();
+            last.focus();
+          }
+        } else if (!active || active === last || !container.contains(active)) {
+          event.preventDefault();
+          first.focus();
+        }
       }
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      document.body.style.overflow = previousOverflow;
+      previousFocusRef.current?.focus();
+      previousFocusRef.current = null;
+    };
   }, [open, onClose]);
 
   const toggleItem = useCallback(<T extends string>(value: T, setter: (updater: (prev: T[]) => T[]) => void) => {
@@ -328,16 +382,29 @@ export function AdvancedFiltersDrawer({
       aria-label="Browse Filters"
       className="fixed inset-0 z-50 flex justify-end"
     >
-      <div className="fixed inset-0 bg-surface/75 backdrop-blur-sm" onClick={onClose} />
-      <div className="relative z-10 flex h-full w-full max-w-md flex-col border-l border-hairline-strong bg-surface-1 shadow-2xl">
+      <div
+        className="animate-drawer-backdrop fixed inset-0 bg-surface/75 backdrop-blur-sm"
+        onClick={onClose}
+      />
+      <div
+        ref={drawerRef}
+        className="animate-drawer-panel relative z-10 flex h-full w-full max-w-md flex-col border-l border-hairline-strong bg-surface-1 shadow-2xl"
+      >
         <div className="flex items-center justify-between border-b border-hairline bg-surface px-4 py-3">
           <div className="flex items-baseline gap-2.5">
             <h2 className="text-base font-semibold text-heading">Browse</h2>
             <span className="font-mono text-xs tabular-nums text-muted">
-              {(facets?.totalActive ?? initialTotal).toLocaleString("en-US")}
+              {facetsLoaded || initialTotal > 0 ? (
+                (facets?.totalActive ?? initialTotal).toLocaleString("en-US")
+              ) : (
+                <span aria-hidden="true" className="inline-block animate-pulse">
+                  —
+                </span>
+              )}
             </span>
           </div>
           <button
+            ref={closeButtonRef}
             type="button"
             aria-label="Close filters drawer"
             onClick={onClose}
@@ -462,7 +529,7 @@ export function AdvancedFiltersDrawer({
                       <span className="text-xs">{MODE_LABELS[mode]}</span>
                     </span>
                     <span className="font-mono text-[11px] tabular-nums text-muted">
-                      {facetCount(facets, "workModes", mode).toLocaleString("en-US")}
+                      {renderFacetCount(facets, facetCount(facets, "workModes", mode))}
                     </span>
                   </label>
                 );
@@ -510,7 +577,7 @@ export function AdvancedFiltersDrawer({
                     <span className="flex items-center gap-2 font-mono text-[11px] text-muted">
                       <span>{tz}</span>
                       <span className="tabular-nums">
-                        {facetCount(facets, "regions", region).toLocaleString("en-US")}
+                        {renderFacetCount(facets, facetCount(facets, "regions", region))}
                       </span>
                     </span>
                   </label>
@@ -556,7 +623,7 @@ export function AdvancedFiltersDrawer({
                     </span>
                     {exp !== "beginner" ? (
                       <span className="font-mono text-[11px] tabular-nums text-muted">
-                        {facetCount(facets, "experienceLevels", exp).toLocaleString("en-US")}
+                        {renderFacetCount(facets, facetCount(facets, "experienceLevels", exp))}
                       </span>
                     ) : null}
                   </label>
@@ -601,7 +668,7 @@ export function AdvancedFiltersDrawer({
                       <span className="truncate text-xs">{ROLE_LABELS[role] ?? role}</span>
                     </span>
                     <span className="font-mono text-[10px] tabular-nums text-muted">
-                      {facetCount(facets, "roleCategories", role).toLocaleString("en-US")}
+                      {renderFacetCount(facets, facetCount(facets, "roleCategories", role))}
                     </span>
                   </label>
                 );
@@ -740,7 +807,7 @@ export function AdvancedFiltersDrawer({
                       <span className="text-xs">{SOURCE_TIER_LABELS[tier] ?? tier}</span>
                     </span>
                     <span className="font-mono text-[11px] tabular-nums text-muted">
-                      {tierCount.toLocaleString("en-US")}
+                      {renderFacetCount(facets, tierCount)}
                     </span>
                   </button>
                 );
@@ -760,9 +827,14 @@ export function AdvancedFiltersDrawer({
           <button
             type="button"
             onClick={applyFilters}
-            className="h-8 rounded-md border border-accent bg-accent px-4 font-mono text-xs font-medium text-accent-fg transition-opacity hover:opacity-90"
+            aria-live="polite"
+            className="h-8 rounded-md border border-accent bg-accent px-4 font-mono text-xs font-medium tabular-nums text-accent-fg transition-opacity hover:opacity-90"
           >
-            {isCounting ? "Counting…" : `✓ Show ${previewCount.toLocaleString("en-US")} jobs`}
+            {isCounting
+              ? "Counting…"
+              : facetsLoaded || liveCount !== null || initialTotal > 0
+                ? `✓ Show ${previewCount.toLocaleString("en-US")} jobs`
+                : "✓ Show — jobs"}
           </button>
         </div>
       </div>

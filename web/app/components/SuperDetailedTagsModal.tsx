@@ -52,12 +52,15 @@ const TAG_ICONS: Record<string, JSX.Element> = {
   ),
   layout: (
     <svg className="h-3 w-3" fill="none" stroke="currentColor" strokeWidth="1.5" viewBox="0 0 24 24" aria-hidden="true">
-      <path strokeLinecap="round" strokeLinejoin="round" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2H5a2 2 0 00-2-2zM3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2H5a2 2 0 00-2-2z" />
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <path strokeLinecap="round" strokeLinejoin="round" d="M3 9h18M9 9v11" />
     </svg>
   ),
   server: (
     <svg className="h-3 w-3" fill="none" stroke="currentColor" strokeWidth="1.5" viewBox="0 0 24 24" aria-hidden="true">
-      <path strokeLinecap="round" strokeLinejoin="round" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 002-2v12a2 2 0 002 2z" />
+      <rect x="3" y="4" width="18" height="6" rx="1.5" />
+      <rect x="3" y="14" width="18" height="6" rx="1.5" />
+      <path strokeLinecap="round" strokeLinejoin="round" d="M7 7h.01M7 17h.01" />
     </svg>
   ),
   brain: (
@@ -72,7 +75,8 @@ const TAG_ICONS: Record<string, JSX.Element> = {
   ),
   database: (
     <svg className="h-3 w-3" fill="none" stroke="currentColor" strokeWidth="1.5" viewBox="0 0 24 24" aria-hidden="true">
-      <path strokeLinecap="round" strokeLinejoin="round" d="M9 17v-2m3 2v-4m3 4v-2m2-4v.01M21 12a9 9 0 01-9 9m9-9a9 9 0 00-9-9m9 9H3m9 9a9 9 0 019-9" />
+      <ellipse cx="12" cy="5" rx="8" ry="3" />
+      <path strokeLinecap="round" strokeLinejoin="round" d="M4 5v6c0 1.66 3.58 3 8 3s8-1.34 8-3V5M4 11v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6" />
     </svg>
   ),
   smartphone: (
@@ -87,12 +91,13 @@ const TAG_ICONS: Record<string, JSX.Element> = {
   ),
   shield: (
     <svg className="h-3 w-3" fill="none" stroke="currentColor" strokeWidth="1.5" viewBox="0 0 24 24" aria-hidden="true">
-      <path strokeLinecap="round" strokeLinejoin="round" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
+      <path strokeLinecap="round" strokeLinejoin="round" d="M12 3l7 3v5c0 4.5-3 8.5-7 10-4-1.5-7-5.5-7-10V6l7-3z" />
     </svg>
   ),
   briefcase: (
     <svg className="h-3 w-3" fill="none" stroke="currentColor" strokeWidth="1.5" viewBox="0 0 24 24" aria-hidden="true">
-      <path strokeLinecap="round" strokeLinejoin="round" d="M16 8v6m0 0l-4-4m4 4l4-4m-4 4V3m0 0l-4 4m4-4H4l4 4m4-4h8l4-4m0 0l-4-4m4 4V8m0 0l-4 4m4-4h-4" />
+      <rect x="3" y="7" width="18" height="13" rx="2" />
+      <path strokeLinecap="round" strokeLinejoin="round" d="M8 7V5a2 2 0 012-2h4a2 2 0 012 2v2M3 13h18" />
     </svg>
   ),
   target: (
@@ -169,6 +174,24 @@ const attrPillIdle =
 const attrPillActive =
   "inline-flex h-6 items-center justify-between rounded border border-accent bg-accent-soft px-2 py-0.5 text-[11px] font-mono text-accent";
 
+const FOCUSABLE_SELECTOR =
+  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+function renderFacetCount(loaded: boolean, count: number) {
+  if (!loaded) {
+    return (
+      <span aria-hidden="true" className="inline-block animate-pulse text-[10px] text-muted">
+        —
+      </span>
+    );
+  }
+  return (
+    <span className="tabular-nums text-[10px] text-muted">
+      {count.toLocaleString("en-US")}
+    </span>
+  );
+}
+
 export function SuperDetailedTagsModal({
   open,
   onClose,
@@ -185,6 +208,9 @@ export function SuperDetailedTagsModal({
   hideMatchMode = false,
 }: SuperDetailedTagsModalProps) {
   const searchRef = useRef<HTMLInputElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const facetsLoaded = facets !== null;
   const [include, setInclude] = useState<string[]>(initialTags);
   const [exclude, setExclude] = useState<string[]>(initialExcludeTags);
   const [mode, setMode] = useState<"include" | "exclude">("include");
@@ -346,15 +372,50 @@ export function SuperDetailedTagsModal({
     if (!open) {
       return;
     }
+    previousFocusRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
     searchRef.current?.focus();
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.stopPropagation();
         onClose();
+        return;
+      }
+      if (event.key === "Tab") {
+        const container = dialogRef.current;
+        if (!container) {
+          return;
+        }
+        const focusables = Array.from(
+          container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
+        ).filter((el) => el.offsetParent !== null);
+        if (focusables.length === 0) {
+          event.preventDefault();
+          return;
+        }
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement as HTMLElement | null;
+        if (event.shiftKey) {
+          if (!active || active === first || !container.contains(active)) {
+            event.preventDefault();
+            last.focus();
+          }
+        } else if (!active || active === last || !container.contains(active)) {
+          event.preventDefault();
+          first.focus();
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      document.body.style.overflow = previousOverflow;
+      previousFocusRef.current?.focus();
+      previousFocusRef.current = null;
+    };
   }, [open, onClose]);
 
   useEffect(() => {
@@ -481,11 +542,12 @@ export function SuperDetailedTagsModal({
       className="fixed inset-0 z-[60] flex items-center justify-center p-3 sm:p-6"
     >
       <div
-        className="fixed inset-0 bg-surface/75 backdrop-blur-sm"
+        className="animate-modal-backdrop fixed inset-0 bg-surface/75 backdrop-blur-sm"
         onClick={onClose}
       />
       <div
-        className="relative z-10 flex h-[min(86vh,700px)] w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-hairline-strong bg-surface-1 shadow-2xl"
+        ref={dialogRef}
+        className="animate-modal-panel relative z-10 flex h-[min(86vh,700px)] w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-hairline-strong bg-surface-1 shadow-2xl"
       >
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline bg-surface px-4 py-2.5">
           <div className="flex items-center gap-2">
@@ -495,6 +557,9 @@ export function SuperDetailedTagsModal({
             <h2 className="text-sm font-semibold text-heading">Super Detailed Tags</h2>
             <span className="hidden font-mono text-[10px] text-muted sm:inline">
               Right-click any tag to exclude
+            </span>
+            <span className="font-mono text-[10px] text-muted sm:hidden">
+              Use &minus; Without to exclude
             </span>
           </div>
           <div className="flex items-center gap-1.5">
@@ -555,8 +620,8 @@ export function SuperDetailedTagsModal({
         </div>
 
         <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
-          <aside className="flex max-h-40 shrink-0 flex-row overflow-x-auto border-b border-hairline bg-surface-2 sm:max-h-none sm:w-56 sm:flex-col sm:overflow-y-auto sm:border-b-0 sm:border-r">
-            <div className="font-mono text-[10px] uppercase tracking-wide text-muted px-3 py-2 flex items-center gap-1 border-b border-hairline sm:border-b-0 sm:border-r">
+          <aside className="flex max-h-40 shrink-0 flex-row items-stretch overflow-x-auto border-b border-hairline bg-surface-2 sm:max-h-none sm:w-56 sm:flex-col sm:overflow-y-auto sm:border-b-0 sm:border-r">
+            <div className="flex shrink-0 items-center whitespace-nowrap border-r border-hairline px-3 py-2 font-mono text-[10px] uppercase tracking-wide text-muted sm:w-full sm:border-b sm:border-r-0 sm:py-1.5">
               Job Attributes
             </div>
             <button
@@ -575,7 +640,7 @@ export function SuperDetailedTagsModal({
             >
               <span>Roles</span>
               {draftRoles.length > 0 ? (
-                <span className="text-accent">{draftRoles.length}</span>
+                <span className="tabular-nums text-accent">{draftRoles.length}</span>
               ) : null}
             </button>
             <button
@@ -594,7 +659,7 @@ export function SuperDetailedTagsModal({
             >
               <span>Regions</span>
               {draftRegions.length > 0 ? (
-                <span className="text-accent">{draftRegions.length}</span>
+                <span className="tabular-nums text-accent">{draftRegions.length}</span>
               ) : null}
             </button>
             <button
@@ -613,13 +678,11 @@ export function SuperDetailedTagsModal({
             >
               <span>Experience</span>
               {draftExps.length > 0 ? (
-                <span className="text-accent">{draftExps.length}</span>
+                <span className="tabular-nums text-accent">{draftExps.length}</span>
               ) : null}
             </button>
-            <div className="mt-2 flex items-center gap-2 border-t border-hairline pt-2">
-              <span className="font-mono text-[10px] uppercase tracking-wide text-muted">
-                Tech &amp; Job Tags
-              </span>
+            <div className="flex shrink-0 items-center whitespace-nowrap border-r border-hairline px-3 py-2 font-mono text-[10px] uppercase tracking-wide text-muted sm:mt-2 sm:w-full sm:border-b sm:border-r-0 sm:border-t sm:py-1.5">
+              Tech &amp; Job Tags
             </div>
             <button
               type="button"
@@ -726,9 +789,7 @@ export function SuperDetailedTagsModal({
                             <span className="truncate">
                               Role: {ROLE_LABELS[role]}
                             </span>
-                            <span className="tabular-nums text-[10px] text-muted">
-                              {jobCount.toLocaleString("en-US")}
-                            </span>
+                            {renderFacetCount(facetsLoaded, jobCount)}
                           </button>
                         );
                       })}
@@ -743,16 +804,14 @@ export function SuperDetailedTagsModal({
                             onClick={() => toggleRegion(region)}
                             className={checked
                               ? attrPillActive
-                              : jobCount === 0
+                              : facetsLoaded && jobCount === 0
                                 ? `${attrPillIdle} opacity-60`
                                 : attrPillIdle}
                           >
                             <span className="truncate">
                               Region: {REGION_LABELS[region]}
                             </span>
-                            <span className="tabular-nums text-[10px] text-muted">
-                              {jobCount.toLocaleString("en-US")}
-                            </span>
+                            {renderFacetCount(facetsLoaded, jobCount)}
                           </button>
                         );
                       })}
@@ -767,16 +826,14 @@ export function SuperDetailedTagsModal({
                             onClick={() => toggleExp(exp)}
                             className={checked
                               ? attrPillActive
-                              : jobCount === 0
+                              : facetsLoaded && jobCount === 0
                                 ? `${attrPillIdle} opacity-60`
                                 : attrPillIdle}
                           >
                             <span className="truncate">
                               Exp: {EXPERIENCE_LABELS[exp]}
                             </span>
-                            <span className="tabular-nums text-[10px] text-muted">
-                              {jobCount.toLocaleString("en-US")}
-                            </span>
+                            {renderFacetCount(facetsLoaded, jobCount)}
                           </button>
                         );
                       })}
@@ -800,7 +857,7 @@ export function SuperDetailedTagsModal({
                             ? pillActive
                             : excluded
                               ? pillExclude
-                              : tagJobCount === 0
+                              : facetsLoaded && tagJobCount === 0
                                 ? `${pillIdle} opacity-60 hover:opacity-100`
                                 : pillIdle
                         }`}
@@ -809,9 +866,7 @@ export function SuperDetailedTagsModal({
                           {included ? "+ " : excluded ? "- " : ""}
                           {formatTagLabel(tag)}
                         </span>
-                        <span className="tabular-nums text-[10px] text-muted">
-                          {tagJobCount.toLocaleString("en-US")}
-                        </span>
+                        {renderFacetCount(facetsLoaded, tagJobCount)}
                       </button>
                     );
                   })}
@@ -833,14 +888,12 @@ export function SuperDetailedTagsModal({
                       onClick={() => toggleRole(role)}
                       className={checked
                         ? attrPillActive
-                        : jobCount === 0
+                        : facetsLoaded && jobCount === 0
                           ? `${attrPillIdle} opacity-60`
                           : attrPillIdle}
                     >
                       <span className="truncate">{ROLE_LABELS[role]}</span>
-                      <span className="tabular-nums text-[10px] text-muted">
-                        {jobCount.toLocaleString("en-US")}
-                      </span>
+                      {renderFacetCount(facetsLoaded, jobCount)}
                     </button>
                   );
                 })}
@@ -861,14 +914,12 @@ export function SuperDetailedTagsModal({
                       onClick={() => toggleRegion(region)}
                       className={checked
                         ? attrPillActive
-                        : jobCount === 0
+                        : facetsLoaded && jobCount === 0
                           ? `${attrPillIdle} opacity-60`
                           : attrPillIdle}
                     >
                       <span className="truncate">{REGION_LABELS[region]}</span>
-                      <span className="tabular-nums text-[10px] text-muted">
-                        {jobCount.toLocaleString("en-US")}
-                      </span>
+                      {renderFacetCount(facetsLoaded, jobCount)}
                     </button>
                   );
                 })}
@@ -889,16 +940,12 @@ export function SuperDetailedTagsModal({
                       onClick={() => toggleExp(exp)}
                       className={checked
                         ? attrPillActive
-                        : jobCount === 0
+                        : facetsLoaded && jobCount === 0
                           ? `${attrPillIdle} opacity-60`
                           : attrPillIdle}
                     >
                       <span className="truncate">{EXPERIENCE_LABELS[exp]}</span>
-                      {exp !== "beginner" ? (
-                        <span className="tabular-nums text-[10px] text-muted">
-                          {jobCount.toLocaleString("en-US")}
-                        </span>
-                      ) : null}
+                      {exp !== "beginner" ? renderFacetCount(facetsLoaded, jobCount) : null}
                     </button>
                   );
                 })}
@@ -924,7 +971,7 @@ export function SuperDetailedTagsModal({
                           ? pillActive
                           : excluded
                             ? pillExclude
-                            : tagJobCount === 0
+                            : facetsLoaded && tagJobCount === 0
                               ? `${pillIdle} opacity-60 hover:opacity-100`
                               : pillIdle
                       }`}
@@ -933,9 +980,7 @@ export function SuperDetailedTagsModal({
                         {included ? "+ " : excluded ? "- " : ""}
                         {formatTagLabel(tag)}
                       </span>
-                      <span className="tabular-nums text-[10px] text-muted">
-                        {tagJobCount.toLocaleString("en-US")}
-                      </span>
+                      {renderFacetCount(facetsLoaded, tagJobCount)}
                     </button>
                   );
                 })}
@@ -1070,9 +1115,15 @@ export function SuperDetailedTagsModal({
             <button
               type="button"
               onClick={applyFilters}
-              className="h-7 rounded-md border border-accent bg-accent px-3 font-mono text-[11px] font-medium text-accent-fg transition-opacity hover:opacity-90"
+              aria-live="polite"
+              className="h-7 rounded-md border border-accent bg-accent px-3 font-mono text-[11px] font-medium tabular-nums text-accent-fg transition-opacity hover:opacity-90"
             >
-              {isCounting ? "Counting…" : applyLabel ?? `✓ Show ${count.toLocaleString("en-US")} jobs`}
+              {isCounting
+                ? "Counting…"
+                : applyLabel ??
+                  (facetsLoaded || liveCount !== null || initialTotal > 0
+                    ? `✓ Show ${count.toLocaleString("en-US")} jobs`
+                    : "✓ Show — jobs")}
             </button>
           </div>
         </div>
