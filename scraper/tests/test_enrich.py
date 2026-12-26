@@ -729,3 +729,34 @@ async def test_limits_and_ats_prioritization() -> None:
     assert updated[1].description_html != ""
     assert updated[2] == html_two
     assert updated[3] == ats_two
+
+
+async def test_enrichment_recomputes_unknown_region_role_and_experience() -> None:
+    job = make_job(
+        "https://boards.greenhouse.io/acme/jobs/recompute",
+        title="Member of Technical Staff",
+        location="Remote",
+        description_html="<p>Short</p>",
+        experience_level="unspecified",  # type: ignore[arg-type]
+        region="global",
+        role_category="uncertain",
+        tags=[],
+    )
+    payload = {
+        "content": (
+            "<p>Candidates must be located in the US. Requires 6+ years of experience "
+            "building Python and PostgreSQL backend services at scale.</p>"
+        ),
+        "location": {"name": "Remote"},
+    }
+    client = FakeClient(lambda url: HttpResult(status=200, text=json.dumps(payload)))
+
+    updated, stats = await enrich_jobs([job], client)  # type: ignore[arg-type]
+
+    assert stats["ats_enriched"] == 1
+    enriched = updated[0]
+    assert enriched.region == "us"
+    assert enriched.experience_level == "senior"
+    assert enriched.role_category == "backend"
+    assert enriched.content_hash == enriched.compute_content_hash()
+

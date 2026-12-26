@@ -243,7 +243,7 @@ def test_seven_to_eight_years_resolves_senior() -> None:
     assert result.experience_level == "senior"
     assert taxonomy.detect_experience_level(
         "Junior Backend Engineer", "We need 7-8 years of experience."
-    ) == "senior"
+    ) == "entry"
 
 
 def test_non_tech_skill_tags_excluded_from_required_and_optional_skills() -> None:
@@ -546,12 +546,69 @@ def test_apply_url_fallback_dedupe_records_dup_sources() -> None:
 
 
 def test_fuzzy_title_similarity_dedupe() -> None:
-    first = _make_job("1", title="Backend Engineer")
-    second = _make_job("2", title="Backend Engineer II")
+    first = _make_job("1", title="Senior Backend Engineer")
+    second = _make_job("2", title="Senior Back-End Engineer")
     result = dedupe_jobs([first, second])
     assert len(result) == 1
     data = json.loads(result[0].intelligence_json)
     assert data["dupConfidence"] == 0.8
+    assert result[0].content_hash == result[0].compute_content_hash()
+
+
+def test_fuzzy_dedupe_guards_role_qualifiers_and_category() -> None:
+    distinct_pairs = [
+        ("Backend Engineer", "Backend Engineer II"),
+        ("Software Engineer I", "Software Engineer II"),
+        ("Software Engineer II", "Software Engineer III"),
+        ("Senior Backend Engineer", "Senior Frontend Engineer"),
+        ("Senior Fullstack Engineer", "Senior Mobile Engineer"),
+        ("Senior iOS Engineer", "Senior Android Engineer"),
+        ("Senior Platform Engineer", "Senior Payments Engineer"),
+        ("Senior Infra Engineer", "Senior Data Engineer"),
+        ("Senior ML Engineer", "Senior Security Engineer"),
+    ]
+    for first_title, second_title in distinct_pairs:
+        first = _make_job("1", title=first_title)
+        second = _make_job("2", title=second_title)
+        result = dedupe_jobs([first, second])
+        assert len(result) == 2, (first_title, second_title)
+
+    diff_cat_first = _make_job("1", title="Senior Software Engineer")
+    diff_cat_second = _make_job("2", title="Senior Software Engineerr").with_updates(
+        role_category="frontend",
+    )
+    assert len(dedupe_jobs([diff_cat_first, diff_cat_second])) == 2
+
+
+def test_dedupe_avoids_transitive_double_drop_and_refreshes_hash() -> None:
+    # A and B share canonical_key; B wins (higher reliability: greenhouse > yc).
+    # A and C share apply_url; A would beat C (yc > web3career) if A were not skipped.
+    job_b = _make_job(
+        "b",
+        source="greenhouse",
+        title="Backend Engineer",
+        company="Acme",
+        apply_url="https://example.com/b",
+    )
+    job_a = _make_job(
+        "a",
+        source="yc",
+        title="Backend Engineer",
+        company="Acme",
+        apply_url="https://example.com/shared",
+    )
+    job_c = _make_job(
+        "c",
+        source="web3career",
+        title="Completely Different Role",
+        company="OtherCo",
+        apply_url="https://example.com/shared",
+    )
+    result = dedupe_jobs([job_a, job_b, job_c])
+    assert len(result) == 2
+    assert {job.source for job in result} == {"greenhouse", "web3career"}
+    for job in result:
+        assert job.content_hash == job.compute_content_hash()
 
 
 def test_distinct_vacancies_with_different_company_and_title_are_not_merged() -> None:

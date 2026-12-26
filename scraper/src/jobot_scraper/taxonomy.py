@@ -295,7 +295,10 @@ _ACRONYM_ENTRIES: tuple[tuple[str, re.Pattern[str], str], ...] = tuple(
     )
 )
 
+_ALPHA_APOS_RE = re.compile(r"[A-Za-z']+")
+_SLASHES_RE = re.compile(r"/+")
 _HYBRID_WORD_RE = re.compile(r"\bhybrid\b", re.I)
+_HYBRID_FOLLOWER_RE = re.compile(r"\s*(?:[-/]\s*)?([A-Za-z][A-Za-z0-9+]*)")
 _HYBRID_DEFINITE_RE = re.compile(r"\bpartially remote\b|\b\d+\s*days? in[- ]office", re.I)
 _HYBRID_NEGATIONS = frozenset({"no", "not", "without", "unlike", "non"})
 _HYBRID_TECH_FOLLOWERS = frozenset(
@@ -399,6 +402,51 @@ _INDIA_LOCATION_TOKENS: tuple[str, ...] = (
     "maharashtra",
     "telangana",
     "tamil nadu",
+    "varanasi",
+    "prayagraj",
+    "allahabad",
+    "gorakhpur",
+    "kanpur",
+    "agra",
+    "bareilly",
+    "moradabad",
+    "aligarh",
+    "jhansi",
+    "meerut",
+    "ayodhya",
+    "raipur",
+    "ranchi",
+    "jamshedpur",
+    "gaya",
+    "muzaffarpur",
+    "siliguri",
+    "shillong",
+    "imphal",
+    "kohima",
+    "dimapur",
+    "silchar",
+    "dibrugarh",
+    "jorhat",
+    "uttar pradesh",
+)
+_INDIANA_LOCATION_TOKENS: tuple[str, ...] = (
+    "indiana",
+    "indianapolis",
+    "fort wayne",
+    "south bend",
+    "bloomington",
+    "evansville",
+    "terre haute",
+    "muncie",
+    "lafayette",
+    "elkhart",
+    "hammond",
+    "gary",
+    "kokomo",
+    "anderson",
+    "greenwood",
+    "fishers",
+    "carmel",
 )
 _LOCATION_INDIA_RE = re.compile(
     r"\b(?:" + "|".join(re.escape(token) for token in _INDIA_LOCATION_TOKENS) + r")\b|"
@@ -420,10 +468,19 @@ _LOCATION_US_RE = re.compile(
     re.I,
 )
 _US_STATE_CODE_RE = re.compile(
-    r",\s*(?:AL|AK|AZ|AR|CA|CO|CT|DC|DE|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|"
+    r",\s*(?:AL|AK|AZ|AR|CA|CO|CT|DC|DE|FL|GA|HI|ID|IL|IA|KS|KY|LA|ME|MD|MA|MI|MN|"
     r"MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY)"
     r"(?![A-Za-z0-9])"
 )
+# ``, IN`` is ambiguous: Indiana (US) vs India (ISO code). Context decides.
+_COMMA_IN_RE = re.compile(r",\s*IN(?![A-Za-z0-9])")
+_INDIA_CONTEXT_RE = re.compile(r"\bindia\b|\bindian\b", re.I)
+_INDIANA_LOCATION_RE = re.compile(
+    r"\b(?:" + "|".join(re.escape(token) for token in _INDIANA_LOCATION_TOKENS) + r")\b",
+    re.I,
+)
+_INDIA_PIN_AFTER_IN_RE = re.compile(r",\s*IN(?![A-Za-z0-9])\s*\d{6}\b")
+_US_ZIP_AFTER_IN_RE = re.compile(r",\s*IN(?![A-Za-z0-9])\s*\d{5}(?:-\d{4})?\b")
 _LOCATION_EU_RE = re.compile(
     r"\beurope\b|\beuropean union\b|\beu\b|\bemea\b|\buk\b|\bunited kingdom\b|"
     r"\bgreat britain\b|\bengland\b|\bscotland\b|\bwales\b|\blondon\b|"
@@ -718,6 +775,7 @@ class TaxonomyResult:
 
 
 _GO_WORD_RE = re.compile(r"\bGo\b")
+_GO_FOLLOWER_RE = re.compile(r"\s*(?:[-/()]?\s*)?([A-Za-z][A-Za-z0-9]*)")
 _GO_TECH_FOLLOWERS = frozenset(
     {
         "developer",
@@ -747,12 +805,12 @@ def _is_technical_go_context(text: str, match: re.Match[str]) -> bool:
     start, end = match.span()
     before = text[:start]
     after = text[end:]
-    pre_words = re.findall(r"[A-Za-z']+", before)
+    pre_words = _ALPHA_APOS_RE.findall(before)
     if pre_words and pre_words[-1].lower() in _GO_TECH_BEFORE:
         return True
     if before.rstrip().endswith((":", "(", "[", ";", "-", "—")):
         return True
-    follower = re.match(r"\s*(?:[-/()]?\s*)?([A-Za-z][A-Za-z0-9]*)", after)
+    follower = _GO_FOLLOWER_RE.match(after)
     if follower:
         word = follower.group(1).lower()
         if word in _GO_TECH_FOLLOWERS or word in _GO_TECH_AFTER_WORDS:
@@ -794,11 +852,11 @@ def _has_work_mode_hybrid(text: str) -> bool:
         return True
     for match in _HYBRID_WORD_RE.finditer(text):
         before = text[: match.start()]
-        preceding = re.findall(r"[A-Za-z']+", before.lower())
+        preceding = _ALPHA_APOS_RE.findall(before.lower())
         if any(word in _HYBRID_NEGATIONS for word in preceding[-2:]):
             continue
         after = text[match.end() :]
-        follower = re.match(r"\s*(?:[-/]\s*)?([A-Za-z][A-Za-z0-9+]*)", after)
+        follower = _HYBRID_FOLLOWER_RE.match(after)
         if follower and follower.group(1).lower() in _HYBRID_TECH_FOLLOWERS:
             continue
         return True
@@ -837,6 +895,14 @@ def _match_location_region(text: str) -> str | None:
         return "apac"
     if _LOCATION_LATAM_RE.search(text):
         return "latam"
+    if _COMMA_IN_RE.search(text):
+        # Disambiguate ``, IN`` using context: Indiana cities / US ZIPs win
+        # for the US, Indian context / PINs win for India. Varanasi-style
+        # Indian cities are already handled by _LOCATION_INDIA_RE above.
+        if _INDIANA_LOCATION_RE.search(text) or _US_ZIP_AFTER_IN_RE.search(text):
+            return "us"
+        if _INDIA_CONTEXT_RE.search(text) or _INDIA_PIN_AFTER_IN_RE.search(text):
+            return "india"
     if _US_STATE_CODE_RE.search(text):
         return "us"
     return None
@@ -899,8 +965,8 @@ def _detect_description_restriction(description: str) -> str | None:
         region = _match_location_region(geo)
         if region is not None:
             return region
-    if _DESC_OPEN_TO_RE.search(description):
-        match = _DESC_OPEN_TO_RE.search(description)
+    match = _DESC_OPEN_TO_RE.search(description)
+    if match is not None:
         geo = match.group("geo").strip()
         region = _match_location_region(geo)
         if region is not None:
@@ -956,10 +1022,13 @@ _COUNTRY_ISO_NAMES: tuple[tuple[str, str], ...] = (
     ("india", "IN"),
     ("dubai", "AE"),
     ("abu dhabi", "AE"),
-    ("riyadh", "AE"),
-    ("jeddah", "AE"),
-    ("doha", "AE"),
-    ("kuwait", "AE"),
+    ("riyadh", "SA"),
+    ("jeddah", "SA"),
+    ("saudi arabia", "SA"),
+    ("ksa", "SA"),
+    ("doha", "QA"),
+    ("qatar", "QA"),
+    ("kuwait", "KW"),
     ("tel aviv", "IL"),
     ("jordan", "JO"),
     ("amman", "JO"),
@@ -968,12 +1037,17 @@ _COUNTRY_ISO_NAMES: tuple[tuple[str, str], ...] = (
 )
 
 
+_COUNTRY_ISO_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = tuple(
+    (re.compile(rf"\b{re.escape(name)}\b", re.IGNORECASE), code)
+    for name, code in _COUNTRY_ISO_NAMES
+)
+
+
 def _detect_country_iso_codes(text: str) -> list[str]:
     codes: list[str] = []
-    for name, code in _COUNTRY_ISO_NAMES:
-        if code not in codes and re.search(
-            rf"\b{re.escape(name)}\b", text or "", re.IGNORECASE
-        ):
+    haystack = text or ""
+    for pattern, code in _COUNTRY_ISO_PATTERNS:
+        if code not in codes and pattern.search(haystack):
             codes.append(code)
     return codes
 
@@ -1003,21 +1077,32 @@ def _geo_token_to_iso(geo: str) -> list[str]:
     return []
 
 
+_GEO_EXCLUDING_RE = re.compile(r"\bexcluding\s+(?P<geo>[A-Za-z][A-Za-z .]{0,60})", re.I)
+_GEO_OUTSIDE_RE = re.compile(r"\boutside\s+(?:the\s+)?(?P<geo>[A-Za-z][A-Za-z .]{0,60})", re.I)
+# Scoped to its own clause: only a people-noun + ``in/of <geo>`` immediately
+# following "not open to" counts. "Not open to third-party recruiters"
+# (or a later, unrelated "in Berlin" elsewhere) must never exclude a geo.
+_NOT_OPEN_TO_RE = re.compile(
+    r"\bnot\s+open\s+to\s+"
+    r"(?:(?:candidates?|applicants?|engineers?|developers?|workers?|people|"
+    r"individuals?|talent|professionals?|residents?|citizens?|you|those|"
+    r"anyone|everyone|others?|hires?|employees?)\s+)?"
+    r"(?:(?:based|located|residing)\s+)?(?:in|of)\s+"
+    r"(?P<geo>[^.;\n<>]{1,60})",
+    re.I,
+)
+
+
 def _detect_geo_exclusions(text: str) -> list[str]:
     excluded: set[str] = set()
     combined = text or ""
-    for pattern in (
-        re.compile(r"\bexcluding\s+(?P<geo>[A-Za-z][A-Za-z .]{0,60})", re.I),
-        re.compile(r"\boutside\s+(?:the\s+)?(?P<geo>[A-Za-z][A-Za-z .]{0,60})", re.I),
-    ):
+    for pattern in (_GEO_EXCLUDING_RE, _GEO_OUTSIDE_RE):
         for match in pattern.finditer(combined):
             for code in _geo_token_to_iso(match.group("geo").strip()):
                 excluded.add(code)
-    if re.search(r"\bnot\s+open\s+to\b", combined, re.I):
-        not_open_re = re.compile(r"\bin\s+(?P<geo>[A-Za-z][A-Za-z .]{0,60})", re.I)
-        for match in not_open_re.finditer(combined):
-            for code in _geo_token_to_iso(match.group("geo").strip()):
-                excluded.add(code)
+    for match in _NOT_OPEN_TO_RE.finditer(combined):
+        for code in _geo_token_to_iso(match.group("geo").strip()):
+            excluded.add(code)
     return sorted(excluded)
 
 
@@ -1134,12 +1219,12 @@ def detect_experience_level(title: str, description: str = "") -> str:
     if clean_title:
         if _EXP_INTERN_RE.search(clean_title):
             return "internship"
-        desc_years_min, _ = _extract_years_bounds(f"{title}\n{description}")
-        if desc_years_min is not None and desc_years_min >= 5:
-            return "senior"
         title_level = _match_title_experience(clean_title)
         if title_level is not None:
             return title_level
+        desc_years_min, _ = _extract_years_bounds(f"{title}\n{description}")
+        if desc_years_min is not None and desc_years_min >= 5:
+            return "senior"
 
     clean_desc = (description or "").strip()
     if not clean_desc:
@@ -1322,7 +1407,7 @@ def _normalize_title_for_match(title: str) -> str:
 
     if "/" not in title:
         return title
-    return re.sub(r"/+", " ", title)
+    return _SLASHES_RE.sub(" ", title)
 
 
 # Data annotation / labeling / rating / evaluation / translation / prompt-writer
@@ -1369,7 +1454,7 @@ _ROLE_AREA_BY_ROLE: dict[str, str] = {
 }
 
 _DATA_TAGS = frozenset({"clickhouse"})
-_SECURITY_TAGS = frozenset({"appsec", "infosec", "pentest", "devsecops", "cryptography"})
+_SECURITY_TAGS = frozenset({"appsec", "infosec", "pentesting", "devsecops", "cryptography"})
 _MOBILE_TAGS = frozenset({"android", "ios", "flutter", "react-native"})
 
 
@@ -1406,13 +1491,6 @@ def _stack_from_tag_sets(tag_sets: Iterable[set[str]] | None = None) -> str | No
     return None
 
 
-def _first_role_pattern_match(text: str) -> str | None:
-    for role, pattern in _ROLE_PATTERNS:
-        if pattern.search(text):
-            return role
-    return None
-
-
 _EXPLICIT_BACKEND_RE = re.compile(
     r"\b(?:back[ -]?end|server[ -]?side|api engineer)\b", re.I
 )
@@ -1425,6 +1503,9 @@ def _role_from_title_patterns(clean_title: str) -> str | None:
                 break
             return role
     return None
+
+
+_PRODUCT_WORD_RE = re.compile(r"\bproduct\b", re.I)
 
 
 def _detect_role(
@@ -1444,7 +1525,7 @@ def _detect_role(
     # prose or trailing tech keywords, while trailing domain qualifiers (risk,
     # marketing, operations, generic support) must not override explicit IC tech nouns.
     if _DESIGN_TITLE_RE.search(clean_title):
-        role = "product" if re.search(r"\bproduct\b", clean_title, re.I) else "other"
+        role = "product" if _PRODUCT_WORD_RE.search(clean_title) else "other"
         return (role, "design", 0.9, "non_tech")
     if _PRODUCT_TITLE_RE.search(clean_title):
         return ("product", "product", 1.0, "title")
@@ -1610,11 +1691,14 @@ def parse_salary(text: str) -> tuple[int | None, int | None, str | None]:
     return None, None, None
 
 
+_CURRENCY_RE = re.compile(_CUR, re.I)
+
+
 def _detect_currency(text: str) -> str | None:
     for symbol, code in _CURRENCY_SYMBOLS.items():
         if symbol in text:
             return code
-    for match in re.finditer(_CUR, text, re.I):
+    for match in _CURRENCY_RE.finditer(text):
         code = _currency_from(match.group(0))
         if code:
             return code
@@ -1643,11 +1727,16 @@ _SOURCE_RELIABILITY: dict[str, int] = {
     "speedyapply": 82,
     "vanshb": 82,
     # Remote job boards
+    "arbeitnow": 76,
+    "jobicy": 76,
     "remoteok": 76,
     "wwr": 76,
     "remotive": 76,
     "himalayas": 76,
+    "workingnomads": 76,
     "japandev": 78,
+    "cryptocurrencyjobs": 70,
+    "cryptojobslist": 70,
     "web3career": 70,
 }
 
@@ -1730,6 +1819,7 @@ _OPTIONAL_SECTION_HEADS = frozenset(
     }
 )
 _HEADING_LINE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9 /+\-]*[\s:]*$")
+_NON_ALNUM_SPACE_RE = re.compile(r"[^A-Za-z0-9 ]")
 
 
 def _is_heading_line(line: str) -> bool:
@@ -1741,7 +1831,7 @@ def _is_heading_line(line: str) -> bool:
 
 def _heading_bucket(line: str) -> str | None:
     text = line.strip()
-    normalized = re.sub(r"[^A-Za-z0-9 ]", " ", text)
+    normalized = _NON_ALNUM_SPACE_RE.sub(" ", text)
     normalized = " ".join(normalized.lower().split())
     if normalized in _REQUIRED_SECTION_HEADS:
         return "required"
@@ -1751,17 +1841,19 @@ def _heading_bucket(line: str) -> str | None:
 
 
 _SECTION_HEADING_RE = re.compile(
-    r"(?i)\b(?P<head>required|required skills|required qualifications|qualifications|"
-    r"must have|must-have|what you bring|requirements|required experience|mandatory|"
-    r"preferred|preferred skills|nice to have|nice-to-have|bonus|good to have|plus|optional|desirable)"
-    r"\s*:"
+    r"(?i)\b(?P<head>"
+    r"required qualifications|required experience|required skills|required|"
+    r"qualifications|must have|must-have|what you bring|requirements|mandatory|"
+    r"preferred qualifications|preferred skills|preferred|"
+    r"nice to have|nice-to-have|good to have|bonus|plus|optional|desirable"
+    r")\s*:"
 )
 
 
 def _normalize_jd_section_text(text: str) -> str:
     """Move inline section headings onto their own lines."""
 
-    return _SECTION_HEADING_RE.sub(lambda match: "\n" + match.group(0), text)
+    return _SECTION_HEADING_RE.sub(lambda match: "\n" + match.group(0) + "\n", text)
 
 
 def _split_jd_sections(text: str) -> tuple[list[str], list[str]]:
@@ -1825,8 +1917,11 @@ _GENERIC_TITLE_SET = frozenset(
 )
 
 
+_NON_ALPHA_SPACE_RE = re.compile(r"[^a-z ]")
+
+
 def _is_generic_title(title: str) -> bool:
-    text = re.sub(r"[^a-z ]", " ", (title or "").lower())
+    text = _NON_ALPHA_SPACE_RE.sub(" ", (title or "").lower())
     text = " ".join(text.split())
     return text in _GENERIC_TITLE_SET
 
@@ -1896,11 +1991,11 @@ def _detect_experience_meta(title: str, description: str) -> tuple[str, float]:
     if clean_title:
         if _EXP_INTERN_RE.search(clean_title):
             return ("title", 1.0)
+        if _match_title_experience(clean_title) is not None:
+            return ("title", 1.0)
         desc_years_min, _ = _extract_years_bounds(f"{title}\n{description}")
         if desc_years_min is not None and desc_years_min >= 5:
             return ("description", 0.5)
-        if _match_title_experience(clean_title) is not None:
-            return ("title", 1.0)
     level = detect_experience_level(title, description)
     if level in {"fresher", "entry", "junior_mid", "mid", "senior"}:
         return ("description", 0.5)
@@ -1914,6 +2009,7 @@ def analyze(
     description: str = "",
     base_tags: Iterable[str] | None = None,
     source: str = "",
+    include_quality: bool = True,
 ) -> TaxonomyResult:
     tag_text = " ".join(part for part in (title, description) if part)
     tags = set(extract_tags(tag_text))
@@ -1934,9 +2030,12 @@ def analyze(
     ]
     education_req = _detect_education_req(mode_text)
     salary_status = _detect_salary_status(mode_text)
-    quality_score, quality_flags = _compute_quality(
-        description, title, tags=ordered, salary_status=salary_status
-    )
+    if include_quality:
+        quality_score, quality_flags = _compute_quality(
+            description, title, tags=ordered, salary_status=salary_status
+        )
+    else:
+        quality_score, quality_flags = 70, []
     mode = detect_work_mode(description, title=title, location=location)
     (
         role_category,

@@ -241,6 +241,11 @@ def test_source_reliability_helper() -> None:
     assert taxonomy.source_reliability("wwr") == 76
     assert taxonomy.source_reliability("remotive") == 76
     assert taxonomy.source_reliability("himalayas") == 76
+    assert taxonomy.source_reliability("arbeitnow") == 76
+    assert taxonomy.source_reliability("jobicy") == 76
+    assert taxonomy.source_reliability("workingnomads") == 76
+    assert taxonomy.source_reliability("cryptocurrencyjobs") == 70
+    assert taxonomy.source_reliability("cryptojobslist") == 70
     assert taxonomy.source_reliability("unknown_source") == 70
 
 

@@ -449,3 +449,69 @@ def test_extract_tags_acronym_case_sensitive_guards() -> None:
     # Boundaries still respected: acronyms glued to other word chars do not match.
     assert "sre" not in set(extract_tags("SREs"))
     assert "sdk" not in set(extract_tags("SDKs"))
+
+
+def test_middle_east_iso_codes() -> None:
+    assert analyze(title="Backend Engineer", location="Remote - Riyadh").eligible_countries == ["SA"]
+    assert analyze(title="Backend Engineer", location="Remote - Jeddah").eligible_countries == ["SA"]
+    assert analyze(title="Backend Engineer", location="Remote - Doha").eligible_countries == ["QA"]
+    assert analyze(title="Backend Engineer", location="Remote - Kuwait").eligible_countries == ["KW"]
+
+
+def test_not_open_to_geo_exclusion_scoped_to_clause() -> None:
+    recruiter_note = analyze(
+        title="Backend Engineer",
+        location="Berlin, Germany",
+        description="Not open to third-party recruiters. Our office is in Berlin.",
+    )
+    assert "DE" not in recruiter_note.excluded_countries
+    assert "EU" not in recruiter_note.excluded_countries
+
+    explicit_excl = analyze(
+        title="Backend Engineer",
+        location="Remote",
+        description="Not open to candidates in Germany.",
+    )
+    assert explicit_excl.excluded_countries == ["DE"]
+
+
+def test_junior_title_beats_prose_five_plus_years() -> None:
+    result = analyze(
+        title="Junior Software Engineer",
+        description="Work alongside mentors with 5+ years of experience.",
+    )
+    assert result.experience_level == "entry"
+    assert result.exp_source == "title"
+    assert result.exp_confidence == 1.0
+
+
+def test_inline_section_heading_splits_after_colon_and_pentesting_tag() -> None:
+    from jobot_scraper import taxonomy
+
+    assert "pentesting" in taxonomy._SECURITY_TAGS
+    assert "pentest" not in taxonomy._SECURITY_TAGS
+    result = analyze(
+        title="Software Engineer",
+        description="Must have: pentest experience.",
+        source="greenhouse",
+    )
+    assert "pentesting" in result.required_skills
+    assert result.role_category == "security"
+
+    multi = analyze(
+        title="Backend Engineer",
+        description="Required skills: Python, Postgres. Nice to have: Go developer.",
+        source="greenhouse",
+    )
+    assert {"python", "postgresql"} <= set(multi.required_skills)
+    assert "go" in multi.optional_skills
+
+
+def test_comma_in_disambiguates_india_and_indiana() -> None:
+    assert detect_region("Varanasi, IN") == "india"
+    assert detect_region("SomeCity, IN 221001") == "india"
+    assert detect_region("SomeCity, IN (India)") == "india"
+    assert detect_region("Indianapolis, IN") == "us"
+    assert detect_region("SomeTown, IN 46204") == "us"
+    assert detect_region("UnknownCity, IN") == "other"
+

@@ -157,12 +157,10 @@ def canonicalize_url(url: str) -> str:
     if not url:
         return ""
     candidate = url.strip()
-    if candidate.lower().startswith("mailto:"):
+    if not re.match(r"^https?://", candidate, re.IGNORECASE):
         return ""
-    if "://" not in candidate:
-        candidate = f"https://{candidate}"
     parts = urlsplit(candidate)
-    scheme = (parts.scheme or "https").lower()
+    scheme = parts.scheme.lower()
     if scheme not in {"http", "https"}:
         return ""
     host = (parts.hostname or "").lower()
@@ -375,6 +373,16 @@ class NormalizedJob(BaseModel):
         )
         return hashlib.sha256(blob.encode()).hexdigest()
 
+    def with_updates(self, **kwargs: Any) -> NormalizedJob:
+        """Return a copy with ``kwargs`` applied, recomputing ``content_hash`` when needed."""
+
+        updated = self.model_copy(update=kwargs)
+        if any(key in CONTENT_HASH_FIELDS for key in kwargs):
+            new_hash = updated.compute_content_hash()
+            if new_hash != updated.content_hash:
+                updated = updated.model_copy(update={"content_hash": new_hash})
+        return updated
+
     def to_record(self) -> dict[str, Any]:
         """Serialize to a row dict matching the D1 schema (ints for booleans)."""
 
@@ -444,6 +452,7 @@ class NormalizedJob(BaseModel):
             description=text,
             base_tags=tags,
             source=source,
+            include_quality=False,
         )
 
         resolved_source_url = canonicalize_url(source_url)

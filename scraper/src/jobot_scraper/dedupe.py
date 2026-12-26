@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import difflib
 import json
+import re
 from collections.abc import Sequence
 from typing import Any
 
@@ -56,7 +57,7 @@ def _merge_duplicate_sources(
     data["dupSources"] = sorted({str(source) for source in sources if source})
     data["dupConfidence"] = float(confidence)
     updated = json.dumps(data, separators=(",", ":"))
-    return job.model_copy(update={"intelligence_json": updated})
+    return job.with_updates(intelligence_json=updated)
 
 
 def _group_mergeable(members: Sequence[NormalizedJob]) -> bool:
@@ -75,6 +76,39 @@ def _same_apply_url(first: NormalizedJob, second: NormalizedJob) -> bool:
     return bool(first_url and first_url == second_url)
 
 
+_FUZZY_NUMERAL_QUALIFIERS = frozenset({"i", "ii", "iii", "iv", "v"})
+_FUZZY_STACK_QUALIFIERS = frozenset(
+    {"backend", "frontend", "fullstack", "mobile", "ios", "android"}
+)
+_FUZZY_DOMAIN_QUALIFIERS = frozenset(
+    {"platform", "payments", "infra", "data", "ml", "security"}
+)
+_FUZZY_QUALIFIER_GROUPS = (
+    _FUZZY_NUMERAL_QUALIFIERS,
+    _FUZZY_STACK_QUALIFIERS,
+    _FUZZY_DOMAIN_QUALIFIERS,
+)
+_FUZZY_TOKEN_RE = re.compile(r"[a-z0-9]+")
+_FUZZY_COMPOUND_RES: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\bback[- ]end\b"), "backend"),
+    (re.compile(r"\bfront[- ]end\b"), "frontend"),
+    (re.compile(r"\bfull[- ]stack\b"), "fullstack"),
+    (re.compile(r"\binfrastructure\b"), "infra"),
+)
+
+
+def _normalize_fuzzy_title(title: str) -> str:
+    normalized = _strip_title_location_suffixes(title).lower()
+    for pattern, replacement in _FUZZY_COMPOUND_RES:
+        normalized = pattern.sub(replacement, normalized)
+    return normalized
+
+
+def _role_qualifiers(title: str) -> tuple[frozenset[str], ...]:
+    tokens = set(_FUZZY_TOKEN_RE.findall(title))
+    return tuple(frozenset(tokens & group) for group in _FUZZY_QUALIFIER_GROUPS)
+
+
 def _fuzzy_title_similarity(first: str, second: str) -> float:
     return difflib.SequenceMatcher(None, first, second).ratio()
 
@@ -89,8 +123,12 @@ def _is_fuzzy_duplicate(first: NormalizedJob, second: NormalizedJob) -> bool:
         return False
     if _bucket_token(first.location) != _bucket_token(second.location):
         return False
-    first_title = _strip_title_location_suffixes(first.title).lower()
-    second_title = _strip_title_location_suffixes(second.title).lower()
+    if first.role_category != second.role_category:
+        return False
+    first_title = _normalize_fuzzy_title(first.title)
+    second_title = _normalize_fuzzy_title(second.title)
+    if _role_qualifiers(first_title) != _role_qualifiers(second_title):
+        return False
     return _fuzzy_title_similarity(first_title, second_title) >= 0.8
 
 
@@ -139,6 +177,8 @@ def dedupe_jobs(jobs: Sequence[NormalizedJob]) -> DedupeResult:
     # 2. Fallback: identical normalized apply_url.
     by_url: dict[str, list[NormalizedJob]] = {}
     for job in jobs:
+        if id(job) in dup_of:
+            continue
         url = canonicalize_url(job.apply_url)
         if url:
             by_url.setdefault(url, []).append(job)

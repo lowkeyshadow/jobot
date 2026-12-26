@@ -995,9 +995,15 @@ def _apply_enrichment(
         salary_max=salary_max,
         salary_currency=salary_currency,
         work_mode=work_mode,
-        region=job.region,
-        role_category=job.role_category,
-        experience_level=job.experience_level,
+        region=None if job.region in {"global", "unknown"} else job.region,
+        role_category=(
+            None if job.role_category in {"uncertain", "unknown"} else job.role_category
+        ),
+        experience_level=(
+            None
+            if job.experience_level in {"unspecified", "unknown"}
+            else job.experience_level
+        ),
     )
     return rebuilt, True
 

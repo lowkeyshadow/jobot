@@ -159,3 +159,40 @@ def test_timestamp_helpers() -> None:
     assert parse_timestamp(1765000000).year == 2025
     assert parse_timestamp("2026-12-01").isoformat() == "2026-12-01T00:00:00+00:00"
     assert parse_timestamp(1765000000000).year == 2025
+
+
+def test_canonicalize_url_rejects_relative_and_non_http_urls() -> None:
+    assert canonicalize_url("jobs.html?id=1") == ""
+    assert canonicalize_url("/jobs/123") == ""
+    assert canonicalize_url("//boards.greenhouse.io/acme/jobs/1") == ""
+    assert canonicalize_url("mailto:hr@example.com") == ""
+    assert canonicalize_url("javascript:alert(1)") == ""
+    assert canonicalize_url("ftp://example.com/jobs/1") == ""
+    assert canonicalize_url("boards.greenhouse.io/acme/jobs/1") == ""
+
+
+def test_with_updates_recomputes_content_hash_when_needed() -> None:
+    job = _build()
+    updated = job.with_updates(title="Staff Python Engineer")
+    assert updated.content_hash == updated.compute_content_hash()
+    assert updated.content_hash != job.content_hash
+
+    with_key = job.with_updates(description_key=f"jobs/{job.content_hash}.html")
+    assert with_key.content_hash == job.content_hash
+
+
+def test_build_calls_compute_quality_once(monkeypatch) -> None:
+    from jobot_scraper import taxonomy
+
+    calls = 0
+    original = taxonomy._compute_quality
+
+    def counted(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(taxonomy, "_compute_quality", counted)
+    _build()
+    assert calls == 1
+
