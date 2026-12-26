@@ -1,5 +1,6 @@
 import { createRequestHandler } from "react-router";
 import { handleMcpOrOAuthRequest } from "../app/lib/mcp/handler";
+import { applySecurityHeaders } from "../app/lib/csp";
 import {
   EDGE_CACHE_CONTROL,
   isEdgeCacheableRequest,
@@ -110,7 +111,7 @@ export default {
     if (isEdgeCacheableRequest(request)) {
       const cached = await matchEdgeCache(request);
       if (cached) {
-        return cached;
+        return applySecurityHeaders(cached);
       }
     }
     const response = await handleRequest(request, env, ctx);
@@ -129,15 +130,17 @@ export default {
     ) {
       const headers = new Headers(response.headers);
       headers.set("cache-control", EDGE_CACHE_CONTROL);
-      const cacheable = new Response(response.body, {
-        status: response.status,
-        statusText: response.statusText,
-        headers,
-      });
+      const cacheable = applySecurityHeaders(
+        new Response(response.body, {
+          status: response.status,
+          statusText: response.statusText,
+          headers,
+        }),
+      );
       ctx.waitUntil(putEdgeCache(request, cacheable.clone()));
       return cacheable;
     }
-    return response;
+    return applySecurityHeaders(response);
   },
   async scheduled(_controller, env, ctx) {
     ctx.waitUntil(dispatchScrapeWorkflow(env));

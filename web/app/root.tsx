@@ -9,8 +9,7 @@ import {
   useRouteError,
 } from "react-router";
 import "./app.css";
-
-const THEME_INIT_SCRIPT = `(function(){try{var t=localStorage.getItem("jobot.theme.v1");if(t!=="light"&&t!=="dark"){t="dark";}var r=document.documentElement;r.classList.toggle("light",t==="light");r.dataset.theme=t;var m=document.querySelector('meta[name="theme-color"]');if(m){m.setAttribute("content",t==="light"?"#fbfbfd":"#0d111a");}}catch(e){}})();`;
+import { THEME_INIT_SCRIPT } from "./lib/csp";
 
 export function meta() {
   return [

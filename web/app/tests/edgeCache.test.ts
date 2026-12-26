@@ -1,5 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  applySecurityHeaders,
+  buildCspHeader,
+  buildCspReportOnlyHeader,
+  DEFAULT_REFERRER_POLICY,
+  PERMISSIONS_POLICY,
+  THEME_INIT_SCRIPT,
+  THEME_INIT_SCRIPT_HASH,
+} from "../lib/csp";
+import {
   EDGE_CACHEABLE_PATHS,
   EDGE_CACHE_CONTROL,
   getEdgeCacheKeyCountForTests,
@@ -192,6 +201,68 @@ describe("workers/app private cache-control preservation", () => {
       ctx,
     );
     expect(noStoreRes.headers.get("cache-control")).toBe("no-store");
+    expect(noStoreRes.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(noStoreRes.headers.get("x-frame-options")).toBe("DENY");
     expect(store.size).toBe(0);
+  });
+});
+
+describe("csp and security headers", () => {
+  it("matches the Web Crypto SHA-256 hash of THEME_INIT_SCRIPT", async () => {
+    const encoded = new TextEncoder().encode(THEME_INIT_SCRIPT);
+    const digest = await crypto.subtle.digest("SHA-256", encoded);
+    const bytes = new Uint8Array(digest);
+    let binary = "";
+    for (const byte of bytes) {
+      binary += String.fromCharCode(byte);
+    }
+    const expectedHash = `sha256-${btoa(binary)}`;
+    expect(THEME_INIT_SCRIPT_HASH).toBe(expectedHash);
+    expect(buildCspReportOnlyHeader()).toContain(
+      `script-src 'self' '${THEME_INIT_SCRIPT_HASH}'`,
+    );
+  });
+
+  it("applies security headers and CSP on HTML responses", () => {
+    const res = applySecurityHeaders(
+      new Response("<!doctype html><html></html>", {
+        status: 200,
+        headers: {
+          "content-type": "text/html; charset=utf-8",
+          "cache-control": "public, s-maxage=600",
+        },
+      }),
+    );
+
+    expect(res.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(res.headers.get("x-frame-options")).toBe("DENY");
+    expect(res.headers.get("referrer-policy")).toBe(DEFAULT_REFERRER_POLICY);
+    expect(res.headers.get("permissions-policy")).toBe(PERMISSIONS_POLICY);
+    expect(res.headers.get("content-security-policy")).toBe(buildCspHeader());
+    expect(res.headers.get("content-security-policy-report-only")).toBe(
+      buildCspReportOnlyHeader(),
+    );
+    expect(res.headers.get("cache-control")).toBe("public, s-maxage=600");
+  });
+
+  it("omits CSP on non-HTML responses while keeping nosniff and preserving stricter Referrer-Policy", () => {
+    const res = applySecurityHeaders(
+      new Response('{"ok":true}', {
+        status: 200,
+        headers: {
+          "content-type": "application/json",
+          "referrer-policy": "no-referrer",
+          "cache-control": "private, no-store",
+        },
+      }),
+    );
+
+    expect(res.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(res.headers.get("x-frame-options")).toBe("DENY");
+    expect(res.headers.get("permissions-policy")).toBe(PERMISSIONS_POLICY);
+    expect(res.headers.get("referrer-policy")).toBe("no-referrer");
+    expect(res.headers.get("cache-control")).toBe("private, no-store");
+    expect(res.headers.get("content-security-policy")).toBeNull();
+    expect(res.headers.get("content-security-policy-report-only")).toBeNull();
   });
 });

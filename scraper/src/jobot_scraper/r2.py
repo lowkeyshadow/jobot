@@ -18,6 +18,7 @@ from .models import NormalizedJob, utcnow
 DEFAULT_REGION = "auto"
 DEFAULT_CONCURRENCY = 8
 CACHE_CONTROL_HEADER = "public, max-age=31536000, immutable"
+CONTENT_DISPOSITION_HEADER = "attachment"
 HTML_CONTENT_TYPE = "text/html; charset=utf-8"
 RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
 MAX_ATTEMPTS = 3
@@ -237,6 +238,7 @@ class R2Uploader:
                 body=body,
                 extra_headers={
                     "Content-Type": HTML_CONTENT_TYPE,
+                    "Content-Disposition": CONTENT_DISPOSITION_HEADER,
                     "Cache-Control": CACHE_CONTROL_HEADER,
                 },
             )

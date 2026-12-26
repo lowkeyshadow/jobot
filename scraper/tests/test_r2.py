@@ -11,7 +11,12 @@ import httpx
 
 from jobot_scraper import r2
 from jobot_scraper.models import NormalizedJob
-from jobot_scraper.r2 import CACHE_CONTROL_HEADER, HTML_CONTENT_TYPE, R2Uploader
+from jobot_scraper.r2 import (
+    CACHE_CONTROL_HEADER,
+    CONTENT_DISPOSITION_HEADER,
+    HTML_CONTENT_TYPE,
+    R2Uploader,
+)
 
 NOW = datetime(2026, 12, 16, 10, 30, 0, tzinfo=UTC)
 
@@ -81,6 +86,7 @@ def test_sigv4_signing_is_deterministic_and_matches_spec() -> None:
         body=body,
         extra_headers={
             "Content-Type": HTML_CONTENT_TYPE,
+            "Content-Disposition": CONTENT_DISPOSITION_HEADER,
             "Cache-Control": CACHE_CONTROL_HEADER,
         },
         now=NOW,
@@ -90,16 +96,20 @@ def test_sigv4_signing_is_deterministic_and_matches_spec() -> None:
     assert headers["x-amz-date"] == "20261216T103000Z"
     assert headers["x-amz-content-sha256"] == payload_hash
     assert headers["Content-Type"] == HTML_CONTENT_TYPE
+    assert headers["Content-Disposition"] == CONTENT_DISPOSITION_HEADER
     assert headers["Cache-Control"] == CACHE_CONTROL_HEADER
 
     canonical_headers = (
         f"cache-control:{CACHE_CONTROL_HEADER}\n"
+        f"content-disposition:{CONTENT_DISPOSITION_HEADER}\n"
         f"content-type:{HTML_CONTENT_TYPE}\n"
         "host:acct123.r2.cloudflarestorage.com\n"
         f"x-amz-content-sha256:{payload_hash}\n"
         "x-amz-date:20261216T103000Z\n"
     )
-    signed_headers = "cache-control;content-type;host;x-amz-content-sha256;x-amz-date"
+    signed_headers = (
+        "cache-control;content-disposition;content-type;host;x-amz-content-sha256;x-amz-date"
+    )
     canonical_request = "\n".join(
         (
             "PUT",
@@ -169,6 +179,7 @@ async def test_head_200_skips_put_and_404_triggers_put() -> None:
     ]
     put_headers = requests[2][2]
     assert put_headers["content-type"] == HTML_CONTENT_TYPE
+    assert put_headers["content-disposition"] == CONTENT_DISPOSITION_HEADER
     assert put_headers["cache-control"] == CACHE_CONTROL_HEADER
     assert requests[2][3] == missing.description_html.encode("utf-8")
 
