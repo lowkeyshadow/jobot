@@ -92,6 +92,12 @@ import {
   setCachedRouteData,
 } from "../lib/routeCache";
 import {
+  EXPERIENCE_LABELS,
+  MODE_LABELS,
+  REGION_LABELS,
+  ROLE_LABELS,
+} from "../lib/labels";
+import {
   EXPERIENCE_LEVELS,
   REGIONS,
   ROLE_CATEGORIES,
@@ -139,49 +145,6 @@ interface SignedInData {
 }
 
 type ProfileTab = "settings" | "recommended" | "saved" | "profiles" | "pipeline";
-
-const ROLE_LABELS: Record<RoleCategory, string> = {
-  backend: "Backend",
-  frontend: "Frontend",
-  fullstack: "Fullstack",
-  swe: "Software Eng",
-  mobile: "Mobile",
-  devops: "DevOps",
-  ai_ml: "AI / ML",
-  security: "Security",
-  data: "Data",
-  product: "Product",
-  uncertain: "Uncertain",
-  other: "Other",
-};
-
-const MODE_LABELS: Record<WorkMode, string> = {
-  remote: "Remote",
-  hybrid: "Hybrid",
-  onsite: "Onsite",
-  unknown: "Unknown",
-};
-
-const REGION_LABELS: Record<string, string> = {
-  global: "Anywhere (Global)",
-  us: "US / N. America (PST-EST)",
-  eu: "EU / UK / EMEA (CET/GMT)",
-  india: "India (IST)",
-  apac: "APAC",
-  latam: "LATAM",
-  other: "Other",
-};
-
-const EXPERIENCE_LABELS: Record<string, string> = {
-  beginner: "0 yrs (Fresher & Intern)",
-  internship: "Internship",
-  fresher: "0 yrs / Fresher",
-  entry: "0-1 yrs / Entry",
-  junior_mid: "1-3 yrs",
-  mid: "3-5 yrs",
-  senior: "5+ yrs / Senior",
-  unspecified: "Unspecified",
-};
 
 const REASON_LABELS: Record<string, string> = {
   role: "Role",

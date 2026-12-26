@@ -12,8 +12,6 @@ import {
   extractWorkModesFromSkills,
 } from "./interests";
 import {
-  buildDefaultCandidateProfile,
-  computeProfileCompleteness,
   profileFromInterests,
   type CandidateExperience,
   type CandidateProfile,
@@ -21,6 +19,12 @@ import {
   type CandidateSkill,
   type SkillLevel,
 } from "./matching";
+import {
+  MAX_CANDIDATE_PROFILES,
+  SKILL_LEVELS,
+  buildDefaultCandidateProfile,
+  computeProfileCompleteness,
+} from "./profileShared";
 import { normalizeSkill } from "./skillGraph";
 import {
   EXPERIENCE_LEVELS,
@@ -33,17 +37,11 @@ import {
   type WorkMode,
 } from "./validation";
 
-export const MAX_CANDIDATE_PROFILES = 10;
+export { MAX_CANDIDATE_PROFILES, SKILL_LEVELS };
 
 const PROFILE_ID_PATTERN = /^[A-Za-z0-9:._-]{1,128}$/;
 const MAX_LIST_ITEMS = 50;
 const MAX_STRING_LENGTH = 200;
-const SKILL_LEVELS: readonly SkillLevel[] = [
-  "beginner",
-  "familiar",
-  "intermediate",
-  "advanced",
-];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);

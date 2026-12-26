@@ -13,6 +13,12 @@ import {
   type Source,
   type WorkMode,
 } from "../lib/validation";
+import {
+  EXPERIENCE_LABELS,
+  MODE_LABELS,
+  REGION_LABELS,
+  ROLE_LABELS,
+} from "../lib/labels";
 import { formatTagLabel } from "../lib/tagTaxonomy";
 import { radarFiltersToSearchParams, type RadarFilters } from "../lib/radars";
 
@@ -27,16 +33,6 @@ interface AdvancedFiltersDrawerProps {
   initialTotal: number;
   facets: JobFacets | null;
 }
-
-const REGION_LABELS: Record<string, string> = {
-  global: "Anywhere",
-  us: "US / N. America",
-  eu: "EU / UK / EMEA",
-  india: "India",
-  apac: "APAC",
-  latam: "LATAM",
-  other: "Other",
-};
 
 const REGION_TZ: Record<string, string> = {
   global: "UTC",
@@ -72,39 +68,6 @@ const SALARY_STEPS: Array<{ label: string; minSalary: number | null; salaryOnly?
   { label: "$180K+", minSalary: 180_000 },
   { label: "$220K+", minSalary: 220_000 },
 ];
-
-const EXPERIENCE_LABELS: Record<string, string> = {
-  beginner: "0 yrs (Fresher & Intern)",
-  internship: "Internship",
-  fresher: "0 yrs / Fresher",
-  entry: "0-1 yrs / Entry",
-  junior_mid: "1–3 yrs",
-  mid: "3–5 yrs",
-  senior: "5+ yrs / Senior",
-  unspecified: "Unspecified",
-};
-
-const ROLE_LABELS: Record<string, string> = {
-  backend: "Backend",
-  frontend: "Frontend",
-  fullstack: "Fullstack",
-  swe: "Software Eng",
-  mobile: "Mobile",
-  devops: "DevOps",
-  ai_ml: "AI / ML",
-  security: "Security",
-  data: "Data",
-  product: "Product",
-  uncertain: "Uncertain",
-  other: "Other",
-};
-
-const MODE_LABELS: Record<WorkMode, string> = {
-  remote: "Remote",
-  hybrid: "Hybrid",
-  onsite: "Onsite",
-  unknown: "Unknown",
-};
 
 function splitTextList(value: string): string[] {
   const result: string[] = [];

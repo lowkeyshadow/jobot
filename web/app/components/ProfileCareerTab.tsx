@@ -1,13 +1,22 @@
 import { useState } from "react";
 import {
-  buildDefaultCandidateProfile,
-  computeProfileCompleteness,
+  EXPERIENCE_LABELS,
+  MODE_LABELS,
+  REGION_LABELS,
+  ROLE_LABELS,
+} from "../lib/labels";
+import {
   type CandidateExperience,
   type CandidateProfile,
   type CandidateProject,
   type CandidateSkill,
   type SkillLevel,
 } from "../lib/matching";
+import {
+  SKILL_LEVELS,
+  buildDefaultCandidateProfile,
+  computeProfileCompleteness,
+} from "../lib/profileShared";
 import { parseResumeText } from "../lib/resumeAnalysis";
 import {
   EXPERIENCE_LEVELS,
@@ -20,49 +29,6 @@ import {
   type WorkMode,
 } from "../lib/validation";
 
-const ROLE_LABELS: Record<RoleCategory, string> = {
-  backend: "Backend",
-  frontend: "Frontend",
-  fullstack: "Fullstack",
-  swe: "Software Eng",
-  mobile: "Mobile",
-  devops: "DevOps",
-  ai_ml: "AI / ML",
-  security: "Security",
-  data: "Data",
-  product: "Product",
-  uncertain: "Uncertain",
-  other: "Other",
-};
-
-const MODE_LABELS: Record<WorkMode, string> = {
-  remote: "Remote",
-  hybrid: "Hybrid",
-  onsite: "Onsite",
-  unknown: "Unknown",
-};
-
-const REGION_LABELS: Record<Region, string> = {
-  global: "Anywhere (Global)",
-  us: "US / N. America (PST-EST)",
-  eu: "EU / UK / EMEA (CET/GMT)",
-  india: "India (IST)",
-  apac: "APAC",
-  latam: "LATAM",
-  other: "Other",
-};
-
-const EXPERIENCE_LABELS: Record<string, string> = {
-  beginner: "0 yrs (Fresher & Intern)",
-  internship: "Internship",
-  fresher: "0 yrs / Fresher",
-  entry: "0-1 yrs / Entry",
-  junior_mid: "1-3 yrs",
-  mid: "3-5 yrs",
-  senior: "5+ yrs / Senior",
-  unspecified: "Unspecified",
-};
-
 const EDUCATION_LEVELS = [
   "unknown",
   "highschool",
@@ -71,8 +37,6 @@ const EDUCATION_LEVELS = [
   "masters",
   "phd",
 ] as const;
-
-const SKILL_LEVELS: SkillLevel[] = ["beginner", "familiar", "intermediate", "advanced"];
 
 const fieldClass =
   "h-8 rounded-md border border-hairline bg-surface px-2 text-xs text-heading outline-none focus:border-accent";

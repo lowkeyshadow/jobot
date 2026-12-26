@@ -1,12 +1,12 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router";
 import { safeHttpUrl } from "../lib/format";
-import {
-  PIPELINE_STAGES,
-  type JobApplicationRecord,
-  type PipelineCounts,
-  type PipelineStage,
+import type {
+  JobApplicationRecord,
+  PipelineCounts,
+  PipelineStage,
 } from "../lib/pipeline";
+import { PIPELINE_STAGES } from "../lib/profileShared";
 
 const STAGE_LABELS: Record<PipelineStage, string> = {
   discovered: "Discovered",

@@ -21,6 +21,16 @@ import { radarFiltersToSearchParams } from "../lib/radars";
 import { AdvancedFiltersDrawer } from "./AdvancedFiltersDrawer";
 import { SuperDetailedTagsModal } from "./SuperDetailedTagsModal";
 import type { ParsedNaturalLanguageQuery } from "../lib/nlQuery";
+import {
+  EXPERIENCE_LABELS,
+  MODE_LABELS,
+  REGION_LABELS,
+  ROLE_LABELS,
+} from "../lib/labels";
+
+// Re-export canonical labels from ../lib/labels (includes Anywhere (Global),
+// US / N. America (PST-EST), EU / UK / EMEA (CET/GMT), India (IST)).
+export { EXPERIENCE_LABELS, MODE_LABELS, REGION_LABELS, ROLE_LABELS };
 
 interface FilterBarProps {
   filters: RadarFilters;
@@ -37,49 +47,6 @@ interface FilterBarProps {
   parsedQuery?: ParsedNaturalLanguageQuery | null;
   nl?: boolean;
 }
-
-export const MODE_LABELS: Record<string, string> = {
-  remote: "Remote",
-  hybrid: "Hybrid",
-  onsite: "Onsite",
-  unknown: "Unknown",
-};
-
-export const ROLE_LABELS: Record<string, string> = {
-  backend: "Backend",
-  frontend: "Frontend",
-  fullstack: "Fullstack",
-  swe: "Software Eng",
-  mobile: "Mobile",
-  devops: "DevOps",
-  ai_ml: "AI / ML",
-  security: "Security",
-  data: "Data",
-  product: "Product",
-  uncertain: "Uncertain",
-  other: "Other",
-};
-
-export const REGION_LABELS: Record<string, string> = {
-  global: "Anywhere (Global)",
-  us: "US / N. America (PST-EST)",
-  eu: "EU / UK / EMEA (CET/GMT)",
-  india: "India (IST)",
-  apac: "APAC",
-  latam: "LATAM",
-  other: "Other",
-};
-
-export const EXPERIENCE_LABELS: Record<string, string> = {
-  beginner: "0 yrs (Fresher & Intern)",
-  internship: "Internship",
-  fresher: "0 yrs / Fresher",
-  entry: "0-1 yrs / Entry",
-  junior_mid: "1-3 yrs",
-  mid: "3-5 yrs",
-  senior: "5+ yrs / Senior",
-  unspecified: "Unspecified",
-};
 
 const QUICK_TAGS = [
   "typescript",
