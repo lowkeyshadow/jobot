@@ -1,5 +1,5 @@
 import type { JobRow } from "../db/schema";
-import { parseJobIntelligence, NON_TECHNICAL_JOB_TAGS, type JobIntelligence } from "../db/queries";
+import { parseJobIntelligence, NON_TECHNICAL_JOB_TAGS, type JobIntelligence } from "./jobIntel";
 import type { FeedbackProfileAdjustments } from "./feedback";
 import { evaluateJobGeoEligibility } from "./geo";
 import type { UserInterests } from "./interests";

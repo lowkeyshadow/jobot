@@ -140,6 +140,28 @@ async function fileToText(file: File): Promise<string> {
     .join("");
 }
 
+interface StatusNotice {
+  message: string;
+  isError?: boolean;
+}
+
+let rowKeyCounter = 0;
+function newRowKey(prefix: string): string {
+  rowKeyCounter += 1;
+  return `${prefix}-${rowKeyCounter}`;
+}
+
+function makeRowKeys(prefix: string, count: number): string[] {
+  return Array.from({ length: count }, () => newRowKey(prefix));
+}
+
+function serializeDraftSnapshot(
+  draft: CandidateProfile,
+  resumeText: string,
+): string {
+  return JSON.stringify({ ...draft, resumeText: draft.resumeText || resumeText });
+}
+
 export function ProfileCareerTab({
   profiles: initialProfiles,
   defaultProfile,
@@ -153,19 +175,64 @@ export function ProfileCareerTab({
     cloneProfile(defaultProfile),
   );
   const [resumeText, setResumeText] = useState(defaultProfile.resumeText);
-  const [status, setStatus] = useState<string | null>(null);
+  const [baselineSnapshot, setBaselineSnapshot] = useState(() =>
+    serializeDraftSnapshot(defaultProfile, defaultProfile.resumeText),
+  );
+  const [skillKeys, setSkillKeys] = useState<string[]>(() =>
+    makeRowKeys("skill", defaultProfile.skills.length),
+  );
+  const [projectKeys, setProjectKeys] = useState<string[]>(() =>
+    makeRowKeys("proj", defaultProfile.projects.length),
+  );
+  const [experienceKeys, setExperienceKeys] = useState<string[]>(() =>
+    makeRowKeys("exp", defaultProfile.experience.length),
+  );
+  const [status, setStatus] = useState<StatusNotice | null>(null);
   const [saving, setSaving] = useState(false);
 
   const completeness = computeProfileCompleteness(draft);
+  const isDirty = serializeDraftSnapshot(draft, resumeText) !== baselineSnapshot;
 
-  const selectProfile = (profile: CandidateProfile) => {
-    setSelectedId(profile.id);
-    setDraft(cloneProfile(profile));
-    setResumeText(profile.resumeText);
+  const resetRowKeys = (profile: CandidateProfile) => {
+    setSkillKeys(makeRowKeys("skill", profile.skills.length));
+    setProjectKeys(makeRowKeys("proj", profile.projects.length));
+    setExperienceKeys(makeRowKeys("exp", profile.experience.length));
+  };
+
+  const confirmDiscardIfDirty = (): boolean => {
+    if (!isDirty) {
+      return true;
+    }
+    if (typeof window === "undefined" || typeof window.confirm !== "function") {
+      return true;
+    }
+    return window.confirm("You have unsaved profile changes. Discard them?");
+  };
+
+  const applySelectedProfile = (profile: CandidateProfile) => {
+    const cloned = cloneProfile(profile);
+    setSelectedId(cloned.id);
+    setDraft(cloned);
+    setResumeText(cloned.resumeText);
+    setBaselineSnapshot(serializeDraftSnapshot(cloned, cloned.resumeText));
+    resetRowKeys(cloned);
     setStatus(null);
   };
 
-  const startNewProfile = () => {
+  const selectProfile = (profile: CandidateProfile) => {
+    if (profile.id === selectedId) {
+      return;
+    }
+    if (!confirmDiscardIfDirty()) {
+      return;
+    }
+    applySelectedProfile(profile);
+  };
+
+  const startNewProfile = (skipConfirm = false) => {
+    if (!skipConfirm && !confirmDiscardIfDirty()) {
+      return;
+    }
     const blank = buildDefaultCandidateProfile({
       id: newProfileId(),
       name: "New Profile",
@@ -174,7 +241,9 @@ export function ProfileCareerTab({
     setSelectedId(blank.id);
     setDraft(blank);
     setResumeText("");
-    setStatus("New profile — fill the editor and save it.");
+    setBaselineSnapshot(serializeDraftSnapshot(blank, ""));
+    resetRowKeys(blank);
+    setStatus({ message: "New profile — fill the editor and save it." });
   };
 
   const setDefault = async (target: CandidateProfile) => {
@@ -197,7 +266,10 @@ export function ProfileCareerTab({
         error?: string;
       } | null;
       if (!response.ok) {
-        setStatus(data?.error ?? "Could not set this profile as default.");
+        setStatus({
+          message: data?.error ?? "Could not set this profile as default.",
+          isError: true,
+        });
         return;
       }
       const updatedId = data?.profile?.id ?? target.id;
@@ -208,24 +280,40 @@ export function ProfileCareerTab({
         })),
       );
       if (draft.id === updatedId) {
-        setDraft((current) => ({ ...current, isDefault: true }));
+        setDraft((current) => {
+          const next = { ...current, isDefault: true };
+          setBaselineSnapshot(serializeDraftSnapshot(next, resumeText));
+          return next;
+        });
       }
-      setStatus("Default profile updated.");
+      setStatus({ message: "Default profile updated." });
     } catch {
-      setStatus("Could not set this profile as default.");
+      setStatus({
+        message: "Could not set this profile as default.",
+        isError: true,
+      });
     }
   };
 
   const removeProfile = async (target: CandidateProfile) => {
+    if (
+      typeof window !== "undefined" &&
+      typeof window.confirm === "function" &&
+      !window.confirm(`Delete profile "${target.name}"? This cannot be undone.`)
+    ) {
+      return;
+    }
     try {
       const response = await fetch(
         `/api/profiles?profileId=${encodeURIComponent(target.id)}`,
         { method: "DELETE" },
       );
       if (!response.ok) {
-        setStatus(
-          "Could not delete this profile. Save it first, then delete it.",
-        );
+        setStatus({
+          message:
+            "Could not delete this profile. Save it first, then delete it.",
+          isError: true,
+        });
         return;
       }
       const remaining = profiles.filter((entry) => entry.id !== target.id);
@@ -233,14 +321,17 @@ export function ProfileCareerTab({
       if (selectedId === target.id) {
         const next = remaining.find((entry) => entry.isDefault) ?? remaining[0];
         if (next) {
-          selectProfile(next);
+          applySelectedProfile(next);
         } else {
-          startNewProfile();
+          startNewProfile(true);
         }
       }
-      setStatus("Profile deleted.");
+      setStatus({ message: "Profile deleted." });
     } catch {
-      setStatus("Could not delete this profile.");
+      setStatus({
+        message: "Could not delete this profile.",
+        isError: true,
+      });
     }
   };
 
@@ -263,7 +354,10 @@ export function ProfileCareerTab({
         error?: string;
       } | null;
       if (!response.ok || !data?.profile) {
-        setStatus(data?.error ?? "Could not save this profile.");
+        setStatus({
+          message: data?.error ?? "Could not save this profile.",
+          isError: true,
+        });
         return;
       }
       const saved = data.profile;
@@ -286,11 +380,17 @@ export function ProfileCareerTab({
         return mapped;
       });
       setSelectedId(saved.id);
-      setDraft(cloneProfile(saved));
-      setResumeText(saved.resumeText);
-      setStatus("Profile saved.");
+      const cloned = cloneProfile(saved);
+      setDraft(cloned);
+      setResumeText(cloned.resumeText);
+      setBaselineSnapshot(serializeDraftSnapshot(cloned, cloned.resumeText));
+      resetRowKeys(cloned);
+      setStatus({ message: "Profile saved." });
     } catch {
-      setStatus("Could not save this profile.");
+      setStatus({
+        message: "Could not save this profile.",
+        isError: true,
+      });
     } finally {
       setSaving(false);
     }
@@ -303,23 +403,44 @@ export function ProfileCareerTab({
     try {
       const text = await fileToText(file);
       setResumeText(text);
-      setStatus(
-        text.trim()
+      setStatus({
+        message: text.trim()
           ? "Resume file loaded. Review the text, then choose Parse Resume."
           : "No readable text was found in that file.",
-      );
+        isError: !text.trim(),
+      });
     } catch {
-      setStatus("Could not read that file.");
+      setStatus({
+        message: "Could not read that file.",
+        isError: true,
+      });
     }
   };
 
   const parseResume = () => {
     const text = resumeText.trim();
     if (!text) {
-      setStatus("Paste resume text or load a file first.");
+      setStatus({
+        message: "Paste resume text or load a file first.",
+        isError: true,
+      });
       return;
     }
     const parsed = parseResumeText(text);
+    const addedSkillCount = parsed.skills.filter(
+      (s) => !draft.skills.some((ex) => ex.name.toLowerCase() === s.toLowerCase()),
+    ).length;
+    const addedProjectCount = parsed.projects.filter(
+      (p) => !draft.projects.some((ex) => ex.name.toLowerCase() === p.name.toLowerCase()),
+    ).length;
+    const addedExperienceCount = parsed.internships.filter(
+      (entry) =>
+        !draft.experience.some(
+          (ex) =>
+            `${ex.role.toLowerCase()}|${ex.company.toLowerCase()}` ===
+            `${entry.role.toLowerCase()}|${entry.company.toLowerCase()}`,
+        ),
+    ).length;
     setDraft((current) => {
       const skillNames = new Set(
         current.skills.map((skill) => skill.name.toLowerCase()),
@@ -341,7 +462,7 @@ export function ProfileCareerTab({
           projectNames.add(project.name.toLowerCase());
         }
       }
-      const experienceKeys = new Set(
+      const existingExpKeys = new Set(
         current.experience.map((entry) =>
           `${entry.role.toLowerCase()}|${entry.company.toLowerCase()}`,
         ),
@@ -349,9 +470,9 @@ export function ProfileCareerTab({
       const mergedExperience: CandidateExperience[] = [...current.experience];
       for (const entry of parsed.internships) {
         const key = `${entry.role.toLowerCase()}|${entry.company.toLowerCase()}`;
-        if (!experienceKeys.has(key)) {
+        if (!existingExpKeys.has(key)) {
           mergedExperience.push(entry);
-          experienceKeys.add(key);
+          existingExpKeys.add(key);
         }
       }
       const mergedTitles = Array.from(
@@ -379,9 +500,18 @@ export function ProfileCareerTab({
       next.completeness = computeProfileCompleteness(next);
       return next;
     });
-    setStatus(
-      `Parsed resume: ${parsed.skills.length} skills, ${parsed.projects.length} projects, ${parsed.internships.length} experience entries found in the text. Review every field before saving — nothing was added that was not in the text.`,
-    );
+    if (addedSkillCount > 0) {
+      setSkillKeys((current) => [...current, ...makeRowKeys("skill", addedSkillCount)]);
+    }
+    if (addedProjectCount > 0) {
+      setProjectKeys((current) => [...current, ...makeRowKeys("proj", addedProjectCount)]);
+    }
+    if (addedExperienceCount > 0) {
+      setExperienceKeys((current) => [...current, ...makeRowKeys("exp", addedExperienceCount)]);
+    }
+    setStatus({
+      message: `Parsed resume: ${parsed.skills.length} skills, ${parsed.projects.length} projects, ${parsed.internships.length} experience entries found in the text. Review every field before saving — nothing was added that was not in the text.`,
+    });
   };
 
   const toggleValue = <T extends string>(list: T[], value: T): T[] =>
@@ -431,14 +561,37 @@ export function ProfileCareerTab({
 
   return (
     <section className="rounded-lg border border-hairline bg-surface-1">
-      <div className="flex flex-wrap items-center gap-2 border-b border-hairline px-3 py-2">
+      <div className="sticky top-11 z-20 flex flex-wrap items-center gap-2 rounded-t-lg border-b border-hairline bg-surface-1/95 px-3 py-2 backdrop-blur">
         <h2 className="text-sm font-semibold text-heading">Career Profiles</h2>
-        <button type="button" onClick={startNewProfile} className={accentButtonClass}>
+        <button
+          type="button"
+          onClick={() => startNewProfile()}
+          className={buttonClass}
+        >
           New Profile
         </button>
+        <button
+          type="button"
+          disabled={saving}
+          onClick={() => void saveProfile()}
+          className={accentButtonClass}
+        >
+          {saving ? "Saving…" : isDirty ? "Save profile *" : "Save profile"}
+        </button>
+        {isDirty && !status ? (
+          <span className="font-mono text-[11px] text-warn" role="status">
+            Unsaved changes
+          </span>
+        ) : null}
         {status ? (
-          <span className="font-mono text-[11px] text-accent" role="status">
-            {status}
+          <span
+            className={`font-mono text-[11px] ${
+              status.isError ? "text-danger" : "text-accent"
+            }`}
+            role="status"
+            aria-live="polite"
+          >
+            {status.message}
           </span>
         ) : null}
       </div>
@@ -794,7 +947,10 @@ export function ProfileCareerTab({
           <p className={labelClass}>Technical skills</p>
           <ul className="m-0 mt-1 list-none space-y-1.5 p-0">
             {draft.skills.map((skill, index) => (
-              <li key={`${skill.name}-${index}`} className="flex flex-wrap gap-1.5">
+              <li
+                key={skillKeys[index] ?? `skill-fallback-${index}`}
+                className="flex flex-wrap gap-1.5"
+              >
                 <input
                   value={skill.name}
                   onChange={(event) =>
@@ -822,12 +978,15 @@ export function ProfileCareerTab({
                 </select>
                 <button
                   type="button"
-                  onClick={() =>
+                  onClick={() => {
                     setDraft((current) => ({
                       ...current,
                       skills: current.skills.filter((_, i) => i !== index),
-                    }))
-                  }
+                    }));
+                    setSkillKeys((current) =>
+                      current.filter((_, i) => i !== index),
+                    );
+                  }}
                   className={dangerButtonClass}
                 >
                   Remove skill
@@ -837,15 +996,16 @@ export function ProfileCareerTab({
           </ul>
           <button
             type="button"
-            onClick={() =>
+            onClick={() => {
               setDraft((current) => ({
                 ...current,
                 skills: [
                   ...current.skills,
                   { name: "", level: "intermediate" as SkillLevel },
                 ],
-              }))
-            }
+              }));
+              setSkillKeys((current) => [...current, newRowKey("skill")]);
+            }}
             className={`${buttonClass} mt-2`}
           >
             Add skill
@@ -872,7 +1032,7 @@ export function ProfileCareerTab({
           <ul className="m-0 mt-1 list-none space-y-2 p-0">
             {draft.projects.map((project, index) => (
               <li
-                key={`${project.name}-${index}`}
+                key={projectKeys[index] ?? `proj-fallback-${index}`}
                 className="rounded-md border border-hairline bg-surface p-2"
               >
                 <div className="grid gap-2 sm:grid-cols-2">
@@ -923,12 +1083,15 @@ export function ProfileCareerTab({
                 </div>
                 <button
                   type="button"
-                  onClick={() =>
+                  onClick={() => {
                     setDraft((current) => ({
                       ...current,
                       projects: current.projects.filter((_, i) => i !== index),
-                    }))
-                  }
+                    }));
+                    setProjectKeys((current) =>
+                      current.filter((_, i) => i !== index),
+                    );
+                  }}
                   className={`${dangerButtonClass} mt-2`}
                 >
                   Remove project
@@ -938,15 +1101,16 @@ export function ProfileCareerTab({
           </ul>
           <button
             type="button"
-            onClick={() =>
+            onClick={() => {
               setDraft((current) => ({
                 ...current,
                 projects: [
                   ...current.projects,
                   { name: "", summary: "", tech: [] },
                 ],
-              }))
-            }
+              }));
+              setProjectKeys((current) => [...current, newRowKey("proj")]);
+            }}
             className={`${buttonClass} mt-2`}
           >
             Add project
@@ -958,7 +1122,7 @@ export function ProfileCareerTab({
           <ul className="m-0 mt-1 list-none space-y-2 p-0">
             {draft.experience.map((entry, index) => (
               <li
-                key={`${entry.role}-${entry.company}-${index}`}
+                key={experienceKeys[index] ?? `exp-fallback-${index}`}
                 className="rounded-md border border-hairline bg-surface p-2"
               >
                 <div className="grid gap-2 sm:grid-cols-2">
@@ -1024,14 +1188,17 @@ export function ProfileCareerTab({
                 </div>
                 <button
                   type="button"
-                  onClick={() =>
+                  onClick={() => {
                     setDraft((current) => ({
                       ...current,
                       experience: current.experience.filter(
                         (_, i) => i !== index,
                       ),
-                    }))
-                  }
+                    }));
+                    setExperienceKeys((current) =>
+                      current.filter((_, i) => i !== index),
+                    );
+                  }}
                   className={`${dangerButtonClass} mt-2`}
                 >
                   Remove experience
@@ -1041,7 +1208,7 @@ export function ProfileCareerTab({
           </ul>
           <button
             type="button"
-            onClick={() =>
+            onClick={() => {
               setDraft((current) => ({
                 ...current,
                 experience: [
@@ -1054,8 +1221,9 @@ export function ProfileCareerTab({
                     type: "internship" as const,
                   },
                 ],
-              }))
-            }
+              }));
+              setExperienceKeys((current) => [...current, newRowKey("exp")]);
+            }}
             className={`${buttonClass} mt-2`}
           >
             Add experience
@@ -1164,16 +1332,6 @@ export function ProfileCareerTab({
           </label>
         </div>
 
-        <div>
-          <button
-            type="button"
-            disabled={saving}
-            onClick={() => void saveProfile()}
-            className={accentButtonClass}
-          >
-            {saving ? "Saving…" : "Save profile"}
-          </button>
-        </div>
       </div>
     </section>
   );

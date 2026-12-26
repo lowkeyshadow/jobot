@@ -9,7 +9,7 @@ import {
   useRevalidator,
   useSearchParams,
 } from "react-router";
-import { formatRelativeTime, formatSalary } from "../lib/format";
+import { formatRelativeTime, formatSalary, safeHttpUrl } from "../lib/format";
 import type { JobFacets } from "../db/queries";
 import {
   findInterestRecommendationsForUser,
@@ -223,6 +223,17 @@ const accentButtonClass =
 const dangerButtonClass =
   "inline-flex h-8 items-center rounded-md border border-danger px-3 font-mono text-[11px] font-medium text-danger hover:bg-surface-hover";
 
+export function headers() {
+  return {
+    "Cache-Control": "private, no-store",
+    "Referrer-Policy": "no-referrer",
+  };
+}
+
+export function meta() {
+  return [{ title: "Jobot — Profile" }];
+}
+
 export async function loader({ request, context }: Route.LoaderArgs) {
   const env = context.cloudflare.env;
   const url = new URL(request.url);
@@ -240,6 +251,12 @@ export async function loader({ request, context }: Route.LoaderArgs) {
   if (!session) {
     return { user: null, oauthConfigured, authError } satisfies SignedOutData;
   }
+
+  const requestedTab = url.searchParams.get("tab");
+  const skipRecommendations =
+    requestedTab === "pipeline" ||
+    requestedTab === "profiles" ||
+    requestedTab === "saved";
 
   const userId = session.user.id;
   const mcpUrl = `${url.origin}/mcp`;
@@ -269,15 +286,16 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     loadFeedbackAdjustments(env, userId),
   ]);
 
-  const recommendationResult = hasConfiguredInterests(interests)
-    ? await findInterestRecommendationsForUser(env, userId, {
-        includeDescriptionHtml: false,
-        interests,
-        radars: syncState.radars,
-        profile: defaultProfile,
-        feedbackAdjustments,
-      })
-    : { jobs: [], companies: [] };
+  const recommendationResult =
+    !skipRecommendations && hasConfiguredInterests(interests)
+      ? await findInterestRecommendationsForUser(env, userId, {
+          includeDescriptionHtml: false,
+          interests,
+          radars: syncState.radars,
+          profile: defaultProfile,
+          feedbackAdjustments,
+        })
+      : { jobs: [], companies: [] };
 
   const matchScores: Record<string, JobMatchScore> = {};
   for (const entry of recommendationResult.jobs) {
@@ -286,7 +304,9 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     });
   }
 
-  context.cloudflare.ctx.waitUntil(markInterestsChecked(env, userId));
+  if (!skipRecommendations) {
+    context.cloudflare.ctx.waitUntil(markInterestsChecked(env, userId));
+  }
 
   return {
     user: toPublicUser(session.user),
@@ -691,6 +711,49 @@ function SignedInProfile({ loaderData }: { loaderData: SignedInData }) {
 
   const [apiKeyName, setApiKeyName] = useState("");
   const [apiKeyNameError, setApiKeyNameError] = useState<string | null>(null);
+  const [copyStatus, setCopyStatus] = useState<"url" | "key" | "error" | null>(
+    null,
+  );
+  const [confirmRevokeKeyId, setConfirmRevokeKeyId] = useState<string | null>(
+    null,
+  );
+  const [confirmRevokeTokenId, setConfirmRevokeTokenId] = useState<
+    string | null
+  >(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) {
+        clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  const copyToClipboard = async (value: string, target: "url" | "key") => {
+    if (copyTimerRef.current) {
+      clearTimeout(copyTimerRef.current);
+    }
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopyStatus(target);
+    } catch {
+      setCopyStatus("error");
+    }
+    copyTimerRef.current = setTimeout(() => {
+      setCopyStatus(null);
+      copyTimerRef.current = null;
+    }, 1500);
+  };
+
+  const savedJobIdSet = useMemo(
+    () => new Set(savedJobs.map((entry) => entry.job.id)),
+    [savedJobs],
+  );
+  const shortlistedJobIdSet = useMemo(
+    () => new Set(applications.map((entry) => entry.jobId)),
+    [applications],
+  );
 
   const actionData = useActionData<{ ok: true; key: CreatedApiKey } | undefined>();
   const createdKey = actionData?.key ?? null;
@@ -799,6 +862,11 @@ function SignedInProfile({ loaderData }: { loaderData: SignedInData }) {
               <select
                 name="theme"
                 defaultValue={syncState.theme}
+                onChange={(event) => {
+                  const next = event.target.value === "light" ? "light" : "dark";
+                  applyThemeClass(next);
+                  saveTheme(next, getBrowserStorage());
+                }}
                 className={fieldClass}
               >
                 <option value="dark">Dark</option>
@@ -840,7 +908,7 @@ function SignedInProfile({ loaderData }: { loaderData: SignedInData }) {
             }`}
           >
             Recommended Jobs
-            <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-accent-soft px-1.5 font-mono text-[10px] font-medium text-accent">
+            <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-accent-soft px-1.5 font-mono text-[10px] font-medium tabular-nums text-accent">
               {recommendations.length}
             </span>
           </button>
@@ -856,7 +924,7 @@ function SignedInProfile({ loaderData }: { loaderData: SignedInData }) {
             }`}
           >
             Saved Jobs
-            <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-accent-soft px-1.5 font-mono text-[10px] font-medium text-accent">
+            <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-accent-soft px-1.5 font-mono text-[10px] font-medium tabular-nums text-accent">
               {savedJobs.length}
             </span>
           </button>
@@ -872,7 +940,7 @@ function SignedInProfile({ loaderData }: { loaderData: SignedInData }) {
             }`}
           >
             Career Profiles
-            <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-accent-soft px-1.5 font-mono text-[10px] font-medium text-accent">
+            <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-accent-soft px-1.5 font-mono text-[10px] font-medium tabular-nums text-accent">
               {profiles.length}
             </span>
           </button>
@@ -888,7 +956,7 @@ function SignedInProfile({ loaderData }: { loaderData: SignedInData }) {
             }`}
           >
             Pipeline
-            <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-accent-soft px-1.5 font-mono text-[10px] font-medium text-accent">
+            <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-accent-soft px-1.5 font-mono text-[10px] font-medium tabular-nums text-accent">
               {pipelineTotal}
             </span>
           </button>
@@ -968,6 +1036,8 @@ function SignedInProfile({ loaderData }: { loaderData: SignedInData }) {
                     key={entry.job.id}
                     entry={entry}
                     activeTab={activeTab}
+                    isSaved={savedJobIdSet.has(entry.job.id)}
+                    isShortlisted={shortlistedJobIdSet.has(entry.job.id)}
                     matchScore={matchScores[entry.job.id]}
                     feedbackSignal={
                       feedbackAdjustments.perJobFeedback[entry.job.id]
@@ -1030,7 +1100,10 @@ function SignedInProfile({ loaderData }: { loaderData: SignedInData }) {
                 >
                   {facetsLoading ? "Loading facets…" : "# Super Detailed Tags"}
                 </button>
-                <span className="ml-auto font-mono text-[10px] text-muted">
+                <span
+                  className="ml-auto font-mono text-[10px] text-muted"
+                  suppressHydrationWarning
+                >
                   last checked{" "}
                   {interests.lastCheckedAt
                     ? formatRelativeTime(interests.lastCheckedAt)
@@ -1096,26 +1169,6 @@ function SignedInProfile({ loaderData }: { loaderData: SignedInData }) {
                           </button>
                         </span>
                       ))}
-                      {draftWorkModes.map((mode) => (
-                        <span
-                          key={mode}
-                          className="inline-flex items-center gap-1 rounded border border-accent bg-accent-soft px-2 py-0.5 font-mono text-[11px] text-accent"
-                        >
-                          {MODE_LABELS[mode]}
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setDraftWorkModes(
-                                draftWorkModes.filter((m) => m !== mode),
-                              )
-                            }
-                            className="ml-0.5 flex h-4 w-4 items-center justify-center rounded text-[11px] text-accent hover:bg-surface-hover"
-                            aria-label={`Remove work mode ${MODE_LABELS[mode]}`}
-                          >
-                            ×
-                          </button>
-                        </span>
-                      ))}
                       {draftRegions.map((region) => (
                         <span
                           key={region}
@@ -1173,7 +1226,6 @@ function SignedInProfile({ loaderData }: { loaderData: SignedInData }) {
                         </span>
                       ))}
                       {draftRoles.length +
-                        draftWorkModes.length +
                         draftRegions.length +
                         draftExps.length +
                         draftSkills.length === 0 && (
@@ -1349,7 +1401,10 @@ function SignedInProfile({ loaderData }: { loaderData: SignedInData }) {
                             <span className="ml-1 text-accent">· this device</span>
                           ) : null}
                         </p>
-                        <p className="font-mono text-[10px] tabular-nums text-muted">
+                        <p
+                          className="font-mono text-[10px] tabular-nums text-muted"
+                          suppressHydrationWarning
+                        >
                           last seen {formatRelativeTime(entry.lastSeenAt)} · created{" "}
                           {formatRelativeTime(entry.createdAt)}
                         </p>
@@ -1426,12 +1481,29 @@ function SignedInProfile({ loaderData }: { loaderData: SignedInData }) {
                       type="button"
                       className={buttonClass}
                       onClick={() => {
-                        void navigator.clipboard.writeText(mcpUrl);
+                        void copyToClipboard(mcpUrl, "url");
                       }}
                     >
-                      Copy URL
+                      {copyStatus === "url" ? "Copied" : "Copy URL"}
                     </button>
                   </div>
+                  {copyStatus === "url" ? (
+                    <p
+                      className="mt-1 font-mono text-[10px] text-accent"
+                      role="status"
+                      aria-live="polite"
+                    >
+                      MCP URL copied to clipboard.
+                    </p>
+                  ) : copyStatus === "error" ? (
+                    <p
+                      className="mt-1 font-mono text-[10px] text-danger"
+                      role="status"
+                      aria-live="polite"
+                    >
+                      Could not copy to clipboard.
+                    </p>
+                  ) : null}
                   <p className="mt-2 font-mono text-[11px] text-body break-all">
                     JOBOT_API_KEY={'<key>'} npx @jobot/mcp-server --url {mcpUrl}
                   </p>
@@ -1493,12 +1565,21 @@ function SignedInProfile({ loaderData }: { loaderData: SignedInData }) {
                           type="button"
                           className={buttonClass}
                           onClick={() => {
-                            void navigator.clipboard.writeText(createdKey.token);
+                            void copyToClipboard(createdKey.token, "key");
                           }}
                         >
-                          Copy key
+                          {copyStatus === "key" ? "Copied" : "Copy key"}
                         </button>
                       </div>
+                      {copyStatus === "key" ? (
+                        <p
+                          className="mt-1 font-mono text-[10px] text-accent"
+                          role="status"
+                          aria-live="polite"
+                        >
+                          API key copied to clipboard.
+                        </p>
+                      ) : null}
                       <p className="mt-1 font-mono text-[10px] text-muted">
                         Prefix: {createdKey.keyPrefix}
                       </p>
@@ -1514,27 +1595,76 @@ function SignedInProfile({ loaderData }: { loaderData: SignedInData }) {
                       apiKeys.map((key) => (
                         <li
                           key={key.id}
-                          className="flex flex-wrap items-center gap-2 rounded-md border border-hairline bg-surface px-2 py-1.5"
+                          className={`flex flex-wrap items-center gap-2 rounded-md border border-hairline bg-surface px-2 py-1.5 ${
+                            key.revokedAt ? "opacity-60" : ""
+                          }`}
                         >
                           <div className="min-w-0 flex-1">
                             <p className="truncate font-mono text-[11px] text-body">
                               {key.name}
+                              {key.revokedAt ? (
+                                <span className="ml-1.5 rounded border border-hairline bg-surface-2 px-1 py-0.5 font-mono text-[9px] uppercase tracking-wide text-muted">
+                                  Revoked
+                                </span>
+                              ) : null}
                             </p>
-                            <p className="font-mono text-[10px] tabular-nums text-muted">
+                            <p
+                              className="font-mono text-[10px] tabular-nums text-muted"
+                              suppressHydrationWarning
+                            >
                               {key.keyPrefix} · created{" "}
                               {new Date(key.createdAt).toLocaleDateString()}
-                              {key.revokedAt ? ` · revoked ${new Date(key.revokedAt).toLocaleDateString()}` : null}
+                              {key.revokedAt
+                                ? ` · revoked ${new Date(key.revokedAt).toLocaleDateString()}`
+                                : null}
                             </p>
                           </div>
                           {!key.revokedAt ? (
-                            <Form method="post">
-                              <input type="hidden" name="intent" value="revoke_mcp_key" />
-                              <input type="hidden" name="keyId" value={key.id} />
-                              <input type="hidden" name="tab" value={activeTab} />
-                              <button type="submit" className={dangerButtonClass}>
+                            confirmRevokeKeyId === key.id ? (
+                              <div className="flex items-center gap-1.5">
+                                <Form
+                                  method="post"
+                                  onSubmit={() => setConfirmRevokeKeyId(null)}
+                                >
+                                  <input
+                                    type="hidden"
+                                    name="intent"
+                                    value="revoke_mcp_key"
+                                  />
+                                  <input
+                                    type="hidden"
+                                    name="keyId"
+                                    value={key.id}
+                                  />
+                                  <input
+                                    type="hidden"
+                                    name="tab"
+                                    value={activeTab}
+                                  />
+                                  <button
+                                    type="submit"
+                                    className={dangerButtonClass}
+                                  >
+                                    Confirm revoke
+                                  </button>
+                                </Form>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmRevokeKeyId(null)}
+                                  className={buttonClass}
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmRevokeKeyId(key.id)}
+                                className={dangerButtonClass}
+                              >
                                 Revoke key
                               </button>
-                            </Form>
+                            )
                           ) : null}
                         </li>
                       ))
@@ -1567,14 +1697,53 @@ function SignedInProfile({ loaderData }: { loaderData: SignedInData }) {
                               {connection.scope} · {connection.resource}
                             </p>
                           </div>
-                          <Form method="post">
-                            <input type="hidden" name="intent" value="revoke_oauth_connection" />
-                            <input type="hidden" name="tokenId" value={connection.id} />
-                            <input type="hidden" name="tab" value={activeTab} />
-                            <button type="submit" className={dangerButtonClass}>
+                          {confirmRevokeTokenId === connection.id ? (
+                            <div className="flex items-center gap-1.5">
+                              <Form
+                                method="post"
+                                onSubmit={() => setConfirmRevokeTokenId(null)}
+                              >
+                                <input
+                                  type="hidden"
+                                  name="intent"
+                                  value="revoke_oauth_connection"
+                                />
+                                <input
+                                  type="hidden"
+                                  name="tokenId"
+                                  value={connection.id}
+                                />
+                                <input
+                                  type="hidden"
+                                  name="tab"
+                                  value={activeTab}
+                                />
+                                <button
+                                  type="submit"
+                                  className={dangerButtonClass}
+                                >
+                                  Confirm revoke
+                                </button>
+                              </Form>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmRevokeTokenId(null)}
+                                className={buttonClass}
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setConfirmRevokeTokenId(connection.id)
+                              }
+                              className={dangerButtonClass}
+                            >
                               Revoke access
                             </button>
-                          </Form>
+                          )}
                         </li>
                       ))
                     )}
@@ -1658,11 +1827,15 @@ const FEEDBACK_CHIPS: Array<{
 function RecommendationRow({
   entry,
   activeTab,
+  isSaved,
+  isShortlisted,
   matchScore,
   feedbackSignal,
 }: {
   entry: RecommendedJob;
   activeTab: ProfileTab;
+  isSaved: boolean;
+  isShortlisted: boolean;
   matchScore?: JobMatchScore;
   feedbackSignal?: JobFeedbackSignal;
 }) {
@@ -1670,16 +1843,21 @@ function RecommendationRow({
   const salary = formatSalary(job);
   const geoBadge = geoBadgeForJob(job);
   const reasons = Array.from(new Set(entry.reasons));
+  const topReasons = reasons.slice(0, 3);
   const isNew = entry.isNewSinceCheck || entry.isNewDiscovery;
+  const applyHref = safeHttpUrl(job.applyUrl);
+  const sourceHref = safeHttpUrl(job.sourceUrl || job.applyUrl);
   const revalidator = useRevalidator();
-  const [shortlisted, setShortlisted] = useState(false);
   const [shortlisting, setShortlisting] = useState(false);
+  const [shortlistError, setShortlistError] = useState<string | null>(null);
   const [feedbackBusy, setFeedbackBusy] = useState<JobFeedbackSignal | null>(
     null,
   );
+  const [feedbackNotice, setFeedbackNotice] = useState<string | null>(null);
 
   const shortlist = async () => {
     setShortlisting(true);
+    setShortlistError(null);
     try {
       const response = await fetch("/api/pipeline", {
         method: "POST",
@@ -1687,11 +1865,12 @@ function RecommendationRow({
         body: JSON.stringify({ jobId: job.id, stage: "shortlisted" }),
       });
       if (response.ok) {
-        setShortlisted(true);
         void revalidator.revalidate();
+      } else {
+        setShortlistError("Could not shortlist job.");
       }
     } catch {
-      // Keep the row usable; the user can retry Shortlist.
+      setShortlistError("Could not shortlist job.");
     } finally {
       setShortlisting(false);
     }
@@ -1699,6 +1878,7 @@ function RecommendationRow({
 
   const sendFeedback = async (signal: JobFeedbackSignal) => {
     setFeedbackBusy(signal);
+    setFeedbackNotice(null);
     try {
       const response = await fetch("/api/feedback", {
         method: "POST",
@@ -1710,10 +1890,13 @@ function RecommendationRow({
         }),
       });
       if (response.ok) {
+        setFeedbackNotice("Feedback saved.");
         void revalidator.revalidate();
+      } else {
+        setFeedbackNotice("Could not save feedback.");
       }
     } catch {
-      // Keep the row usable; the user can retry the chip.
+      setFeedbackNotice("Could not save feedback.");
     } finally {
       setFeedbackBusy(null);
     }
@@ -1723,6 +1906,24 @@ function RecommendationRow({
     <li className="border-b border-hairline px-3 py-2.5 last:border-b-0">
       <div className="flex flex-wrap items-center gap-1.5">
         <span className="text-sm font-semibold text-heading">{job.title}</span>
+        {matchScore ? (
+          <span className="rounded border border-accent bg-accent-soft px-1.5 py-0.5 font-mono text-[10px] font-medium tabular-nums text-accent">
+            Overall {matchScore.overallMatch}%
+          </span>
+        ) : null}
+        {matchScore ? (
+          <span
+            className={`rounded border border-hairline bg-surface-2 px-1.5 py-0.5 font-mono text-[10px] ${
+              (matchScore.eligibilityStatus as string) === "uncertain"
+                ? "text-warn"
+                : "text-body"
+            }`}
+          >
+            {(matchScore.eligibilityStatus as string) === "uncertain"
+              ? "needs verification"
+              : matchScore.eligibilityStatus}
+          </span>
+        ) : null}
         {isNew ? (
           <span className="rounded border border-accent bg-accent-soft px-1 py-0.5 font-mono text-[9px] uppercase tracking-wide text-accent">
             NEW
@@ -1752,11 +1953,21 @@ function RecommendationRow({
             <span className="font-mono tabular-nums">{salary}</span>
           </>
         ) : null}
+        {matchScore?.geoEligibility ? (
+          <>
+            <span aria-hidden="true" className="text-muted">
+              ·
+            </span>
+            <span className="font-mono text-[10px] text-muted">
+              Geo: {matchScore.geoEligibility}
+            </span>
+          </>
+        ) : null}
       </p>
 
-      {reasons.length > 0 ? (
+      {topReasons.length > 0 ? (
         <div className="mt-1.5 flex flex-wrap items-center gap-1">
-          {reasons.map((reason) => (
+          {topReasons.map((reason) => (
             <span
               key={reason}
               className="rounded-sm bg-accent-soft px-1.5 py-0.5 font-mono text-[10px] text-accent"
@@ -1767,122 +1978,52 @@ function RecommendationRow({
         </div>
       ) : null}
 
-      {matchScore ? (
-        <div className="mt-2 rounded-md border border-hairline bg-surface px-2 py-2">
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] tabular-nums">
-            <span className="text-accent">
-              Overall {matchScore.overallMatch}%
-            </span>
-            <span className="text-body">Skills {matchScore.skillsMatch}%</span>
-            <span className="text-body">
-              Experience {matchScore.experienceMatch}%
-            </span>
-            <span className="text-body">
-              Location {matchScore.locationMatch}%
-            </span>
-            <span
-              className={
-                (matchScore.eligibilityStatus as string) === "uncertain"
-                  ? "text-warn"
-                  : "text-body"
-              }
-            >
-              Eligibility:{" "}
-              {(matchScore.eligibilityStatus as string) === "uncertain"
-                ? "needs verification"
-                : matchScore.eligibilityStatus}
-            </span>
-            {matchScore.geoEligibility ? (
-              <span className="text-muted">
-                Geo: {matchScore.geoEligibility}
-              </span>
-            ) : null}
-          </div>
-          {matchScore.eligibilityReason ? (
-            <p className="mt-1 font-mono text-[10px] text-muted">
-              {matchScore.eligibilityReason}
-            </p>
-          ) : null}
-          {matchScore.scoreBreakdown ? (
-            <p className="mt-1 font-mono text-[10px] tabular-nums text-muted">
-              Role {matchScore.scoreBreakdown.role.points}/{matchScore.scoreBreakdown.role.maxPoints}
-              {" · "}Skills {matchScore.scoreBreakdown.skills.points}/{matchScore.scoreBreakdown.skills.maxPoints}
-              {" · "}Exp {matchScore.scoreBreakdown.experience.points}/{matchScore.scoreBreakdown.experience.maxPoints}
-              {" · "}Geo {matchScore.scoreBreakdown.location.points}/{matchScore.scoreBreakdown.location.maxPoints}
-              {" · "}Mode {matchScore.scoreBreakdown.workMode.points}/{matchScore.scoreBreakdown.workMode.maxPoints}
-              {" · "}Fresh {matchScore.scoreBreakdown.freshness.points}/{matchScore.scoreBreakdown.freshness.maxPoints}
-            </p>
-          ) : null}
-          <p className="mt-1 text-xs text-body">
-            Missing required:{" "}
-            {matchScore.missingRequiredSkills.length > 0
-              ? matchScore.missingRequiredSkills.join(", ")
-              : "none"}
-          </p>
-          <p className="text-xs text-body">
-            Missing optional:{" "}
-            {matchScore.missingOptionalSkills.length > 0
-              ? matchScore.missingOptionalSkills.join(", ")
-              : "none"}
-          </p>
-          {matchScore.learningAlignedSkills && matchScore.learningAlignedSkills.length > 0 ? (
-            <p className="text-xs text-accent">
-              Learning goals: {matchScore.learningAlignedSkills.join(", ")}
-            </p>
-          ) : null}
-          {matchScore.missingRequirements.length > 0 ? (
-            <p className="text-xs text-warn">
-              {matchScore.missingRequirements.join(" · ")}
-            </p>
-          ) : null}
-          {matchScore.reasons.length > 0 ? (
-            <div className="mt-1.5">
-              <p className="font-mono text-[10px] uppercase tracking-wide text-muted">
-                Match reasons
-              </p>
-              <div className="mt-1 flex flex-wrap gap-1">
-                {matchScore.reasons.map((reason) => (
-                  <span
-                    key={reason}
-                    className="rounded-sm bg-accent-soft px-1.5 py-0.5 font-mono text-[10px] text-accent"
-                  >
-                    {formatReason(reason)}
-                  </span>
-                ))}
-              </div>
-            </div>
-          ) : null}
-          {matchScore.matchedSkills.length > 0 ? (
-            <p className="mt-1 font-mono text-[10px] text-muted">
-              Matched skills: {matchScore.matchedSkills.join(", ")}
-            </p>
-          ) : null}
-        </div>
-      ) : null}
-
       <div className="mt-2 flex flex-wrap items-center gap-1.5">
-        <a
-          href={job.applyUrl}
-          target="_blank"
-          rel="noreferrer noopener"
-          className="inline-flex h-7 items-center rounded-md border border-accent bg-accent-soft px-2.5 font-mono text-[11px] text-accent hover:bg-accent hover:text-accent-fg"
-        >
-          Apply ↗
-        </a>
-        <a
-          href={job.sourceUrl || job.applyUrl}
-          target="_blank"
-          rel="noreferrer noopener"
+        <Link
+          to={`/?job=${encodeURIComponent(job.id)}`}
+          prefetch="intent"
           className={buttonClass}
         >
-          Source ↗
-        </a>
+          Inspect
+        </Link>
+        {applyHref ? (
+          <a
+            href={applyHref}
+            target="_blank"
+            rel="noreferrer noopener"
+            className="inline-flex h-7 items-center rounded-md border border-accent bg-accent-soft px-2.5 font-mono text-[11px] text-accent hover:bg-accent hover:text-accent-fg"
+          >
+            Apply ↗
+          </a>
+        ) : null}
+        {sourceHref ? (
+          <a
+            href={sourceHref}
+            target="_blank"
+            rel="noreferrer noopener"
+            className={buttonClass}
+          >
+            Source ↗
+          </a>
+        ) : null}
         <Form method="post">
-          <input type="hidden" name="intent" value="save_job" />
+          <input
+            type="hidden"
+            name="intent"
+            value={isSaved ? "unsave_job" : "save_job"}
+          />
           <input type="hidden" name="jobId" value={job.id} />
           <input type="hidden" name="tab" value={activeTab} />
-          <button type="submit" className={buttonClass}>
-            Save
+          <button
+            type="submit"
+            aria-pressed={isSaved}
+            className={
+              isSaved
+                ? "inline-flex h-7 items-center rounded-md border border-accent bg-accent-soft px-2.5 font-mono text-[11px] text-accent hover:bg-surface-hover"
+                : buttonClass
+            }
+          >
+            {isSaved ? "Saved" : "Save"}
           </button>
         </Form>
         <Form method="post">
@@ -1893,45 +2034,156 @@ function RecommendationRow({
             Dismiss
           </button>
         </Form>
-        <button
-          type="button"
-          disabled={shortlisting}
-          onClick={() => void shortlist()}
-          className="inline-flex h-7 items-center rounded-md border border-accent bg-accent-soft px-2.5 font-mono text-[11px] text-accent hover:bg-accent hover:text-accent-fg"
-        >
-          {shortlisting ? "Shortlisting…" : "Shortlist"}
-        </button>
-        {shortlisted ? (
-          <span className="font-mono text-[10px] text-accent" role="status">
+        {isShortlisted ? (
+          <span
+            className="inline-flex h-7 items-center rounded-md border border-accent bg-accent-soft px-2.5 font-mono text-[11px] text-accent"
+            role="status"
+          >
             Shortlisted
+          </span>
+        ) : (
+          <button
+            type="button"
+            disabled={shortlisting}
+            onClick={() => void shortlist()}
+            className="inline-flex h-7 items-center rounded-md border border-accent bg-accent-soft px-2.5 font-mono text-[11px] text-accent hover:bg-accent hover:text-accent-fg"
+          >
+            {shortlisting ? "Shortlisting…" : "Shortlist"}
+          </button>
+        )}
+        {shortlistError ? (
+          <span
+            className="font-mono text-[10px] text-danger"
+            role="status"
+            aria-live="polite"
+          >
+            {shortlistError}
           </span>
         ) : null}
       </div>
 
-      <div
-        className="mt-2 flex flex-wrap items-center gap-1"
-        aria-label="Recommendation feedback"
-      >
-        {FEEDBACK_CHIPS.map((chip) => {
-          const active = feedbackSignal === chip.signal;
-          return (
-            <button
-              key={chip.signal}
-              type="button"
-              aria-pressed={active}
-              disabled={feedbackBusy === chip.signal}
-              onClick={() => void sendFeedback(chip.signal)}
-              className={`inline-flex h-6 items-center rounded border px-2 font-mono text-[11px] ${
-                active
-                  ? "border-accent bg-accent-soft text-accent"
-                  : "border-hairline bg-surface-2 text-heading hover:bg-surface-hover"
-              }`}
-            >
-              {chip.label}
-            </button>
-          );
-        })}
-      </div>
+      <details className="mt-2 rounded-md border border-hairline bg-surface">
+        <summary className="cursor-pointer select-none px-2 py-1.5 font-mono text-[11px] text-muted hover:text-heading">
+          Match details &amp; feedback
+        </summary>
+        <div className="space-y-1.5 border-t border-hairline px-2 py-2">
+          {matchScore ? (
+            <>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] tabular-nums">
+                <span className="text-body">
+                  Skills {matchScore.skillsMatch}%
+                </span>
+                <span className="text-body">
+                  Experience {matchScore.experienceMatch}%
+                </span>
+                <span className="text-body">
+                  Location {matchScore.locationMatch}%
+                </span>
+              </div>
+              {matchScore.eligibilityReason ? (
+                <p className="font-mono text-[10px] text-muted">
+                  {matchScore.eligibilityReason}
+                </p>
+              ) : null}
+              {matchScore.scoreBreakdown ? (
+                <p className="font-mono text-[10px] tabular-nums text-muted">
+                  Role {matchScore.scoreBreakdown.role.points}/
+                  {matchScore.scoreBreakdown.role.maxPoints}
+                  {" · "}Skills {matchScore.scoreBreakdown.skills.points}/
+                  {matchScore.scoreBreakdown.skills.maxPoints}
+                  {" · "}Exp {matchScore.scoreBreakdown.experience.points}/
+                  {matchScore.scoreBreakdown.experience.maxPoints}
+                  {" · "}Geo {matchScore.scoreBreakdown.location.points}/
+                  {matchScore.scoreBreakdown.location.maxPoints}
+                  {" · "}Mode {matchScore.scoreBreakdown.workMode.points}/
+                  {matchScore.scoreBreakdown.workMode.maxPoints}
+                  {" · "}Fresh {matchScore.scoreBreakdown.freshness.points}/
+                  {matchScore.scoreBreakdown.freshness.maxPoints}
+                </p>
+              ) : null}
+              <p className="text-xs text-body">
+                Missing required:{" "}
+                {matchScore.missingRequiredSkills.length > 0
+                  ? matchScore.missingRequiredSkills.join(", ")
+                  : "none"}
+              </p>
+              <p className="text-xs text-body">
+                Missing optional:{" "}
+                {matchScore.missingOptionalSkills.length > 0
+                  ? matchScore.missingOptionalSkills.join(", ")
+                  : "none"}
+              </p>
+              {matchScore.learningAlignedSkills &&
+              matchScore.learningAlignedSkills.length > 0 ? (
+                <p className="text-xs text-accent">
+                  Learning goals: {matchScore.learningAlignedSkills.join(", ")}
+                </p>
+              ) : null}
+              {matchScore.missingRequirements.length > 0 ? (
+                <p className="text-xs text-warn">
+                  {matchScore.missingRequirements.join(" · ")}
+                </p>
+              ) : null}
+              {matchScore.reasons.length > 0 ? (
+                <div>
+                  <p className="font-mono text-[10px] uppercase tracking-wide text-muted">
+                    Match reasons
+                  </p>
+                  <div className="mt-1 flex flex-wrap gap-1">
+                    {matchScore.reasons.map((reason) => (
+                      <span
+                        key={reason}
+                        className="rounded-sm bg-accent-soft px-1.5 py-0.5 font-mono text-[10px] text-accent"
+                      >
+                        {formatReason(reason)}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+              {matchScore.matchedSkills.length > 0 ? (
+                <p className="font-mono text-[10px] text-muted">
+                  Matched skills: {matchScore.matchedSkills.join(", ")}
+                </p>
+              ) : null}
+            </>
+          ) : null}
+
+          <div
+            className="flex flex-wrap items-center gap-1 pt-1"
+            aria-label="Recommendation feedback"
+          >
+            {FEEDBACK_CHIPS.map((chip) => {
+              const active = feedbackSignal === chip.signal;
+              return (
+                <button
+                  key={chip.signal}
+                  type="button"
+                  aria-pressed={active}
+                  disabled={feedbackBusy === chip.signal}
+                  onClick={() => void sendFeedback(chip.signal)}
+                  className={`inline-flex h-6 items-center rounded border px-2 font-mono text-[11px] ${
+                    active
+                      ? "border-accent bg-accent-soft text-accent"
+                      : "border-hairline bg-surface-2 text-heading hover:bg-surface-hover"
+                  }`}
+                >
+                  {chip.label}
+                </button>
+              );
+            })}
+            {feedbackNotice ? (
+              <span
+                className="ml-1 font-mono text-[10px] text-muted"
+                role="status"
+                aria-live="polite"
+              >
+                {feedbackNotice}
+              </span>
+            ) : null}
+          </div>
+        </div>
+      </details>
     </li>
   );
 }
@@ -1977,7 +2229,9 @@ function RecommendedCompanyRow({ entry }: { entry: RecommendedCompany }) {
         <span aria-hidden="true" className="text-muted">
           ·
         </span>
-        <span>latest {formatRelativeTime(entry.latestFirstSeenAt)}</span>
+        <span suppressHydrationWarning>
+          latest {formatRelativeTime(entry.latestFirstSeenAt)}
+        </span>
       </p>
 
       {reasons.length > 0 ? (
@@ -1995,18 +2249,24 @@ function RecommendedCompanyRow({ entry }: { entry: RecommendedCompany }) {
 
       {entry.sampleJobs.length > 0 ? (
         <ul className="mt-2 m-0 list-none space-y-1 p-0">
-          {entry.sampleJobs.map((sample) => (
-            <li key={sample.job.id}>
-              <a
-                href={sample.job.applyUrl}
-                target="_blank"
-                rel="noreferrer noopener"
-                className={buttonClass}
-              >
-                {sample.job.title}
-              </a>
-            </li>
-          ))}
+          {entry.sampleJobs.map((sample) => {
+            const sampleHref = safeHttpUrl(sample.job.applyUrl);
+            if (!sampleHref) {
+              return null;
+            }
+            return (
+              <li key={sample.job.id}>
+                <a
+                  href={sampleHref}
+                  target="_blank"
+                  rel="noreferrer noopener"
+                  className={buttonClass}
+                >
+                  {sample.job.title}
+                </a>
+              </li>
+            );
+          })}
         </ul>
       ) : null}
 
@@ -2030,33 +2290,49 @@ function SavedJobRow({
 }) {
   const { job } = entry;
   const geoBadge = geoBadgeForJob(job);
+  const applyHref = safeHttpUrl(job.applyUrl);
+  const sourceHref = safeHttpUrl(job.sourceUrl || job.applyUrl);
   return (
     <li className="flex flex-wrap items-center gap-2 border-b border-hairline px-3 py-2 last:border-b-0">
       <div className="min-w-0 flex-1">
         <p className="truncate text-sm font-medium text-heading">{job.title}</p>
-        <p className="truncate font-mono text-[10px] text-muted">
+        <p
+          className="truncate font-mono text-[10px] text-muted"
+          suppressHydrationWarning
+        >
           {job.company} · saved {formatRelativeTime(entry.savedAt)}
         </p>
         {geoBadge ? (
           <span className={geoBadge.className}>{geoBadge.label}</span>
         ) : null}
       </div>
-      <a
-        href={job.applyUrl}
-        target="_blank"
-        rel="noreferrer noopener"
+      <Link
+        to={`/?job=${encodeURIComponent(job.id)}`}
+        prefetch="intent"
         className={buttonClass}
       >
-        Apply ↗
-      </a>
-      <a
-        href={job.sourceUrl || job.applyUrl}
-        target="_blank"
-        rel="noreferrer noopener"
-        className={buttonClass}
-      >
-        Source ↗
-      </a>
+        Inspect
+      </Link>
+      {applyHref ? (
+        <a
+          href={applyHref}
+          target="_blank"
+          rel="noreferrer noopener"
+          className={buttonClass}
+        >
+          Apply ↗
+        </a>
+      ) : null}
+      {sourceHref ? (
+        <a
+          href={sourceHref}
+          target="_blank"
+          rel="noreferrer noopener"
+          className={buttonClass}
+        >
+          Source ↗
+        </a>
+      ) : null}
       <Form method="post">
         <input type="hidden" name="intent" value="unsave_job" />
         <input type="hidden" name="jobId" value={job.id} />

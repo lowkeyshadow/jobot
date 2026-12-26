@@ -1,4 +1,6 @@
 import { useEffect, useState } from "react";
+import { Link } from "react-router";
+import { safeHttpUrl } from "../lib/format";
 import {
   PIPELINE_STAGES,
   type JobApplicationRecord,
@@ -20,12 +22,19 @@ const fieldClass =
   "h-8 rounded-md border border-hairline bg-surface px-2 text-xs text-heading outline-none focus:border-accent";
 const textareaClass =
   "rounded-md border border-hairline bg-surface px-2 py-1 text-xs text-heading outline-none focus:border-accent";
+const buttonClass =
+  "inline-flex h-7 items-center rounded-md border border-hairline bg-surface-2 px-2.5 font-mono text-[11px] text-heading hover:bg-surface-hover";
 const accentButtonClass =
   "inline-flex h-7 items-center rounded-md border border-accent bg-accent-soft px-2.5 font-mono text-[11px] text-accent hover:bg-accent hover:text-accent-fg";
 const dangerButtonClass =
   "inline-flex h-7 items-center rounded-md border border-danger px-2.5 font-mono text-[11px] font-medium text-danger hover:bg-surface-hover";
 const labelClass =
   "flex flex-col gap-1 font-mono text-[10px] uppercase tracking-wide text-muted";
+
+interface StatusNotice {
+  message: string;
+  isError?: boolean;
+}
 
 function snapshotText(
   application: JobApplicationRecord,
@@ -54,7 +63,7 @@ export function ProfilePipelineTab({
     useState<JobApplicationRecord[]>(initialApplications);
   const [counts, setCounts] = useState<PipelineCounts>(initialCounts);
   const [stageFilter, setStageFilter] = useState<PipelineStage | "all">("all");
-  const [status, setStatus] = useState<string | null>(null);
+  const [status, setStatus] = useState<StatusNotice | null>(null);
 
   useEffect(() => {
     setApplications(initialApplications);
@@ -76,7 +85,7 @@ export function ProfilePipelineTab({
     if (nextCounts) {
       setCounts(nextCounts);
     }
-    setStatus("Application saved.");
+    setStatus({ message: "Application saved." });
   };
 
   const handleRemoved = (jobId: string) => {
@@ -93,7 +102,7 @@ export function ProfilePipelineTab({
         [removed.stage]: Math.max(0, current[removed.stage] - 1),
       };
     });
-    setStatus("Application removed.");
+    setStatus({ message: "Application removed." });
   };
 
   return (
@@ -158,8 +167,14 @@ export function ProfilePipelineTab({
         </div>
 
         {status ? (
-          <p className="mt-2 font-mono text-[11px] text-accent" role="status">
-            {status}
+          <p
+            className={`mt-2 font-mono text-[11px] ${
+              status.isError ? "text-danger" : "text-accent"
+            }`}
+            role="status"
+            aria-live="polite"
+          >
+            {status.message}
           </p>
         ) : null}
       </div>
@@ -195,7 +210,7 @@ function ApplicationCard({
   application: JobApplicationRecord;
   onSaved: (saved: JobApplicationRecord, counts?: PipelineCounts) => void;
   onRemoved: (jobId: string) => void;
-  onStatus: (message: string) => void;
+  onStatus: (notice: StatusNotice) => void;
 }) {
   const [stage, setStage] = useState<PipelineStage>(application.stage);
   const [appliedAt, setAppliedAt] = useState(toDateInput(application.appliedAt));
@@ -212,10 +227,30 @@ function ApplicationCard({
   );
   const [saving, setSaving] = useState(false);
   const [removing, setRemoving] = useState(false);
+  const [confirmingRemove, setConfirmingRemove] = useState(false);
+
+  useEffect(() => {
+    setStage(application.stage);
+    setAppliedAt(toDateInput(application.appliedAt));
+    setFollowUpAt(toDateInput(application.followUpAt));
+    setRecruiterName(application.recruiterName);
+    setRecruiterContact(application.recruiterContact);
+    setNotes(application.notes);
+    setRejectionReason(application.rejectionReason);
+    setConfirmingRemove(false);
+  }, [application]);
 
   const title = snapshotText(application, "title") || application.jobId;
   const company = snapshotText(application, "company");
   const location = snapshotText(application, "location");
+  const applyHref = safeHttpUrl(
+    snapshotText(application, "applyUrl") ||
+      snapshotText(application, "apply_url"),
+  );
+  const sourceHref = safeHttpUrl(
+    snapshotText(application, "sourceUrl") ||
+      snapshotText(application, "source_url"),
+  );
 
   const save = async () => {
     setSaving(true);
@@ -242,12 +277,18 @@ function ApplicationCard({
         error?: string;
       } | null;
       if (!response.ok || !data?.application) {
-        onStatus(data?.error ?? "Could not save this application.");
+        onStatus({
+          message: data?.error ?? "Could not save this application.",
+          isError: true,
+        });
         return;
       }
       onSaved(data.application, data.counts);
     } catch {
-      onStatus("Could not save this application.");
+      onStatus({
+        message: "Could not save this application.",
+        isError: true,
+      });
     } finally {
       setSaving(false);
     }
@@ -261,14 +302,21 @@ function ApplicationCard({
         { method: "DELETE" },
       );
       if (!response.ok) {
-        onStatus("Could not remove this application.");
+        onStatus({
+          message: "Could not remove this application.",
+          isError: true,
+        });
         return;
       }
       onRemoved(application.jobId);
     } catch {
-      onStatus("Could not remove this application.");
+      onStatus({
+        message: "Could not remove this application.",
+        isError: true,
+      });
     } finally {
       setRemoving(false);
+      setConfirmingRemove(false);
     }
   };
 
@@ -365,14 +413,62 @@ function ApplicationCard({
         >
           {saving ? "Saving…" : "Save application"}
         </button>
-        <button
-          type="button"
-          disabled={removing}
-          onClick={() => void remove()}
-          className={dangerButtonClass}
+        <Link
+          to={`/?job=${encodeURIComponent(application.jobId)}`}
+          prefetch="intent"
+          className={buttonClass}
         >
-          {removing ? "Removing…" : "Remove"}
-        </button>
+          Inspect
+        </Link>
+        {applyHref ? (
+          <a
+            href={applyHref}
+            target="_blank"
+            rel="noreferrer noopener"
+            className={buttonClass}
+          >
+            Apply ↗
+          </a>
+        ) : null}
+        {sourceHref ? (
+          <a
+            href={sourceHref}
+            target="_blank"
+            rel="noreferrer noopener"
+            className={buttonClass}
+          >
+            Source ↗
+          </a>
+        ) : null}
+        {confirmingRemove ? (
+          <>
+            <button
+              type="button"
+              disabled={removing}
+              onClick={() => void remove()}
+              className={dangerButtonClass}
+            >
+              {removing ? "Removing…" : "Confirm remove"}
+            </button>
+            <button
+              type="button"
+              disabled={removing}
+              onClick={() => setConfirmingRemove(false)}
+              className={buttonClass}
+            >
+              Cancel
+            </button>
+          </>
+        ) : (
+          <button
+            type="button"
+            disabled={removing}
+            onClick={() => setConfirmingRemove(true)}
+            className={dangerButtonClass}
+          >
+            Remove
+          </button>
+        )}
         <span className="font-mono text-[10px] text-muted">
           Updates only when you save — nothing is applied automatically.
         </span>
