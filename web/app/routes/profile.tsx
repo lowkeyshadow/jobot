@@ -473,9 +473,22 @@ export async function action({ request, context }: Route.ActionArgs) {
 }
 
 export default function Profile({ loaderData }: Route.ComponentProps) {
+  if (loaderData.user === null) {
+    return (
+      <SignedOut
+        oauthConfigured={loaderData.oauthConfigured}
+        authError={loaderData.authError}
+      />
+    );
+  }
+  return <SignedInProfile loaderData={loaderData} />;
+}
+
+function SignedInProfile({ loaderData }: { loaderData: SignedInData }) {
   const [recommendationFilter, setRecommendationFilter] =
     useState<RecommendationFilter>("all");
   const [searchParams, setSearchParams] = useSearchParams();
+  const deleteError = searchParams.get("delete_error");
   const navigation = useNavigation();
   const location = useLocation();
   const revalidator = useRevalidator();
@@ -496,9 +509,6 @@ export default function Profile({ loaderData }: Route.ComponentProps) {
       tab === "pipeline"
     ) {
       return tab;
-    }
-    if (location.hash === "#interests") {
-      return "settings";
     }
     return "settings";
   })();
@@ -628,15 +638,6 @@ export default function Profile({ loaderData }: Route.ComponentProps) {
     [recommendations, recommendationFilter],
   );
 
-  if (!loaderData.user) {
-    return (
-      <SignedOut
-        oauthConfigured={loaderData.oauthConfigured}
-        authError={loaderData.authError}
-      />
-    );
-  }
-
   const {
     user,
     currentSessionId,
@@ -682,6 +683,14 @@ export default function Profile({ loaderData }: Route.ComponentProps) {
   const [tagsModalOpen, setTagsModalOpen] = useState(false);
   const [facets, setFacets] = useState<JobFacets | null>(null);
   const [facetsLoading, setFacetsLoading] = useState(false);
+
+  useEffect(() => {
+    setDraftCompanies(interests.companies);
+    setDraftSalaryOnly(interests.salaryOnly);
+  }, [interests]);
+
+  const [apiKeyName, setApiKeyName] = useState("");
+  const [apiKeyNameError, setApiKeyNameError] = useState<string | null>(null);
 
   const actionData = useActionData<{ ok: true; key: CreatedApiKey } | undefined>();
   const createdKey = actionData?.key ?? null;
@@ -1064,7 +1073,7 @@ export default function Profile({ loaderData }: Route.ComponentProps) {
                 </div>
 
                 <div className="grid gap-3 sm:grid-cols-2">
-                  <div className="rounded-md border border-hairline bg-surface p-2">
+                  <fieldset className="rounded-md border border-hairline bg-surface p-2">
                     <legend className="px-1 font-mono text-[10px] uppercase tracking-wide text-accent">
                       + With
                     </legend>
@@ -1171,8 +1180,8 @@ export default function Profile({ loaderData }: Route.ComponentProps) {
                         <p className="text-xs text-muted">None selected</p>
                       )}
                     </div>
-                  </div>
-                  <div className="rounded-md border border-hairline bg-surface p-2">
+                  </fieldset>
+                  <fieldset className="rounded-md border border-hairline bg-surface p-2">
                     <legend className="px-1 font-mono text-[10px] uppercase tracking-wide text-danger">
                       - Without
                     </legend>
@@ -1201,14 +1210,17 @@ export default function Profile({ loaderData }: Route.ComponentProps) {
                         <p className="text-xs text-muted">None excluded</p>
                       )}
                     </div>
-                  </div>
+                  </fieldset>
                 </div>
 
                 <label className="flex flex-col gap-1 font-mono text-[10px] uppercase tracking-wide text-muted">
                   Watched Companies
                   <input
                     name="companies"
-                    defaultValue={draftCompanies.join(", ")}
+                    value={draftCompanies.join(", ")}
+                    onChange={(event) =>
+                      setDraftCompanies(splitList(event.target.value))
+                    }
                     placeholder="Acme, Globex"
                     className={fieldClass}
                   />
@@ -1219,7 +1231,8 @@ export default function Profile({ loaderData }: Route.ComponentProps) {
                     type="checkbox"
                     name="salaryOnly"
                     value="1"
-                    defaultChecked={draftSalaryOnly}
+                    checked={draftSalaryOnly}
+                    onChange={(event) => setDraftSalaryOnly(event.target.checked)}
                     className="h-3.5 w-3.5"
                   />
                   Only show roles with salary data
@@ -1363,6 +1376,14 @@ export default function Profile({ loaderData }: Route.ComponentProps) {
                     This permanently removes your account, saved jobs, radars,
                     interests, and sessions.
                   </p>
+                  {deleteError ? (
+                    <p
+                      role="alert"
+                      className="mt-2 rounded-md border border-warn bg-surface px-3 py-2 text-xs text-warn"
+                    >
+                      Type DELETE to confirm account deletion.
+                    </p>
+                  ) : null}
                   <Form
                     method="post"
                     className="mt-2 flex flex-wrap items-end gap-2"
@@ -1422,18 +1443,39 @@ export default function Profile({ loaderData }: Route.ComponentProps) {
                       API Keys
                     </h3>
                   </div>
-                  <Form method="post" className="mt-3 flex flex-wrap items-end gap-2">
+                  <Form
+                    method="post"
+                    className="mt-3 flex flex-wrap items-end gap-2"
+                    onSubmit={(event) => {
+                      if (!apiKeyName.trim()) {
+                        event.preventDefault();
+                        setApiKeyNameError("API key name is required");
+                      }
+                    }}
+                  >
                     <input type="hidden" name="intent" value="create_mcp_key" />
                     <input type="hidden" name="tab" value={activeTab} />
                     <label className="flex flex-col gap-1 font-mono text-[10px] uppercase tracking-wide text-muted">
                       Name
                       <input
                         name="name"
-                        defaultValue=""
+                        required
+                        value={apiKeyName}
+                        onChange={(event) =>
+                          setApiKeyName(event.target.value)
+                        }
                         maxLength={80}
                         className={fieldClass}
                       />
                     </label>
+                    {apiKeyNameError ? (
+                      <p
+                        role="alert"
+                        className="font-mono text-[10px] text-danger"
+                      >
+                        {apiKeyNameError}
+                      </p>
+                    ) : null}
                     <button type="submit" className={accentButtonClass}>
                       Create key
                     </button>

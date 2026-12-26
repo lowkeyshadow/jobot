@@ -263,7 +263,8 @@ const US_ONLY_TEXT_PATTERNS: readonly RegExp[] = [
   /\bremote\s*\(\s*(?:us|u\.s\.a?|united states)\s*\)/,
   /\b(?:us|united states)\s+(?:remote only|only)\b/,
   /\bopen to us\b.{0,20}\bonly\b/,
-  /\bpst\b|\best\b|\bet\b/,
+  /\b(?:pst|est|et)\b.{0,40}\btimezone\b/,
+  /\bus timezones only\b/,
 ];
 
 const EU_ONLY_TEXT_PATTERNS: readonly RegExp[] = [
@@ -311,7 +312,9 @@ const COUNTRY_ONLY_TEXT_PATTERNS: Array<{ code: string; patterns: readonly RegEx
       /\bmexico only\b/,
       /\bremote\s*[-–—,|]\s*mexico\b(?![^\n]{0,40}\b(?:india|worldwide|global)\b)/,
       /\bremote\s*\(\s*mexico\s*\)/,
-      /\bméxico\b|\bmexico city\b/,
+      /\bméxico only\b/,
+      /\bmexico city only\b/,
+      /\bméxico city only\b/,
     ],
   },
   {
@@ -360,11 +363,11 @@ const COUNTRY_ONLY_TEXT_PATTERNS: Array<{ code: string; patterns: readonly RegEx
 ];
 
 const LATAM_TEXT_PATTERNS: readonly RegExp[] = [
-  /\bremote[_ -](?:latam|apac)[_ -]only\b/,
+  /\bremote[_ -]latam[_ -]only\b/,
   /\b(?:latam|latin america)\s+only\b/,
   /\bremote\s*[-–—,|]\s*(?:latam|latin america)\b(?![^\n]{0,40}\b(?:india|worldwide|global)\b)/,
   /\bremote\s*\(\s*(?:latam|latin america)\s*\)/,
-  /\b(?:bogota|bogotá|medellin|medellín|são paulo|sao paulo|mexico city)\b/,
+  /\b(?:bogota|bogotá|medellin|medellín|são paulo|sao paulo)\b/,
 ];
 
 const APAC_TEXT_PATTERNS: readonly RegExp[] = [
@@ -474,7 +477,11 @@ function categoryFromIntelligence(
   if (normalizedEligible.length > 1) {
     const hasGlobal = normalizedEligible.some((c) => c === "EU" || c === "GLOBAL" || c === "WW");
     if (!hasGlobal) {
-      return { category: "country_restricted", code: normalizedEligible[0] };
+      const first = normalizedEligible[0];
+      const allMatch = normalizedEligible.every((c) => c === first);
+      if (allMatch) {
+        return { category: "country_restricted", code: first };
+      }
     }
   }
   return { category: null, code: null };
@@ -572,7 +579,10 @@ export function evaluateJobGeoEligibility(
   let eligibilityStatus: EligibilityStatus;
   let eligibilityReason: string;
 
-  if (geoCategory === "worldwide_remote") {
+  if (targetCountry && excludedCountries.includes(targetCountry)) {
+    eligibilityStatus = "ineligible";
+    eligibilityReason = `Target country (${targetCountry}) is excluded`;
+  } else if (geoCategory === "worldwide_remote") {
     eligibilityStatus = "eligible";
     eligibilityReason = "Worldwide remote eligibility confirmed";
   } else if (geoCategory === "india_remote") {
@@ -588,9 +598,7 @@ export function evaluateJobGeoEligibility(
     }
   } else if (geoCategory === "country_restricted") {
     const code = inferredCode;
-    const countryEligible = code
-      ? eligibleCountries.length === 0 || eligibleCountries.includes(code)
-      : false;
+    const countryEligible = code ? eligibleCountries.includes(code) : false;
     if (targetCountry && countryEligible && targetCountry === code) {
       eligibilityStatus = "eligible";
       eligibilityReason = `Country-restricted to ${code}, matches target`;

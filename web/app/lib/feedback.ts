@@ -66,6 +66,8 @@ export interface FeedbackRowLike {
   metadata?: unknown;
 }
 
+const MAX_JOB_IDS_PER_QUERY = 80;
+
 const TAG_PENALTY_SIGNALS = new Set<JobFeedbackSignal>([
   "not_relevant",
   "not_interested",
@@ -249,21 +251,23 @@ export async function loadFeedbackAdjustments(
   }
 
   const jobIds = Array.from(new Set(records.map((record) => record.jobId)));
-  const rows = await getDb(env.DB)
-    .select({
-      id: jobs.id,
-      company: jobs.company,
-      companySlug: jobs.companySlug,
-      title: jobs.title,
-      tagsJson: jobs.tagsJson,
-      experienceLevel: jobs.experienceLevel,
-    })
-    .from(jobs)
-    .where(inArray(jobs.id, jobIds.slice(0, 200)));
-
   const jobsById = new Map<string, FeedbackJobContext>();
-  for (const row of rows) {
-    jobsById.set(row.id, row);
+  for (let index = 0; index < jobIds.length; index += MAX_JOB_IDS_PER_QUERY) {
+    const batch = jobIds.slice(index, index + MAX_JOB_IDS_PER_QUERY);
+    const batchRows = await getDb(env.DB)
+      .select({
+        id: jobs.id,
+        company: jobs.company,
+        companySlug: jobs.companySlug,
+        title: jobs.title,
+        tagsJson: jobs.tagsJson,
+        experienceLevel: jobs.experienceLevel,
+      })
+      .from(jobs)
+      .where(inArray(jobs.id, batch));
+    for (const row of batchRows) {
+      jobsById.set(row.id, row);
+    }
   }
 
   return buildFeedbackProfileAdjustments(records, jobsById);

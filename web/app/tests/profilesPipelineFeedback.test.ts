@@ -765,3 +765,35 @@ describe("Phase 3A MCP tools", () => {
     expect(found?.learningSkills).toEqual(["kubernetes", "rust"]);
   });
 });
+
+describe("feedback job id batching", () => {
+  let mock: D1Mock;
+  let env: Env;
+
+  beforeEach(() => {
+    mock = createD1Mock();
+    env = makeEnv(mock);
+  });
+
+  afterEach(() => {
+    mock.close();
+  });
+
+  it("loads adjustments for more than 120 job ids in <=80 id batches", async () => {
+    const { user } = await createUser(env);
+    const total = 130;
+    for (let index = 0; index < total; index += 1) {
+      const id = `job-batch-${index}`;
+      await insertJob(env, {
+        id,
+        tagsJson: JSON.stringify(["typescript"]),
+        tagsText: "typescript",
+      });
+      await recordJobFeedback(env, user.id, id, "relevant");
+    }
+
+    const adjustments = await loadFeedbackAdjustments(env, user.id);
+    expect(Object.keys(adjustments.perJobFeedback)).toHaveLength(total);
+    expect(adjustments.boostedTags).toContain("typescript");
+  });
+});

@@ -884,11 +884,11 @@ export function classifyJobGeo(
     eligibleCountries.includes("global");
 
   let restrictedTo: "us" | "eu" | "india" | null = null;
-  if (usOnly) {
+  if (usOnly && !hasEu && !hasIndia) {
     restrictedTo = "us";
-  } else if (euOnly) {
+  } else if (euOnly && !hasUs && !hasIndia) {
     restrictedTo = "eu";
-  } else if (indiaOnly) {
+  } else if (indiaOnly && !hasUs && !hasEu) {
     restrictedTo = "india";
   }
   const hasOnlyUnknownCountry =
@@ -974,14 +974,12 @@ export function scoreJobForCandidate(
   }
   const locationMatch = scoreLocation(job, profile);
 
-  const candidateCountry =
-    profile.regions.includes("india") &&
-    !profile.regions.includes("us") &&
-    !profile.regions.includes("eu")
-      ? "IN"
-      : profile.regions.length === 1 && profile.regions[0] === "us"
-        ? "US"
-        : undefined;
+  let candidateCountry: "IN" | "US" | undefined;
+  if (profile.regions.includes("india")) {
+    candidateCountry = "IN";
+  } else if (profile.regions.length === 1 && profile.regions[0] === "us") {
+    candidateCountry = "US";
+  }
   const geoResult = evaluateJobGeoEligibility(
     {
       region: job.region,

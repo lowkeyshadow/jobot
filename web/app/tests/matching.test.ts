@@ -1,12 +1,15 @@
 import { describe, expect, it } from "vitest";
 import type { JobRow } from "../db/schema";
+import type { JobIntelligence } from "../db/queries";
 import {
   buildDefaultCandidateProfile,
+  classifyJobGeo,
   computeProfileCompleteness,
   profileFromInterests,
   scoreJobForCandidate,
   type CandidateProfile,
 } from "../lib/matching";
+import { evaluateJobGeoEligibility } from "../lib/geo";
 import {
   evaluateSkillCoverage,
   extractSkillMentions,
@@ -679,5 +682,137 @@ describe("scoreJobForCandidate", () => {
     });
     expect(penalized.overallMatch).toBeLessThan(clean.overallMatch + 40);
     expect(penalized.reasons.some((r) => r.includes("Quality warning:"))).toBe(true);
+  });
+});
+
+
+function makeIntelligence(raw: Record<string, unknown>): JobIntelligence {
+  return {
+    requiredSkills: [],
+    optionalSkills: [],
+    seniority: null,
+    summary: "",
+    qualitySignals: [],
+    geoScope: null,
+    eligibleCountries: [],
+    functionalArea: null,
+    roleConfidence: null,
+    expConfidence: null,
+    geoConfidence: null,
+    raw,
+  };
+}
+
+describe("classifyJobGeo region restrictions", () => {
+  it("does not set restrictedTo to us when eligibleCountries also includes in or eu", () => {
+    const job = makeJob({ location: "Remote", descriptionSnippet: "" });
+    const intelligence = makeIntelligence({
+      eligibleCountries: ["us", "in"],
+    });
+    const result = classifyJobGeo(job, intelligence);
+    expect(result.restrictedTo).toBeNull();
+    expect(result.eligibleCountries).toEqual(["us", "in"]);
+  });
+
+  it("sets restrictedTo to us for a us-only eligible country", () => {
+    const job = makeJob({ location: "Remote", descriptionSnippet: "" });
+    const intelligence = makeIntelligence({ eligibleCountries: ["us"] });
+    const result = classifyJobGeo(job, intelligence);
+    expect(result.restrictedTo).toBe("us");
+  });
+});
+
+describe("geo text and eligibility detection", () => {
+  it("ignores et al and est. mentions for US-only detection", () => {
+    const etAl = evaluateJobGeoEligibility({
+      location: "Remote",
+      title: "Backend Engineer et al.",
+    });
+    expect(etAl.geoCategory).not.toBe("country_restricted");
+
+    const est = evaluateJobGeoEligibility({
+      location: "Remote",
+      title: "Backend Engineer est. 2020",
+    });
+    expect(est.geoCategory).not.toBe("country_restricted");
+  });
+
+  it("treats PST timezone phrasing as US-only", () => {
+    const result = evaluateJobGeoEligibility({
+      location: "Remote",
+      title: "Backend Engineer (PST timezone only)",
+    });
+    expect(result.geoCategory).toBe("country_restricted");
+  });
+
+  it("treats US timezones only phrasing as US-only", () => {
+    const result = evaluateJobGeoEligibility({
+      location: "Remote",
+      title: "Backend Engineer (US timezones only)",
+    });
+    expect(result.geoCategory).toBe("country_restricted");
+  });
+
+  it("does not mark Mexico City as country_restricted: MX on mere mention", () => {
+    const result = evaluateJobGeoEligibility({
+      location: "Remote",
+      title: "Backend Engineer in Mexico City",
+    });
+    expect(result.geoCategory).not.toBe("country_restricted");
+  });
+
+  it("marks Mexico City only as country_restricted: MX", () => {
+    const result = evaluateJobGeoEligibility({
+      location: "Remote",
+      title: "Backend Engineer in Mexico City only",
+    });
+    expect(result.geoCategory).toBe("country_restricted");
+  });
+
+  it("no longer treats remote_apac_only as LATAM", () => {
+    const result = evaluateJobGeoEligibility({
+      location: "Remote",
+      title: "Backend (remote_apac_only)",
+    });
+    expect(result.geoCategory).toBe("region_restricted");
+  });
+
+  it("requires full eligibleCountries membership for country_restricted eligibility", () => {
+    const result = evaluateJobGeoEligibility(
+      {
+        location: "Remote",
+        title: "Backend Engineer must be located in the us only",
+      },
+      { country: "US" },
+    );
+    expect(result.eligibilityStatus).toBe("ineligible");
+  });
+
+  it("returns ineligible when targetCountry is in excludedCountries", () => {
+    const result = evaluateJobGeoEligibility(
+      {
+        location: "Remote",
+        intelligenceJson: JSON.stringify({
+          excludedCountries: ["US"],
+        }),
+      },
+      { country: "US" },
+    );
+    expect(result.eligibilityStatus).toBe("ineligible");
+  });
+});
+
+describe("candidateCountry for multi-region profiles", () => {
+  it("uses India as candidate country when india is included alongside other regions", () => {
+    const job = makeJob({
+      location: "Remote",
+      workMode: "remote",
+      region: "global",
+      intelligenceJson: JSON.stringify({ geoScope: "remote_us_only" }),
+    });
+    const profile = makeBenchmarkProfile({ regions: ["us", "india"] });
+    const score = scoreJobForCandidate(job, profile, { now: FIXED_NOW });
+    expect(score.geoEligibility).toBe("ineligible");
+    expect(score.eligibilityStatus).toBe("ineligible");
   });
 });
