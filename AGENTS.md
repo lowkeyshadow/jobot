@@ -25,5 +25,5 @@ Sub-workers must **NEVER** edit these canonical documents; only the Root Master 
   - Use `crypto.subtle.timingSafeEqual` for secret comparison (`INGEST_SECRET`).
   - Run `wrangler types` after any `wrangler.jsonc` binding change.
 - **UI/UX Invariants**: Zero hardcoded Tailwind `gray-*/zinc-*/slate-*` classes. Use semantic CSS variables from `web/app/app.css`. Enforce single-trigger Zero Redundancy via `zeroRedundancy.test.ts`.
-- **Verification Gate**: All changes must pass `npm test` (runs `TZ=UTC` Vitest, React Router typegen + `tsc`, D1 migration validator, ESLint, and Python `pytest`).
+- **Verification Gate**: All changes must pass `pnpm test` (runs `TZ=UTC` Vitest, React Router typegen + `tsc`, D1 migration validator, ESLint, and Python `pytest` + `ruff`).
 - **Git Workflow**: Make clean, atomic Conventional Commits locally after verified changes; **never** run `git push` unless explicitly instructed by the user.

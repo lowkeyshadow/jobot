@@ -35,8 +35,13 @@ jobs:
           python-version: "3.12"
           enable-cache: true
 
+      - name: uv frozen check
+        run: uv run --frozen --project scraper python --version
+
       - name: Install JavaScript dependencies
         run: pnpm install --no-frozen-lockfile
 
       - name: Verify (migrations, typecheck, lint, tests)
         run: pnpm test
+        env:
+          CI: "true"

@@ -6,7 +6,7 @@ PRAGMA foreign_keys = ON;
 CREATE TABLE IF NOT EXISTS jobs (
   id TEXT PRIMARY KEY,                              -- sha256(source + ':' + canonical_url)[:24]
   content_hash TEXT NOT NULL,                       -- sha256 of mutable fields for delta ingest
-  source TEXT NOT NULL,                             -- greenhouse | lever | ashby | smartrecruiters | workable | rippling | recruitee | arbeitnow | jobicy | remoteok | wwr | remotive | himalayas | workingnomads | cryptocurrencyjobs | cryptojobslist | simplify_newgrad | simplify_internships | speedyapply | vanshb | yc | hn
+  source TEXT NOT NULL,                             -- greenhouse | lever | ashby | smartrecruiters | workable | rippling | recruitee | arbeitnow | jobicy | remoteok | wwr | remotive | himalayas | workingnomads | cryptocurrencyjobs | cryptojobslist | japandev | web3career | simplify_newgrad | simplify_internships | speedyapply | vanshb | yc | hn
   external_id TEXT NOT NULL DEFAULT '',
   company TEXT NOT NULL,
   company_slug TEXT NOT NULL DEFAULT '',
@@ -14,7 +14,7 @@ CREATE TABLE IF NOT EXISTS jobs (
   location TEXT NOT NULL DEFAULT 'Remote',
   work_mode TEXT NOT NULL DEFAULT 'unknown',        -- remote | hybrid | onsite | unknown
   region TEXT NOT NULL DEFAULT 'global',            -- global | us | eu | india | apac | latam | other
-  role_category TEXT NOT NULL DEFAULT 'other',      -- backend | frontend | fullstack | swe | mobile | devops | ai_ml | security | data | product | other
+  role_category TEXT NOT NULL DEFAULT 'other',      -- backend | frontend | fullstack | swe | mobile | devops | ai_ml | security | data | product | uncertain | other
   tags_json TEXT NOT NULL DEFAULT '[]',             -- JSON array of normalized lowercase tech tags
   tags_text TEXT NOT NULL DEFAULT '',               -- Space-separated tags for FTS5 indexing
   salary_min INTEGER,

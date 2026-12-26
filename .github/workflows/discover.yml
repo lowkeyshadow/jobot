@@ -10,19 +10,24 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   discover:
     name: Discover and verify ATS boards
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      contents: write
+      pull-requests: write
     defaults:
       run:
         working-directory: scraper
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Setup uv + Python
         uses: astral-sh/setup-uv@v10.4.2
@@ -32,10 +37,13 @@ jobs:
           working-directory: scraper
 
       - name: Run ATS board discovery
-        run: uv run jobot-discover --output discovered_sources.json
+        run: uv run --frozen jobot-discover --output discovered_sources.json
 
-      - name: Commit discovered_sources.json if changed
+      - name: Create branch and pull request
         working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH_NAME: discover/ats-sources
         run: |
           if git diff --quiet -- scraper/discovered_sources.json && [ -z "$(git status --porcelain -- scraper/discovered_sources.json)" ]; then
             echo "No changes to scraper/discovered_sources.json"
@@ -43,6 +51,10 @@ jobs:
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$BRANCH_NAME"
           git add scraper/discovered_sources.json
           git commit -m "chore(scraper): refresh discovered ATS sources"
-          git push
+          git push --force origin "HEAD:refs/heads/$BRANCH_NAME"
+          if [ -z "$(gh pr list --head "$BRANCH_NAME" --state open --json number --jq '.[0].number')" ]; then
+            gh pr create --title "chore(scraper): refresh discovered ATS sources" --body "Automated refresh of discovered ATS sources." --base main --head "$BRANCH_NAME"
+          fi

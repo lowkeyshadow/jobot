@@ -32,6 +32,9 @@ const REQUIRED_TABLES = [
   "oauth_pending_requests",
   "oauth_authorization_codes",
   "oauth_access_tokens",
+  "candidate_profiles",
+  "job_applications",
+  "job_feedback",
 ];
 const REQUIRED_INDEXES = [
   "idx_jobs_active_posted",
@@ -56,6 +59,11 @@ const REQUIRED_INDEXES = [
   "idx_oauth_codes_expires",
   "idx_oauth_tokens_user",
   "idx_oauth_tokens_prev_refresh",
+  "idx_jobs_active_canonical",
+  "idx_jobs_active_quality_posted",
+  "idx_candidate_profiles_user",
+  "idx_job_applications_user_stage",
+  "idx_job_feedback_user",
 ];
 
 const errors = [];
@@ -133,10 +141,15 @@ function extractIndexes(sql) {
 
 function extractTriggers(sql) {
   const triggers = new Set();
-  const re = /CREATE\s+TRIGGER\s+(?:IF\s+NOT\s+EXISTS\s+)?(\w+)/gi;
+  const re =
+    /(CREATE\s+TRIGGER\s+(?:IF\s+NOT\s+EXISTS\s+)?|(DROP\s+TRIGGER\s+(?:IF\s+EXISTS\s+)?))(\w+)/gi;
   let match;
   while ((match = re.exec(stripComments(sql))) !== null) {
-    triggers.add(match[1]);
+    if (match[1].toUpperCase().startsWith("DROP")) {
+      triggers.delete(match[2]);
+    } else {
+      triggers.add(match[2]);
+    }
   }
   return triggers;
 }

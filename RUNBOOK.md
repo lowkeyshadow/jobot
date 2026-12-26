@@ -4,16 +4,15 @@
 
 Jobot runs as a single Cloudflare Worker with Static Assets (`web/wrangler.jsonc`, Worker name `jobot`).
 
-- **Current live Version ID**: `7d460a1b-b1f0-4d22-bd76-bce6be3eb537`
-- **Previous known-good Version ID**: `fe8f224f-5b39-4ca1-8eec-9b2bfa97cf5f`
+- Inspect live deployment versions dynamically via `npx wrangler versions list` (never rely on hardcoded Version IDs in docs).
 
 ```bash
 cd web
 # Inspect recent deployments before rolling back
 npx wrangler versions list
 
-# Roll back immediately to the previous live version
-npx wrangler rollback fe8f224f-5b39-4ca1-8eec-9b2bfa97cf5f
+# Roll back immediately to the previous known-good version ID from versions list
+npx wrangler rollback <previous-version-id>
 
 # Verify health and MCP/OAuth endpoints after rollback
 cd ..
@@ -53,9 +52,9 @@ Inspect available bookmarks or restore directly to the verified baseline bookmar
 # Optional: inspect current bookmark before restoring
 npx wrangler d1 time-travel info jobot-db
 
-# Restore to known-good bookmark
+# Restore to a verified bookmark from time-travel info
 npx wrangler d1 time-travel restore jobot-db \
-  --bookmark=0000001e-00000000-00005145-82c20f9d4dee5dbd43af8edb0e8c60f2
+  --bookmark=<verified-bookmark-id>
 
 # Post-restore sanity checks
 npx wrangler d1 execute jobot-db --remote --command \
@@ -73,7 +72,7 @@ npx wrangler d1 execute jobot-db --remote --command \
 
 ## 3. Failed Ingestion Recovery
 
-Nightly scraping runs via Cloudflare Worker `scheduled()` (`15 20 * * *` UTC) dispatching `.github/workflows/scrape.yml`, which calls `/api/ingest/state` and `/api/ingest` (`Bearer INGEST_SECRET`, validated via `crypto.subtle.timingSafeEqual`) and purges edge cache (`/`, `/api/jobs`, `/api/facets`).
+Nightly scraping runs via Cloudflare Worker `scheduled()` (`15 20 * * *` UTC) dispatching `.github/workflows/scrape.yml` (with fallback cron `37 20 * * *`), which calls `/api/ingest/state` and `/api/ingest` (`Bearer INGEST_SECRET`, validated via `crypto.subtle.timingSafeEqual`) and purges edge cache (`/`, `/api/jobs`, `/api/facets`, `/api/job-description`).
 
 1. **Diagnose**:
    - Call MCP `get_radar_stats` or query D1 `ingest_runs` & `sources`:
@@ -118,5 +117,5 @@ Nightly scraping runs via Cloudflare Worker `scheduled()` (`15 20 * * *` UTC) di
      cd .. && python3 scripts/benchmark-classification.py --raw path/to/raw.json --gt path/to/gt.json
      ```
 3. **Propagate to Production**:
-   - Because `NormalizedJob.content_hash` (`CONTENT_HASH_FIELDS` in `scraper/src/jobot_scraper/models.py`) includes `role_category`, `experience_level`, `work_mode`, `region`, `tags_json`, and `intelligence_json`, deployed taxonomy fixes automatically mark affected rows as `Delta.updated` on the next daily scrape (`Delta.changed` syncs updates before new rows).
+   - Because `NormalizedJob.content_hash` (`CONTENT_HASH_FIELDS` in `scraper/src/jobot_scraper/models.py`) includes `role_category`, `experience_level`, `work_mode`, `region`, `tags`, and `intelligence_json`, deployed taxonomy fixes automatically mark affected rows as `Delta.updated` on the next daily scrape (`Delta.changed` syncs updates before new rows).
    - For urgent single-row/category fixes without waiting for the next UTC scrape, run a scoped D1 `UPDATE` (respecting the 100k/day write cap and noting `jobs_au` only fires on `title, company, tags_text, location, description_snippet`).

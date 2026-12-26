@@ -79,7 +79,7 @@ function skip(label, detail = "") {
 }
 
 async function fetchJson(url, init = {}) {
-  const response = await fetch(url, init);
+  const response = await fetch(url, { ...init, signal: AbortSignal.timeout(15_000) });
   const text = await response.text();
   let json = null;
   try {
@@ -102,6 +102,7 @@ async function postMcpRpc(baseUrl, body, token = "") {
     method: "POST",
     headers,
     body: JSON.stringify(body),
+    signal: AbortSignal.timeout(15_000),
   });
   const contentType = response.headers.get("content-type") || "";
   const raw = await response.text();
@@ -380,9 +381,7 @@ async function main() {
   }
 
   {
-    const ingestToolName = advertisedToolNames.has("get_ingest_status")
-      ? "get_ingest_status"
-      : "get_radar_stats";
+    const ingestToolName = "get_radar_stats";
     const { response, json } = await postMcpRpc(
       baseUrl,
       {
@@ -423,9 +422,7 @@ async function main() {
   }
 
   {
-    const radarsToolName = advertisedToolNames.has("list_radars")
-      ? "list_radars"
-      : "list_my_radars";
+    const radarsToolName = "list_my_radars";
     const { response, json } = await postMcpRpc(
       baseUrl,
       {

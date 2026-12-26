@@ -24,4 +24,4 @@ All architectural choices keep operating cost strictly at **$0.00/month** across
 ## 3. Source Rate-Limiting & Etiquette
 - **Primary Sources (Public ATS JSON)**: Greenhouse, Lever, Ashby, SmartRecruiters — zero API keys, structured JSON.
 - **Open Feeds**: Arbeitnow, Jobicy, Remote OK (requires attribution), We Work Remotely RSS (requires attribution).
-- **Politeness Caps**: Max `8–10` concurrent HTTP requests, explicit `User-Agent: JobotRadar/1.0`, `ETag`/`If-Modified-Since` caching where supported, and optional sharding (`--shard i/N`) for huge company lists.
+- **Politeness Caps**: Up to `24` concurrent HTTP requests (per-host polite pacing in `.github/workflows/scrape.yml`), explicit `User-Agent: JobotRadar/1.0`, `ETag`/`If-Modified-Since` caching where supported, `Retry-After` backoff, and optional sharding (`--shard i/N`) for huge company lists.

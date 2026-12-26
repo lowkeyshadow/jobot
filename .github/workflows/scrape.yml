@@ -7,6 +7,8 @@ on:
         description: "Dispatch source (cloudflare-cron or manual)"
         required: false
         default: "manual"
+  schedule:
+    - cron: "37 20 * * *"
 
 concurrency:
   group: scrape
@@ -26,6 +28,14 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+
+      - name: Cache scraper etags
+        uses: actions/cache@v4
+        with:
+          path: scraper/.cache/etags.json
+          key: scraper-etags-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: |
+            scraper-etags-${{ runner.os }}-
 
       - name: Setup uv + Python
         uses: astral-sh/setup-uv@v10.4.2
@@ -49,7 +59,7 @@ jobs:
           fi
 
       - name: Run scraper + delta sync
-        run: uv run jobot-scraper --notify --concurrency 24 --max-rows-written 95000 --max-sync-seconds 900
+        run: uv run --frozen jobot-scraper --notify --concurrency 24 --max-rows-written 95000 --max-sync-seconds 900
         env:
           JOBOT_BASE_URL: ${{ vars.JOBOT_BASE_URL || secrets.JOBOT_BASE_URL }}
           INGEST_SECRET: ${{ secrets.INGEST_SECRET }}
@@ -63,3 +73,22 @@ jobs:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           NTFY_TOPIC: ${{ vars.NTFY_TOPIC || secrets.NTFY_TOPIC }}
           NTFY_BASE_URL: ${{ vars.NTFY_BASE_URL || secrets.NTFY_BASE_URL || 'https://ntfy.sh' }}
+
+      - name: Notify failure
+        if: failure()
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          NTFY_TOPIC: ${{ vars.NTFY_TOPIC || secrets.NTFY_TOPIC }}
+          NTFY_BASE_URL: ${{ vars.NTFY_BASE_URL || secrets.NTFY_BASE_URL || 'https://ntfy.sh' }}
+        run: |
+          if [ -n "$TELEGRAM_BOT_TOKEN" ] && [ -n "$TELEGRAM_CHAT_ID" ]; then
+            curl -fsS -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" -H 'content-type: application/json' -d "{\"chat_id\":\"${TELEGRAM_CHAT_ID}\",\"text\":\"scrape workflow failed\"}" || true
+          elif [ -n "$DISCORD_WEBHOOK_URL" ]; then
+            curl -fsS -X POST "$DISCORD_WEBHOOK_URL" -H 'content-type: application/json' -d '{"content":"scrape workflow failed","allowed_mentions":{"parse":[]}}' || true
+          elif [ -n "$NTFY_TOPIC" ]; then
+            curl -fsS -X POST "${NTFY_BASE_URL%/}/${NTFY_TOPIC}" -d 'scrape workflow failed' || true
+          else
+            echo "No notification channels configured"
+          fi

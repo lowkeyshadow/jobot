@@ -25,6 +25,8 @@ const validator = join(repoRoot, "scripts", "validate-d1-migrations.mjs");
 const failures = [];
 const skipped = [];
 
+const strict = process.argv.includes("--strict") || process.env.CI === "true";
+
 function commandExists(command) {
   const result = spawnSync(command, ["--version"], { stdio: "ignore" });
   return !result.error && result.status === 0;
@@ -96,6 +98,14 @@ if (!existsSync(join(scraperDir, "pyproject.toml"))) {
 
 if (failures.length > 0) {
   console.error(`\n${failures.length} check(s) failed: ${failures.join(", ")}`);
+  process.exit(1);
+}
+
+if (strict && skipped.length > 0) {
+  console.error(`\n${skipped.length} check(s) skipped in strict mode:`);
+  for (const label of skipped) {
+    console.error(`  - ${label}`);
+  }
   process.exit(1);
 }
 

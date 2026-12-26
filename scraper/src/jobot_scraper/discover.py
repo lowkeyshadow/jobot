@@ -10,12 +10,14 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import logging
 import re
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -26,7 +28,13 @@ from .adapters.recruitee import parse_recruitee
 from .adapters.rippling import parse_rippling
 from .adapters.workable import parse_workable
 from .adapters.yc import select_companies
-from .http import HttpClient
+from .http import RETRY_STATUSES, HttpClient
+
+log = logging.getLogger(__name__)
+
+
+class DiscoveryAborted(RuntimeError):
+    """Raised when the verified board count drops more than 15% without force."""
 
 DEFAULT_SOURCES = Path(__file__).resolve().parents[2] / "sources.json"
 DEFAULT_YC_LIMIT = 350
@@ -89,6 +97,17 @@ RESERVED_TOKENS = frozenset({"embed", "api", "j", "en-us", "www"})
 _TRIM_CHARS = "/.,;:!?()[]{}\"'<>`\\ "
 _TOKEN_RE = r"[A-Za-z0-9._-]+"
 
+STRICT_TOKEN_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
+
+
+def is_valid_token(token: str) -> bool:
+    """Strict token validation for discovered_sources.json entries."""
+
+    if not token or not STRICT_TOKEN_RE.fullmatch(token):
+        return False
+    return ".." not in token
+
+
 _ATS_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (
         re.compile(rf"https?://(?:boards|job-boards)\.greenhouse\.io/({_TOKEN_RE})", re.I),
@@ -121,6 +140,8 @@ def _normalize_token(raw: str) -> str:
         return ""
     token = token.lower()
     if token in RESERVED_TOKENS:
+        return ""
+    if not is_valid_token(token):
         return ""
     return token
 
@@ -162,7 +183,7 @@ def _load_curated_tokens(path: Path | None) -> set[tuple[str, str]]:
         for entry in payload.get(adapter, []) or []:
             token = entry if isinstance(entry, str) else (entry or {}).get("token")
             normalized = _normalize_token(str(token or ""))
-            if normalized:
+            if normalized and is_valid_token(normalized):
                 tokens.add((adapter, normalized))
     return tokens
 
@@ -178,7 +199,10 @@ def _load_discovered(path: Path | None) -> dict[str, list[dict[str, str]]]:
         cleaned: list[dict[str, str]] = []
         for entry in entries:
             token = entry if isinstance(entry, str) else (entry or {}).get("token")
-            normalized = _normalize_token(str(token or ""))
+            raw = str(token or "").strip()
+            if not is_valid_token(raw):
+                continue
+            normalized = _normalize_token(raw)
             if not normalized:
                 continue
             label = str((entry or {}).get("label") or normalized) if isinstance(entry, dict) else normalized
@@ -194,7 +218,10 @@ def _add_candidate(
     token: str,
     label: str,
 ) -> None:
-    normalized = _normalize_token(token)
+    raw = str(token or "").strip()
+    if not is_valid_token(raw):
+        return
+    normalized = _normalize_token(raw)
     if not normalized or adapter not in DISCOVERY_ADAPTERS:
         return
     key = (adapter, normalized)
@@ -230,6 +257,26 @@ async def _gather_yc(client: HttpClient, yc_limit: int) -> list[Candidate]:
     return candidates
 
 
+MAX_HN_COMMENT_PAGES = 4
+
+
+async def _fetch_hn_comment_hits(
+    client: HttpClient,
+    story_id: str,
+    *,
+    page: int,
+) -> tuple[list[dict[str, Any]], int]:
+    payload = await _get_json(
+        client,
+        HN_COMMENTS_URL,
+        params={"tags": f"comment,story_{story_id}", "hitsPerPage": 250, "page": page},
+    )
+    hits = payload.get("hits") if isinstance(payload, dict) else None
+    raw_nb = payload.get("nbPages") if isinstance(payload, dict) else None
+    nb_pages = raw_nb if isinstance(raw_nb, int) and raw_nb > 1 else 1
+    return [hit for hit in (hits or []) if isinstance(hit, dict)], nb_pages
+
+
 async def _gather_hn(client: HttpClient) -> list[Candidate]:
     stories = await _get_json(
         client,
@@ -242,13 +289,14 @@ async def _gather_hn(client: HttpClient) -> list[Candidate]:
     story_id = hits[0].get("objectID")
     if story_id is None:
         return []
-    comments = await _get_json(
-        client,
-        HN_COMMENTS_URL,
-        params={"tags": f"comment,story_{story_id}", "hitsPerPage": 250},
-    )
+    comment_hits, nb_pages = await _fetch_hn_comment_hits(client, story_id, page=1)
+    for page in range(2, min(nb_pages, MAX_HN_COMMENT_PAGES) + 1):
+        page_hits, _ = await _fetch_hn_comment_hits(client, story_id, page=page)
+        if not page_hits:
+            break
+        comment_hits.extend(page_hits)
     candidates: list[Candidate] = []
-    for hit in (comments.get("hits") if isinstance(comments, dict) else None) or []:
+    for hit in comment_hits:
         if not isinstance(hit, dict):
             continue
         parent = hit.get("parent_id")
@@ -288,27 +336,49 @@ async def _gather_simplify(client: HttpClient) -> list[Candidate]:
 
 async def _verify_candidate(
     client: HttpClient, candidate: Candidate
-) -> Candidate | None:
-    url = BOARD_URLS[candidate.adapter].format(token=candidate.token)
+) -> tuple[Candidate | None, bool]:
+    """Verify a candidate board.
+
+    Returns ``(candidate_or_None, transient)`` where ``transient`` marks
+    failures caused by transport errors or retryable HTTP statuses (429/5xx).
+    Transient failures must not prune previously verified boards.
+    """
+
+    url = BOARD_URLS[candidate.adapter].format(token=quote(candidate.token, safe=""))
     try:
         result = await client.get(url)
-    except Exception:  # noqa: BLE001 - dead boards are expected and pruned
-        return None
+    except httpx.HTTPError as exc:
+        response = getattr(exc, "response", None)
+        status = getattr(response, "status_code", None)
+        transient = status is None or status in RETRY_STATUSES
+        log.warning(
+            "board probe error for %s token %s: %s", candidate.adapter, candidate.token, exc
+        )
+        return None, transient
     if result.status != 200 or not result.text:
-        return None
+        status = result.status
+        transient = status in RETRY_STATUSES or status >= 500
+        log.warning(
+            "board probe failed for %s token %s: status=%s", candidate.adapter, candidate.token, status
+        )
+        return None, transient
     try:
         payload = result.json()
     except ValueError:
-        return None
+        log.error("board payload is not JSON for %s token %s", candidate.adapter, candidate.token)
+        return None, False
     try:
         jobs = BOARD_PARSERS[candidate.adapter](
             payload, token=candidate.token, label=candidate.label
         )
     except Exception:  # noqa: BLE001 - malformed payloads are pruned
-        return None
+        log.exception(
+            "board parser error for %s token %s", candidate.adapter, candidate.token
+        )
+        return None, False
     if not jobs:
-        return None
-    return candidate
+        return None, False
+    return candidate, False
 
 
 async def discover_sources(
@@ -318,8 +388,15 @@ async def discover_sources(
     yc_limit: int = DEFAULT_YC_LIMIT,
     concurrency: int = DEFAULT_CONCURRENCY,
     client: httpx.AsyncClient | None = None,
+    force: bool = False,
 ) -> dict[str, list[dict[str, str]]]:
-    """Discover and verify ATS boards, returning a grouped, sorted mapping."""
+    """Discover and verify ATS boards, returning a grouped, sorted mapping.
+
+    Previously verified boards are preserved when their probe fails with a
+    transient error (transport failure or 429/5xx). If the total verified
+    count drops more than 15% below the existing count, the write is aborted
+    unless ``force`` is set.
+    """
 
     sources = Path(sources_path) if sources_path else DEFAULT_SOURCES
     discovered_file = Path(discovered_path) if discovered_path else None
@@ -328,6 +405,7 @@ async def discover_sources(
     http = HttpClient(
         concurrency=concurrency,
         timeout=PROBE_TIMEOUT,
+        max_retries=0,
         client=client,
     )
     try:
@@ -341,10 +419,11 @@ async def discover_sources(
             try:
                 for candidate in await gather():
                     _add_candidate(store, candidate.adapter, candidate.token, candidate.label)
-            except Exception:  # noqa: BLE001 - each source is best-effort
-                continue
+            except Exception:
+                log.exception("source gather failed; skipping source")
 
-        for adapter, entries in _load_discovered(discovered_file).items():
+        previous = _load_discovered(discovered_file)
+        for adapter, entries in previous.items():
             for entry in entries:
                 _add_candidate(store, adapter, entry["token"], entry.get("label", ""))
 
@@ -355,23 +434,45 @@ async def discover_sources(
             if key not in curated
         ]
 
-        verified = await asyncio.gather(
+        verified: dict[tuple[str, str], Candidate] = {}
+        transient: set[tuple[str, str]] = set()
+        results = await asyncio.gather(
             *(_verify_candidate(http, candidate) for candidate in pending)
         )
+        for candidate, (result, is_transient) in zip(pending, results, strict=True):
+            if result is not None:
+                verified[(candidate.adapter, candidate.token)] = result
+            elif is_transient:
+                transient.add((candidate.adapter, candidate.token))
+
+        # Preserve previously verified boards whose probe only failed transiently.
+        for adapter, entries in previous.items():
+            for entry in entries:
+                key = (adapter, entry["token"])
+                if key not in verified and key in transient:
+                    verified[key] = Candidate(adapter, entry["token"], entry.get("label") or entry["token"])
+
+        grouped: dict[str, list[dict[str, str]]] = {}
+        for candidate in verified.values():
+            grouped.setdefault(candidate.adapter, []).append(
+                {"token": candidate.token, "label": candidate.label}
+            )
+        for entries in grouped.values():
+            entries.sort(key=lambda entry: entry["token"])
+        payload = {adapter: grouped[adapter] for adapter in sorted(grouped)}
+
+        if previous and not force:
+            existing_total = sum(len(entries) for entries in previous.values())
+            new_total = sum(len(entries) for entries in payload.values())
+            if new_total * 100 < existing_total * 85:
+                raise DiscoveryAborted(
+                    f"verified board count dropped from {existing_total} to {new_total} "
+                    f"(more than 15%); use --force to write anyway"
+                )
+        return payload
     finally:
         if owned_client:
             await http.aclose()
-
-    grouped: dict[str, list[dict[str, str]]] = {}
-    for candidate in verified:
-        if candidate is None:
-            continue
-        grouped.setdefault(candidate.adapter, []).append(
-            {"token": candidate.token, "label": candidate.label}
-        )
-    for entries in grouped.values():
-        entries.sort(key=lambda entry: entry["token"])
-    return {adapter: grouped[adapter] for adapter in sorted(grouped)}
 
 
 def _write_output(path: Path, payload: dict[str, list[dict[str, str]]]) -> None:
@@ -409,6 +510,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         default=DEFAULT_CONCURRENCY,
         help="Max concurrent board verifications",
     )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Write even if the verified board count drops more than 15% below the existing count",
+    )
     return parser.parse_args(argv)
 
 
@@ -427,9 +533,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                 discovered_path=output_path,
                 yc_limit=args.yc_limit,
                 concurrency=args.concurrency,
+                force=args.force,
             )
         )
-    except (OSError, httpx.HTTPError) as exc:
+    except (OSError, httpx.HTTPError, DiscoveryAborted) as exc:
         print(json.dumps({"status": "error", "error": str(exc)}), file=sys.stderr)
         return 1
 
