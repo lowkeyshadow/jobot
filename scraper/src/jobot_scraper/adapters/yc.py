@@ -6,6 +6,7 @@ import asyncio
 import re
 from datetime import datetime
 from typing import Any
+from urllib.parse import quote
 
 from ..http import HttpClient
 from ..models import NormalizedJob, utcnow
@@ -117,6 +118,13 @@ def _board_jobs(
     return parsed
 
 
+def _with_updated_hash(job: NormalizedJob, **updates: Any) -> NormalizedJob:
+    """Return ``job`` with ``updates`` applied and a recomputed content hash."""
+
+    updated = job.model_copy(update=updates)
+    return updated.model_copy(update={"content_hash": updated.compute_content_hash()})
+
+
 def _to_yc_job(
     board_job: NormalizedJob,
     company: dict[str, Any],
@@ -138,7 +146,7 @@ def _to_yc_job(
         description=description,
         base_tags=[*base_tags, *company_tags],
     )
-    return NormalizedJob.build(
+    built = NormalizedJob.build(
         source="yc",
         title=board_job.title or "Untitled role",
         company=company.get("name") or board_job.company or slug.title(),
@@ -154,13 +162,13 @@ def _to_yc_job(
         salary_max=board_job.salary_max,
         salary_currency=board_job.salary_currency,
         now=now,
-    ).model_copy(
-        update={
-            "tags": sorted({*analysis.tags, "yc", str(batch).lower(), *company_tags}),
-            "work_mode": analysis.work_mode,
-            "region": analysis.region,
-            "role_category": analysis.role_category,
-        }
+    )
+    return _with_updated_hash(
+        built,
+        tags=sorted({*analysis.tags, "yc", str(batch).lower(), *company_tags}),
+        work_mode=analysis.work_mode,
+        region=analysis.region,
+        role_category=analysis.role_category,
     )
 
 
@@ -248,7 +256,7 @@ class YCombinatorAdapter(Adapter):
     async def _probe_board(
         self, probe: HttpClient, source: str, slug: str
     ) -> dict[str, Any] | None:
-        url = BOARD_URLS[source].format(slug=slug)
+        url = BOARD_URLS[source].format(slug=quote(slug, safe=""))
         try:
             result = await probe.get(url)
         except Exception:  # noqa: BLE001 - a missing board is not an error

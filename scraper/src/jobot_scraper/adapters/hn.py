@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import html
 import re
 from datetime import datetime
 from typing import Any
 
 from ..http import HttpClient
 from ..models import NormalizedJob
-from ..sanitize import strip_to_text
 from ..taxonomy import analyze
 from .ashby import AshbyAdapter
 from .base import Adapter, FetchResult, fetch_payload
@@ -24,15 +24,72 @@ COMMENTS_URL = "https://hn.algolia.com/api/v1/search"
 HN_ITEM_URL = "https://news.ycombinator.com/item?id={}"
 
 _ATS_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"https?://boards\.greenhouse\.io/([A-Za-z0-9_-]+)", re.I), "greenhouse"),
-    (re.compile(r"https?://jobs\.lever\.co/([A-Za-z0-9_-]+)", re.I), "lever"),
-    (re.compile(r"https?://jobs\.ashbyhq\.com/([A-Za-z0-9_-]+)", re.I), "ashby"),
-    (re.compile(r"https?://apply\.workable\.com/(?!j/|api/)([A-Za-z0-9_-]+)", re.I), "workable"),
-    (re.compile(r"https?://ats\.rippling\.com/(?!api/)([A-Za-z0-9_-]+)", re.I), "rippling"),
-    (re.compile(r"https?://([A-Za-z0-9_-]+)\.recruitee\.com", re.I), "recruitee"),
+    (
+        re.compile(r"https?://(?:boards|job-boards)\.greenhouse\.io/([A-Za-z0-9_.-]+)", re.I),
+        "greenhouse",
+    ),
+    (re.compile(r"https?://jobs\.lever\.co/([A-Za-z0-9_.-]+)", re.I), "lever"),
+    (re.compile(r"https?://jobs\.ashbyhq\.com/([A-Za-z0-9_.-]+)", re.I), "ashby"),
+    (
+        re.compile(r"https?://apply\.workable\.com/(?!j/|api/)([A-Za-z0-9_.-]+)", re.I),
+        "workable",
+    ),
+    (
+        re.compile(r"https?://ats\.rippling\.com/(?!api/)([A-Za-z0-9_.-]+)", re.I),
+        "rippling",
+    ),
+    (re.compile(r"https?://([A-Za-z0-9_.-]+)\.recruitee\.com", re.I), "recruitee"),
 )
 
 _URL_RE = re.compile(r"https?://[^\s<>()\"']+", re.I)
+_URL_TRAILING_PUNCTUATION = ".,;:!?"
+_HN_BREAK_RE = re.compile(r"<\s*/?\s*(?:br|p)\b[^>]*>", re.I)
+_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def _clean_url(url: str) -> str:
+    """Strip trailing sentence punctuation accidentally captured with a URL."""
+
+    return (url or "").strip().rstrip(_URL_TRAILING_PUNCTUATION)
+
+
+def _hn_comment_text(raw_html: Any) -> str:
+    """Convert HN comment HTML to text, preserving <br>/<p> line breaks.
+
+    This is intentionally self-contained (rather than relying on
+    ``strip_to_text`` preserving newlines): block tags become ``"\\n"``
+    before the remaining tags are stripped, so ``text.splitlines()``
+    still yields one posting per line.
+    """
+
+    if raw_html is None:
+        return ""
+    text = raw_html if isinstance(raw_html, str) else str(raw_html)
+    if not text:
+        return ""
+    if "&lt;" in text and "<" not in text:
+        text = html.unescape(text)
+    text = _HN_BREAK_RE.sub("\n", text)
+    text = _TAG_RE.sub("", text)
+    text = html.unescape(text)
+    cleaned_lines: list[str] = []
+    for line in text.splitlines():
+        cleaned = re.sub(r"\s+", " ", line).strip()
+        if not cleaned:
+            if cleaned_lines and cleaned_lines[-1]:
+                cleaned_lines.append("")
+            continue
+        cleaned_lines.append(cleaned)
+    while cleaned_lines and not cleaned_lines[-1]:
+        cleaned_lines.pop()
+    return "\n".join(cleaned_lines)
+
+
+def _with_updated_hash(job: NormalizedJob, **updates: Any) -> NormalizedJob:
+    """Return ``job`` with ``updates`` applied and a recomputed content hash."""
+
+    updated = job.model_copy(update=updates)
+    return updated.model_copy(update={"content_hash": updated.compute_content_hash()})
 _SALARY_RE = re.compile(r"[\$€£₹¥]\s*\d|\b\d{2,4}(?:\.\d{3})*\s*k\b|\b\d{kK}\b", re.I)
 _PIPE_RE = re.compile(r"\s*\|\s*")
 _MAX_HN_LOCATION_LEN = 80
@@ -104,12 +161,13 @@ def _parse_line(line: str) -> dict[str, str]:
     salary = ""
     for token in parts[2:]:
         if not url and token.lower().startswith("http"):
-            url = token
+            url_match = _URL_RE.match(token.strip())
+            url = _clean_url(url_match.group(0) if url_match else token)
         elif not salary and _SALARY_RE.search(token):
             salary = token
     for match in _URL_RE.findall(line):
         if not url:
-            url = match
+            url = _clean_url(match)
     if salary:
         fields["salary"] = salary
     if url:
@@ -143,7 +201,9 @@ def parse_hn_comments(
         seen_ids.add(str(object_id))
 
         raw_html = hit.get("comment_text") or ""
-        text = strip_to_text(raw_html)
+        if not isinstance(raw_html, str):
+            raw_html = str(raw_html)
+        text = _hn_comment_text(raw_html)
         if not text:
             continue
 
@@ -185,21 +245,20 @@ def parse_hn_comments(
                 )
             except ValueError:
                 continue
-            job = job.model_copy(
-                update={
-                    "tags": sorted({*analysis.tags, *job.tags, "hn", "whoishiring"}),
-                    "work_mode": analysis.work_mode,
-                    "region": analysis.region,
-                    "role_category": analysis.role_category,
-                    "experience_level": analysis.experience_level,
-                }
+            job = _with_updated_hash(
+                job,
+                tags=sorted({*analysis.tags, *job.tags, "hn", "whoishiring"}),
+                work_mode=analysis.work_mode,
+                region=analysis.region,
+                role_category=analysis.role_category,
+                experience_level=analysis.experience_level,
             )
             jobs.append(job)
 
         for pattern, source in _ATS_PATTERNS:
             for match in pattern.finditer(raw_html):
-                token = match.group(1)
-                if (source, token) not in discovered:
+                token = match.group(1).rstrip(_URL_TRAILING_PUNCTUATION)
+                if token and (source, token) not in discovered:
                     discovered.append((source, token))
 
     return jobs, discovered

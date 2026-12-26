@@ -429,6 +429,27 @@ def parse_japandev(
 parse_japandev_html = parse_japandev
 
 
+def _url_for_token(token: str, url: str | None = None) -> str:
+    """Resolve the listing URL for an adapter token.
+
+    An explicit ``url`` wins. Otherwise a token that is itself a URL is
+    used verbatim, the ``remote`` sentinel maps to the default remote-jobs
+    listing, and any other token is treated as a path/slug under
+    ``https://japan-dev.com``.
+    """
+
+    if url:
+        return url
+    cleaned = (token or "").strip()
+    if not cleaned or cleaned == "remote":
+        return DEFAULT_URL
+    if cleaned.lower().startswith(("http://", "https://")):
+        return cleaned
+    if cleaned.startswith("/"):
+        return f"https://japan-dev.com{cleaned}"
+    return f"https://japan-dev.com/{cleaned}"
+
+
 class JapanDevAdapter(Adapter):
     adapter = "japandev"
 
@@ -438,9 +459,9 @@ class JapanDevAdapter(Adapter):
         label: str | None = None,
         url: str | None = None,
     ) -> None:
-        self.token = token or "remote"
+        self.token = (token or "remote").strip() or "remote"
         super().__init__(key=f"japandev:{self.token}", label=label or "Japan Dev")
-        self.url = url or DEFAULT_URL
+        self.url = _url_for_token(self.token, url)
 
     async def fetch(
         self,

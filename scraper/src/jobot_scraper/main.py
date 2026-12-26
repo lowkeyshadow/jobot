@@ -53,18 +53,80 @@ DEFAULT_SOURCES = Path(__file__).resolve().parents[2] / "sources.json"
 
 
 def _source_active_count(status: dict[str, Any], state: IngestState) -> int:
-    count = int(status.get("count") or 0)
-    if count:
-        return count
-    if status.get("status") != "not_modified":
+    """Active count for one board status.
+
+    A 304 (``not_modified``) board reports ``count == 0`` and the remote
+    state only knows jobs by adapter-level ``source``, not by board key.
+    Never inflate a single board's count to the whole adapter-prefix total;
+    report only an explicitly supplied count.
+    """
+
+    explicit = status.get("active_count")
+    if explicit is not None:
+        try:
+            return max(0, int(explicit))
+        except (TypeError, ValueError):
+            pass
+    try:
+        return max(0, int(status.get("count") or 0))
+    except (TypeError, ValueError):
         return 0
-    key = status.get("key") or ""
-    prefix = key.split(":", 1)[0]
-    return sum(
-        1
-        for job in state.jobs.values()
-        if (job.source or "") in {key, prefix}
-    )
+
+
+def _source_name_for_key(key: Any) -> str:
+    """Map a board key to the adapter-level ``source`` used for expiry."""
+
+    text = str(key or "")
+    if text.lower().startswith("feed:"):
+        # Feed boards are keyed feed:<kind> but jobs carry source=<kind>.
+        return text.split(":", 1)[1].split(":", 1)[0]
+    return text.split(":", 1)[0]
+
+
+def _expiry_source_summary(
+    statuses: Sequence[dict[str, Any]],
+) -> tuple[list[str], list[str], list[str]]:
+    """Return (eligible, failed, not_modified) adapter-level source names.
+
+    A source is eligible for expiry only when every board belonging to it
+    succeeded with status ``ok``; any failed or 304 board for that source
+    blocks expiry for the whole source.
+    """
+
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for status in statuses:
+        source = _source_name_for_key(status.get("key"))
+        if not source:
+            continue
+        grouped.setdefault(source, []).append(status)
+
+    eligible: list[str] = []
+    failed: list[str] = []
+    not_modified: list[str] = []
+    for source in sorted(grouped):
+        rows = grouped[source]
+        has_error = any(row.get("status") == "error" for row in rows)
+        has_not_modified = any(
+            row.get("status") == "not_modified" or row.get("not_modified") for row in rows
+        )
+        all_ok = bool(rows) and all(
+            row.get("status") == "ok" and not row.get("not_modified") for row in rows
+        )
+        if has_error:
+            failed.append(source)
+        if has_not_modified:
+            not_modified.append(source)
+        if all_ok and not has_error and not has_not_modified:
+            eligible.append(source)
+    return eligible, failed, not_modified
+
+
+def _expiry_eligible_sources(statuses: Sequence[dict[str, Any]]) -> list[str]:
+    eligible, _failed, _not_modified = _expiry_source_summary(statuses)
+    return eligible
+
+
+expiry_eligible_sources = _expiry_eligible_sources
 
 
 def build_run_telemetry_notes(
@@ -92,6 +154,7 @@ def build_run_telemetry_notes(
         "total_sources": len(statuses),
         "duplicate_count": duplicate_count,
         "failed_source_details": details,
+        "failed_source_details_truncated": len(failed) > 25,
         "budget_exhausted": budget_exhausted,
         "deferred_jobs": deferred_jobs,
     }
@@ -242,10 +305,18 @@ def load_sources(
         try:
             with sibling.open(encoding="utf-8") as handle:
                 discovered = json.load(handle)
-        except (OSError, json.JSONDecodeError):
-            discovered = {}
-        if isinstance(discovered, dict):
-            _merge_discovered(data, discovered)
+        except (OSError, json.JSONDecodeError) as exc:
+            message = f"corrupt discovered_sources.json at {sibling}: {exc}"
+            log_progress(message)
+            raise ValueError(message) from exc
+        if not isinstance(discovered, dict):
+            message = (
+                f"corrupt discovered_sources.json at {sibling}: "
+                "expected a JSON object"
+            )
+            log_progress(message)
+            raise ValueError(message)
+        _merge_discovered(data, discovered)
     return data
 
 
@@ -351,7 +422,12 @@ def collect_jobs(
         if isinstance(result, BaseException):
             message = str(result) or type(result).__name__
             errors.append(message)
-            statuses.append({"key": "unknown", "status": "error", "error": message})
+            key = (
+                getattr(result, "key", None)
+                or getattr(result, "adapter_key", None)
+                or "unknown"
+            )
+            statuses.append({"key": str(key), "status": "error", "error": message})
             continue
         statuses.append(
             {
@@ -379,6 +455,67 @@ def _adapter_fetch_timeout(adapter: Any) -> float:
     return 25.0
 
 
+async def _fetch_one(
+    adapter: Any,
+    client: Any = None,
+    *,
+    cache: dict[str, dict[str, Any]] | None = None,
+    now: datetime | None = None,
+    semaphore: asyncio.Semaphore | None = None,
+    timeout: float | None = None,
+) -> FetchResult:
+    """Fetch one adapter, converting any failure to a keyed error result."""
+
+    key = (
+        getattr(adapter, "key", None)
+        or getattr(adapter, "adapter", None)
+        or type(adapter).__name__
+    )
+    timeout_value = timeout if timeout is not None else _adapter_fetch_timeout(adapter)
+    if client is None:
+        async with HttpClient(max_retries=1) as owned_client:
+            return await _fetch_one(
+                adapter,
+                owned_client,
+                cache=cache,
+                now=now,
+                semaphore=semaphore,
+                timeout=timeout_value,
+            )
+
+    async def _run() -> Any:
+        if semaphore is None:
+            return await asyncio.wait_for(
+                adapter.fetch(client, cache=cache, now=now),
+                timeout=timeout_value,
+            )
+        async with semaphore:
+            return await asyncio.wait_for(
+                adapter.fetch(client, cache=cache, now=now),
+                timeout=timeout_value,
+            )
+
+    try:
+        result = await _run()
+    except TimeoutError as exc:
+        detail = str(exc)
+        message = (
+            f"timeout after {timeout_value:g}s: {detail}"
+            if detail
+            else f"timeout after {timeout_value:g}s"
+        )
+        return FetchResult(key=str(key), status="error", error=message)
+    except Exception as exc:  # noqa: BLE001 - surfaced as a per-board status
+        return FetchResult(
+            key=str(key),
+            status="error",
+            error=str(exc) or type(exc).__name__,
+        )
+    if isinstance(result, FetchResult) and not result.key:
+        result.key = str(key)
+    return result
+
+
 async def _fetch_all(
     adapters: Sequence[Any],
     *,
@@ -390,16 +527,13 @@ async def _fetch_all(
     async with HttpClient(
         concurrency=max(concurrency * 2, 32), max_retries=1
     ) as client:
-
-        async def _fetch_one(adapter: Any) -> Any:
-            async with outer_semaphore:
-                return await asyncio.wait_for(
-                    adapter.fetch(client, cache=cache, now=now),
-                    timeout=_adapter_fetch_timeout(adapter),
-                )
-
         return await asyncio.gather(
-            *(_fetch_one(adapter) for adapter in adapters),
+            *(
+                _fetch_one(
+                    adapter, client, cache=cache, now=now, semaphore=outer_semaphore
+                )
+                for adapter in adapters
+            ),
             return_exceptions=True,
         )
 
@@ -475,13 +609,21 @@ async def run(args: argparse.Namespace) -> RunStats:
         if not args.dry_run:
             state = await fetch_state(client, base_url=base_url, secret=secret)
             log_progress(f"state fetched: jobs={len(state.jobs)}")
-        source_names = sorted({job.source for job in jobs})
+        # Only sources whose every board succeeded may expire remote jobs;
+        # a failed or 304 board anywhere in the source blocks its expiry.
+        eligible_sources, failed_sources, not_modified_sources = _expiry_source_summary(
+            statuses
+        )
         delta = compute_delta(
             jobs,
             state,
             now=now,
             expire_days=args.expire_days,
-            sources=source_names,
+            sources=eligible_sources,
+            shard=args.shard,
+            succeeded_sources=eligible_sources,
+            failed_sources=failed_sources,
+            not_modified_sources=not_modified_sources,
         )
         iso_now = now.replace(microsecond=0).isoformat().replace("+00:00", "Z")
         source_stats_payload = [
@@ -523,8 +665,11 @@ async def run(args: argparse.Namespace) -> RunStats:
             expire_days=args.expire_days,
             chunk_size=args.chunk_size,
             dry_run=args.dry_run,
-            sources=source_names,
+            sources=eligible_sources,
             shard=args.shard,
+            succeeded_sources=eligible_sources,
+            failed_sources=failed_sources,
+            not_modified_sources=not_modified_sources,
             source_stats=source_stats_payload,
             run_summary=run_summary_payload,
             max_rows_written=max_rows_written,

@@ -239,6 +239,23 @@ async def test_japandev_adapter_fetch_parses_html() -> None:
     assert cache[adapter.url]["etag"] == '"jd"'
 
 
+def test_japandev_token_url_and_slug_honored() -> None:
+    assert JapanDevAdapter("remote").url == "https://japan-dev.com/remote-jobs-in-japan"
+    assert (
+        JapanDevAdapter("https://japan-dev.com/jobs-in-osaka").url
+        == "https://japan-dev.com/jobs-in-osaka"
+    )
+    assert (
+        JapanDevAdapter("jobs-in-osaka").url == "https://japan-dev.com/jobs-in-osaka"
+    )
+    assert JapanDevAdapter("/jobs-in-kyoto").url == "https://japan-dev.com/jobs-in-kyoto"
+    # An explicit url still wins over the token-derived URL.
+    assert (
+        JapanDevAdapter("jobs-in-osaka", url="https://example.com/listings").url
+        == "https://example.com/listings"
+    )
+
+
 async def test_web3career_token_unset_skips_cleanly(monkeypatch) -> None:
     monkeypatch.delenv("WEB3_CAREER_TOKEN", raising=False)
 
@@ -338,6 +355,49 @@ def test_parse_web3career_skips_incomplete_items() -> None:
     )
     assert len(jobs) == 1
     assert jobs[0].title == "Valid"
+
+
+async def test_web3career_token_sent_via_params_not_cache_key(monkeypatch) -> None:
+    monkeypatch.setenv("WEB3_CAREER_TOKEN", "tok123SECRET")
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(
+            200,
+            json=[{"title": "Rust Engineer", "url": "https://example.com/rust"}],
+            headers={"ETag": '"w3"'},
+        )
+
+    cache: dict[str, dict[str, Any]] = {}
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as raw:
+        client = HttpClient(client=raw)
+        adapter = Web3CareerAdapter("remote", "Web3.career (Remote)")
+        result = await adapter.fetch(client, cache=cache, now=NOW)
+
+    assert result.status == "ok"
+    assert requests[0].url.params["token"] == "tok123SECRET"
+    assert "tok123SECRET" not in adapter.url
+    assert cache
+    assert all("tok123SECRET" not in key for key in cache)
+    assert all("tok123SECRET" not in str(value) for value in cache.values())
+
+
+async def test_web3career_error_redacts_token(monkeypatch) -> None:
+    monkeypatch.setenv("WEB3_CAREER_TOKEN", "tok123SECRET")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(401, text="bad token=tok123SECRET")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as raw:
+        client = HttpClient(client=raw, max_retries=0)
+        adapter = Web3CareerAdapter("remote", "Web3.career (Remote)")
+        cache: dict[str, dict[str, Any]] = {}
+        result = await adapter.fetch(client, cache=cache, now=NOW)
+
+    assert result.status == "error"
+    assert "tok123SECRET" not in (result.error or "")
+    assert "tok123SECRET" not in str(cache)
 
 
 def test_new_adapters_registered() -> None:

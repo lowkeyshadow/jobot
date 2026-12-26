@@ -116,7 +116,12 @@ async def test_fetch_all_applies_per_adapter_timeout(monkeypatch: pytest.MonkeyP
         [_HangAdapter(), _OkAdapter()], cache={}, now=NOW, concurrency=1
     )
     assert len(results) == 2
-    assert isinstance(results[0], TimeoutError)
+    # Timeouts are surfaced as keyed error FetchResults by _fetch_one,
+    # never propagated as raw exceptions (which would lose the board key).
+    assert isinstance(results[0], FetchResult)
+    assert results[0].key == "greenhouse"
+    assert results[0].status == "error"
+    assert "timeout" in (results[0].error or "").lower()
     assert isinstance(results[1], FetchResult)
 
 

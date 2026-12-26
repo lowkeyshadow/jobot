@@ -2,12 +2,31 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+import asyncio
+import json
+from datetime import UTC, datetime, timedelta
+from email.utils import format_datetime
+from pathlib import Path
+
+import httpx
+import pytest
 
 from jobot_scraper.adapters import FeedAdapter, FetchResult, GreenhouseAdapter
+from jobot_scraper.diff_sync import IngestState, RemoteJobState
+from jobot_scraper.http import (
+    DEFAULT_USER_AGENT,
+    HttpClient,
+    parse_retry_after,
+    save_cache_file,
+)
 from jobot_scraper.main import (
     DEFAULT_BASE_URL,
+    _expiry_eligible_sources,
+    _expiry_source_summary,
+    _fetch_one,
+    _source_active_count,
     build_adapters,
+    build_run_telemetry_notes,
     collect_jobs,
     load_sources,
     parse_args,
@@ -186,3 +205,136 @@ def test_build_adapters_passes_known_tokens_to_yc_and_hn() -> None:
         assert known["rippling"] == {"rippleco"}
         assert known["recruitee"] == {"recruitco"}
         assert known["ashby"] == {"ashbyco"}
+
+
+class _RaisingAdapter:
+    adapter = "greenhouse"
+
+    def __init__(self, key: str, exc: BaseException) -> None:
+        self.key = key
+        self._exc = exc
+
+    async def fetch(self, client, *, cache=None, now=None):  # type: ignore[no-untyped-def]
+        raise self._exc
+
+
+class _SlowAdapter:
+    adapter = "lever"
+    key = "lever:slow"
+
+    async def fetch(self, client, *, cache=None, now=None):  # type: ignore[no-untyped-def]
+        await asyncio.sleep(5)
+        raise AssertionError("must time out before returning")  # pragma: no cover
+
+
+async def test_fetch_one_preserves_key_on_timeout_error() -> None:
+    adapter = _RaisingAdapter("greenhouse:acme", TimeoutError("slow boom"))
+    result = await _fetch_one(adapter, object(), cache={}, now=NOW)
+    assert result.key == "greenhouse:acme"
+    assert result.status == "error"
+    assert "slow boom" in (result.error or "")
+    assert "timeout" in (result.error or "").lower()
+
+    slow = await _fetch_one(_SlowAdapter(), object(), cache={}, now=NOW, timeout=0.01)
+    assert slow.key == "lever:slow"
+    assert slow.status == "error"
+    assert "timeout" in (slow.error or "").lower()
+
+
+async def test_fetch_one_preserves_key_on_generic_exception() -> None:
+    adapter = _RaisingAdapter("ashby:acme", RuntimeError("network down"))
+    result = await _fetch_one(adapter, object(), cache={}, now=NOW)
+    assert result.key == "ashby:acme"
+    assert result.key != "unknown"
+    assert result.error == "network down"
+
+
+def test_expiry_eligible_sources_blocked_by_failed_or_304_boards() -> None:
+    statuses = [
+        {"key": "greenhouse:a", "status": "ok"},
+        {"key": "greenhouse:b", "status": "error", "error": "boom"},
+        {"key": "lever:a", "status": "ok"},
+        {"key": "lever:b", "status": "ok"},
+        {"key": "ashby:a", "status": "not_modified", "not_modified": True},
+        {"key": "feed:wwr", "status": "ok"},
+    ]
+    assert _expiry_eligible_sources(statuses) == ["lever", "wwr"]
+    eligible, failed, not_modified = _expiry_source_summary(statuses)
+    assert eligible == ["lever", "wwr"]
+    assert failed == ["greenhouse"]
+    assert not_modified == ["ashby"]
+
+
+def test_source_active_count_does_not_inflate_304_board() -> None:
+    state = IngestState(
+        jobs={
+            f"job-{index}": RemoteJobState(
+                id=f"job-{index}", source="greenhouse"
+            )
+            for index in range(5)
+        }
+    )
+    not_modified = {
+        "key": "greenhouse:stripe",
+        "status": "not_modified",
+        "count": 0,
+        "not_modified": True,
+    }
+    assert _source_active_count(not_modified, state) == 0
+    ok = {"key": "greenhouse:stripe", "status": "ok", "count": 3}
+    assert _source_active_count(ok, state) == 3
+
+
+def test_load_sources_corrupt_discovered_raises(tmp_path: Path) -> None:
+    sources_path = tmp_path / "sources.json"
+    sources_path.write_text(json.dumps({"greenhouse": [{"token": "acme"}]}))
+    (tmp_path / "discovered_sources.json").write_text("{not json")
+    with pytest.raises(ValueError, match="corrupt discovered_sources.json"):
+        load_sources(sources_path)
+
+
+def test_build_run_telemetry_failed_details_truncated_flag() -> None:
+    many = [
+        {"key": f"greenhouse:{index}", "status": "error", "error": "boom"}
+        for index in range(26)
+    ]
+    payload = json.loads(build_run_telemetry_notes(many, 0))
+    assert payload["failed_sources"] == 26
+    assert len(payload["failed_source_details"]) == 25
+    assert payload["failed_source_details_truncated"] is True
+
+    few = [{"key": "greenhouse:1", "status": "error", "error": "boom"}]
+    payload = json.loads(build_run_telemetry_notes(few, 0))
+    assert payload["failed_source_details_truncated"] is False
+
+
+def test_parse_retry_after_seconds_date_and_cap() -> None:
+    assert parse_retry_after("2") == 2.0
+    assert parse_retry_after("120") == 60.0
+    assert parse_retry_after("not-a-date") is None
+    future = NOW + timedelta(seconds=30)
+    assert parse_retry_after(format_datetime(future), now=NOW) == 30.0
+
+
+def test_save_cache_file_is_atomic(tmp_path: Path) -> None:
+    cache_path = tmp_path / "nested" / "etags.json"
+    save_cache_file(str(cache_path), {"https://example.com": {"etag": '"x"'}})
+    assert json.loads(cache_path.read_text()) == {
+        "https://example.com": {"etag": '"x"'}
+    }
+    leftovers = [p for p in cache_path.parent.iterdir() if p.name != "etags.json"]
+    assert leftovers == []
+
+
+async def test_http_client_rejects_oversized_response() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text="x" * 100)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as raw:
+        client = HttpClient(client=raw, max_retries=0, max_response_size=10)
+        with pytest.raises(ValueError, match="response too large"):
+            await client.get("https://example.com/jobs")
+
+
+def test_default_user_agent_uses_repo_url() -> None:
+    assert "https://github.com/lowkeyshadow/jobot" in DEFAULT_USER_AGENT

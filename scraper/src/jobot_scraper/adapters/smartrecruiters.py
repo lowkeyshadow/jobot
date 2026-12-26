@@ -28,6 +28,34 @@ def _location(item: dict[str, Any]) -> str:
     return rendered or "Remote"
 
 
+def _description_text(value: Any) -> str:
+    """Extract description text, tolerating non-dict nested structures."""
+
+    if isinstance(value, str):
+        return value
+    if not isinstance(value, dict):
+        return ""
+    sections = value.get("sections")
+    if not isinstance(sections, dict):
+        return ""
+    job_description = sections.get("jobDescription")
+    if not isinstance(job_description, dict):
+        return ""
+    text = job_description.get("text")
+    return text if isinstance(text, str) else ""
+
+
+def _company_name(item: dict[str, Any], label: str, token: str) -> str:
+    company = item.get("company")
+    if isinstance(company, dict):
+        name = company.get("name")
+        if isinstance(name, str) and name.strip():
+            return name
+    if isinstance(company, str) and company.strip():
+        return company
+    return label or token.title()
+
+
 def parse_smartrecruiters(
     payload: dict[str, Any],
     *,
@@ -35,28 +63,35 @@ def parse_smartrecruiters(
     label: str = "",
     now: datetime | None = None,
 ) -> list[NormalizedJob]:
+    if not isinstance(payload, dict):
+        return []
     items = payload.get("content") or payload.get("postings") or []
+    if not isinstance(items, (list, tuple)):
+        return []
     jobs: list[NormalizedJob] = []
     for item in items:
-        posting_id = item.get("id") or ""
+        if not isinstance(item, dict):
+            continue
+        posting_id = str(item.get("id") or "").strip()
+        if not posting_id:
+            continue
         apply_url = item.get("applyUrl") or item.get("url") or PUBLIC_URL.format(
             token=token, posting_id=posting_id
         )
         if not apply_url:
             continue
-        company = (item.get("company") or {}).get("name") or label or token.title()
-        description = item.get("jobAd") or item.get("description") or ""
-        if isinstance(description, dict):
-            description = description.get("sections", {}).get("jobDescription", {}).get("text", "")
+        company = _company_name(item, label, token)
+        description_raw = item.get("jobAd") or item.get("description") or ""
+        description = _description_text(description_raw)
         try:
             job = NormalizedJob.build(
                 source="smartrecruiters",
                 title=item.get("name") or "Untitled role",
                 company=company,
                 company_slug=token,
-                external_id=str(posting_id),
+                external_id=posting_id,
                 location=_location(item),
-                description_html=description if isinstance(description, str) else "",
+                description_html=description,
                 posted_at=item.get("releasedDate") or item.get("createdOn"),
                 apply_url=apply_url,
                 source_url=apply_url,

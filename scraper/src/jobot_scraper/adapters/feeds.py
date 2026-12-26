@@ -160,7 +160,9 @@ def parse_remoteok(
                 tags=item.get("tags"),
                 salary_min=item.get("salary_min"),
                 salary_max=item.get("salary_max"),
-                salary_currency="USD" if item.get("salary_min") else None,
+                salary_currency="USD"
+                if item.get("salary_min") is not None or item.get("salary_max") is not None
+                else None,
                 work_mode=_remote_board_work_mode(title, location),
                 now=now,
             )
@@ -178,10 +180,14 @@ def parse_jobicy(
 ) -> list[NormalizedJob]:
     jobs: list[NormalizedJob] = []
     for item in payload.get("jobs", []) or []:
+        if not isinstance(item, dict):
+            continue
         apply_url = item.get("url") or ""
         if not apply_url:
             continue
         tags = item.get("jobIndustry") or item.get("jobTags") or item.get("tags")
+        salary_min = _int_or_none(item.get("annualSalaryMin"))
+        salary_max = _int_or_none(item.get("annualSalaryMax"))
         try:
             job = NormalizedJob.build(
                 source="jobicy",
@@ -194,9 +200,10 @@ def parse_jobicy(
                 apply_url=apply_url,
                 source_url=apply_url,
                 tags=tags,
-                salary_min=_int_or_none(item.get("annualSalaryMin")),
-                salary_max=_int_or_none(item.get("annualSalaryMax")),
-                salary_currency=item.get("salaryCurrency") or "USD",
+                salary_min=salary_min,
+                salary_max=salary_max,
+                salary_currency=item.get("salaryCurrency")
+                or ("USD" if salary_min is not None or salary_max is not None else None),
                 now=now,
             )
         except ValueError:

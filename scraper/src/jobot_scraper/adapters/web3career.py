@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from datetime import datetime
 from typing import Any
 from urllib.parse import quote
@@ -12,6 +13,24 @@ from ..models import NormalizedJob
 from .base import Adapter, FetchResult, fetch_payload
 
 API_URL = "https://web3.career/api/v1"
+
+_TOKEN_RE = re.compile(r"(token=)[^&\s'\"]+", re.IGNORECASE)
+
+
+def _redact_token(text: str, token: str | None = None) -> str:
+    """Remove the API token (raw or URL-quoted) from ``text``."""
+
+    redacted = text or ""
+    if token:
+        redacted = redacted.replace(token, "***")
+        quoted = quote(token, safe="")
+        if quoted != token:
+            redacted = redacted.replace(quoted, "***")
+    return _TOKEN_RE.sub(r"\1***", redacted)
+
+
+# Public alias for callers/tests that prefer a non-underscored helper.
+redact_token = _redact_token
 
 
 def _text(value: Any) -> str:
@@ -108,6 +127,9 @@ class Web3CareerAdapter(Adapter):
     ) -> None:
         self.token = token or "remote"
         super().__init__(key=f"web3career:{self.token}", label=label or "Web3.career")
+        # The URL itself never carries the API token: the token is sent via
+        # request params, so it cannot leak into the ETag cache key, logs,
+        # or persisted error strings.
         self.url = API_URL
 
     def api_token(self) -> str:
@@ -125,16 +147,19 @@ class Web3CareerAdapter(Adapter):
             return FetchResult(
                 key=self.key, status="not_modified", not_modified=True
             )
-        self.url = (
-            f"{API_URL}?token={quote(api_token, safe='')}"
-            "&remote=true&limit=100"
-        )
+        self.url = API_URL
         try:
             payload, meta = await fetch_payload(
-                client, self.url, cache=cache, as_json=True
+                client,
+                self.url,
+                params={"token": api_token, "remote": "true", "limit": "100"},
+                cache=cache,
+                as_json=True,
             )
         except Exception as exc:  # noqa: BLE001 - surfaced as source status
-            return FetchResult(key=self.key, status="error", error=str(exc))
+            return FetchResult(
+                key=self.key, status="error", error=_redact_token(str(exc), api_token)
+            )
         meta.key = self.key
         if payload is None:
             return meta

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from types import SimpleNamespace
 
 import httpx
 
@@ -20,14 +21,15 @@ from jobot_scraper.adapters.feeds import (
     parse_workingnomads,
 )
 from jobot_scraper.adapters.greenhouse import GreenhouseAdapter, parse_greenhouse
-from jobot_scraper.adapters.hn import HackerNewsHiringAdapter
+from jobot_scraper.adapters.hn import HackerNewsHiringAdapter, parse_hn_comments
 from jobot_scraper.adapters.lever import parse_lever
 from jobot_scraper.adapters.recruitee import parse_recruitee
 from jobot_scraper.adapters.rippling import parse_rippling
 from jobot_scraper.adapters.smartrecruiters import parse_smartrecruiters
 from jobot_scraper.adapters.workable import parse_workable
-from jobot_scraper.adapters.yc import YCombinatorAdapter
+from jobot_scraper.adapters.yc import YCombinatorAdapter, _to_yc_job
 from jobot_scraper.http import DEFAULT_USER_AGENT, HttpClient
+from jobot_scraper.models import NormalizedJob
 
 NOW = datetime(2026, 12, 15, 20, 15, 0, tzinfo=UTC)
 
@@ -617,4 +619,187 @@ async def test_hn_skips_discovered_boards_in_known_tokens() -> None:
     assert result.status == "ok"
     assert result.count == 1
     assert all("boards-api.greenhouse.io" not in url for url in requested)
+
+
+def _hn_payload(comment_text: str, object_id: int = 1) -> dict:
+    return {
+        "hits": [
+            {
+                "objectID": object_id,
+                "parent_id": 99,
+                "created_at_i": 1765836000,
+                "comment_text": comment_text,
+            }
+        ]
+    }
+
+
+def test_parse_hn_comments_preserves_br_and_p_line_breaks() -> None:
+    payload = _hn_payload(
+        "Acme | Backend Engineer | Remote"
+        "<br>Globex | Product Designer | Hybrid - Berlin"
+        "<p>Initech | Data Engineer | Remote (EU)</p>"
+    )
+    jobs, _ = parse_hn_comments(payload, story_id=99, now=NOW)
+    assert [job.company for job in jobs] == ["Acme", "Globex", "Initech"]
+    assert all(job.content_hash == job.compute_content_hash() for job in jobs)
+
+
+def test_parse_hn_comments_strips_trailing_url_punctuation() -> None:
+    payload = _hn_payload(
+        "Acme | Backend Engineer | Remote | https://example.com/jobs/1."
+    )
+    jobs, _ = parse_hn_comments(payload, story_id=99, now=NOW)
+    assert len(jobs) == 1
+    assert jobs[0].apply_url == "https://example.com/jobs/1"
+
+
+def test_parse_hn_comments_discovers_job_boards_and_dotted_tokens() -> None:
+    payload = _hn_payload(
+        "See https://job-boards.greenhouse.io/my.company/jobs/1 and "
+        "https://jobs.lever.co/my.company or https://boards.greenhouse.io/acme."
+    )
+    _, discovered = parse_hn_comments(payload, story_id=99, now=NOW)
+    assert ("greenhouse", "my.company") in discovered
+    assert ("lever", "my.company") in discovered
+    assert ("greenhouse", "acme") in discovered
+
+
+def test_yc_job_recomputes_content_hash() -> None:
+    board_job = NormalizedJob.build(
+        source="greenhouse",
+        title="Backend Engineer",
+        company="Acme",
+        company_slug="acme",
+        apply_url="https://boards.greenhouse.io/acme/jobs/1",
+        source_url="https://boards.greenhouse.io/acme/jobs/1",
+        location="Remote",
+        description_html="<p>Python backend role</p>",
+        posted_at="2026-12-01T00:00:00Z",
+        now=NOW,
+    )
+    job = _to_yc_job(
+        board_job,
+        {"name": "Acme", "tags": ["fintech"], "one_liner": "Build things"},
+        "acme",
+        "W25",
+        now=NOW,
+    )
+    assert job.source == "yc"
+    assert job.content_hash == job.compute_content_hash()
+    assert {"yc", "w25", "fintech"} <= set(job.tags)
+
+
+async def test_yc_probe_board_url_encodes_slug() -> None:
+    urls: list[str] = []
+
+    class _FakeProbe:
+        async def get(self, url: str):  # type: ignore[no-untyped-def]
+            urls.append(url)
+            return SimpleNamespace(status=404, text="")
+
+    adapter = YCombinatorAdapter()
+    result = await adapter._probe_board(_FakeProbe(), "greenhouse", "a/b c")  # type: ignore[arg-type]
+    assert result is None
+    assert urls == ["https://boards-api.greenhouse.io/v1/boards/a%2Fb%20c/jobs"]
+
+
+def test_parse_smartrecruiters_skips_empty_posting_id() -> None:
+    payload = {
+        "content": [
+            {
+                "id": "",
+                "name": "Ghost Engineer",
+                "applyUrl": "https://example.com/ghost",
+            },
+            {
+                "id": "sr-1",
+                "name": "Backend Engineer",
+                "company": {"name": "Visa"},
+                "jobAd": {
+                    "sections": {"jobDescription": {"text": "<p>Real desc</p>"}}
+                },
+            },
+        ]
+    }
+    jobs = parse_smartrecruiters(payload, token="visa", label="Visa", now=NOW)
+    assert [job.external_id for job in jobs] == ["sr-1"]
+    assert "Real desc" in jobs[0].description_html
+
+
+def test_parse_smartrecruiters_tolerates_non_dict_nested_description() -> None:
+    payload = {
+        "content": [
+            "not-a-dict",
+            {"id": "sr-1", "name": "One", "jobAd": {"sections": "oops"}},
+            {
+                "id": "sr-2",
+                "name": "Two",
+                "jobAd": {"sections": {"jobDescription": "oops"}},
+            },
+            {
+                "id": "sr-3",
+                "name": "Three",
+                "jobAd": {"sections": {"jobDescription": {"text": 123}}},
+            },
+            {"id": "sr-4", "name": "Four", "description": {"sections": None}},
+        ]
+    }
+    jobs = parse_smartrecruiters(payload, token="visa", label="Visa", now=NOW)
+    assert [job.external_id for job in jobs] == ["sr-1", "sr-2", "sr-3", "sr-4"]
+    assert all(job.description_snippet == "" for job in jobs)
+
+
+def test_parse_remoteok_salary_currency_with_max_only() -> None:
+    payload = [
+        {
+            "id": "ro-1",
+            "position": "Backend Engineer",
+            "company": "Acme",
+            "location": "Remote",
+            "description": "Build things.",
+            "url": "https://remoteok.com/remote-jobs/ro-1",
+            "salary_max": 130_000,
+        },
+        {
+            "id": "ro-2",
+            "position": "Frontend Engineer",
+            "company": "Globex",
+            "location": "Remote",
+            "description": "Build interfaces.",
+            "url": "https://remoteok.com/remote-jobs/ro-2",
+        },
+    ]
+    jobs = parse_remoteok(payload, now=NOW)
+    assert (jobs[0].salary_min, jobs[0].salary_max) == (None, 130_000)
+    assert jobs[0].salary_currency == "USD"
+    assert jobs[1].salary_currency is None
+
+
+def test_parse_jobicy_salary_currency_only_when_salary_present() -> None:
+    payload = {
+        "jobs": [
+            {
+                "id": "jb-1",
+                "jobTitle": "Backend Engineer",
+                "companyName": "Acme",
+                "jobGeo": "Remote",
+                "jobDescription": "Build things.",
+                "url": "https://jobicy.example/jobs/1",
+            },
+            {
+                "id": "jb-2",
+                "jobTitle": "Frontend Engineer",
+                "companyName": "Globex",
+                "jobGeo": "Remote",
+                "jobDescription": "Build interfaces.",
+                "url": "https://jobicy.example/jobs/2",
+                "annualSalaryMax": 90_000,
+            },
+        ]
+    }
+    jobs = parse_jobicy(payload, now=NOW)
+    assert jobs[0].salary_min is None and jobs[0].salary_max is None
+    assert jobs[0].salary_currency is None
+    assert jobs[1].salary_currency == "USD"
 

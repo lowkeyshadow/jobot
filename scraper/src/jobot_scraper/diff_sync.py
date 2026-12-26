@@ -12,6 +12,7 @@ from typing import Any
 
 import httpx
 
+from .http import parse_retry_after as _parse_retry_after_header
 from .models import NormalizedJob, parse_timestamp, to_iso, utcnow
 from .r2 import R2Uploader
 
@@ -25,6 +26,18 @@ CONSERVATIVE_ROWS_PER_JOB = 14
 RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
 MAX_ATTEMPTS = 3
 BISECT_MIN_JOBS = 10
+EXPIRE_CHUNK_SIZE = 1000
+MAX_EXPIRE_IDS_PER_BATCH = EXPIRE_CHUNK_SIZE
+MASS_EXPIRY_MIN_JOBS = 5
+MASS_EXPIRY_MAX_FRACTION = 0.20
+RETRY_AFTER_CAP_SECONDS = 60.0
+
+
+def _parse_retry_after(value: Any) -> float | None:
+    return _parse_retry_after_header(value, cap=RETRY_AFTER_CAP_SECONDS)
+
+
+parse_retry_after = _parse_retry_after
 
 
 @dataclass
@@ -157,6 +170,18 @@ def parse_state(payload: Any) -> IngestState:
     return IngestState(jobs=jobs, etags=dict(etags or {}))
 
 
+def _normalize_source_name(value: Any) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    # Feed boards are keyed ``feed:<kind>`` but remote ``source`` is ``<kind>``.
+    if text.lower().startswith("feed:"):
+        text = text.split(":", 1)[1]
+    return text.split(":", 1)[0].strip().lower() or None
+
+
 def compute_delta(
     local_jobs: Iterable[NormalizedJob],
     state: IngestState,
@@ -164,16 +189,46 @@ def compute_delta(
     now: datetime | None = None,
     expire_days: int = DEFAULT_EXPIRE_DAYS,
     sources: Iterable[str] | None = None,
+    shard: str | None = None,
+    succeeded_sources: Iterable[str] | None = None,
+    failed_sources: Iterable[str] | None = None,
+    not_modified_sources: Iterable[str] | None = None,
+    expiry_sources: Iterable[str] | None = None,
 ) -> Delta:
-    """Classify local jobs as new/updated and remote jobs as expired."""
+    """Classify local jobs as new/updated and remote jobs as expired.
+
+    Expiry is deliberately conservative: it never fires for an empty local
+    job list or a sharded run, only for sources in ``sources`` (strict
+    membership, including ``None`` sources), only for sources that fully
+    succeeded, and never for a source where a mass-expiry would occur.
+    """
 
     moment = now or utcnow()
     cutoff = moment - timedelta(days=expire_days)
-    source_filter = set(sources) if sources else None
+    source_filter = set(sources) if sources is not None else None
+    if expiry_sources is not None:
+        # ``expiry_sources`` is an alias for the fully-succeeded whitelist.
+        succeeded_sources = [*list(succeeded_sources or []), *list(expiry_sources)]
+    succeeded_filter: set[str] | None = None
+    if succeeded_sources is not None:
+        succeeded_filter = {
+            normalized
+            for value in succeeded_sources
+            if (normalized := _normalize_source_name(value)) is not None
+        }
+    blocked_sources: set[str] = set()
+    for values in (failed_sources, not_modified_sources):
+        if values is None:
+            continue
+        for value in values:
+            normalized = _normalize_source_name(value)
+            if normalized is not None:
+                blocked_sources.add(normalized)
     delta = Delta()
 
+    local_list = list(local_jobs)
     seen: set[str] = set()
-    for job in local_jobs:
+    for job in local_list:
         seen.add(job.id)
         remote = state.jobs.get(job.id)
         if remote is None:
@@ -181,16 +236,51 @@ def compute_delta(
         elif remote.content_hash != job.content_hash:
             delta.updated.append(job)
 
-    for job_id, remote in state.jobs.items():
-        if job_id in seen:
-            continue
-        if source_filter and remote.source and remote.source not in source_filter:
-            continue
-        if not remote.last_seen_at:
-            continue
-        last_seen = parse_timestamp(remote.last_seen_at, default=moment)
-        if last_seen < cutoff:
-            delta.expired.append(job_id)
+    # Mass-expiry hazard guards: no local evidence, or only a shard of the
+    # corpus, must never expire the whole remote corpus.
+    may_expire = bool(local_list) and not shard
+    if may_expire:
+        candidates: list[str] = []
+        for job_id, remote in state.jobs.items():
+            if job_id in seen:
+                continue
+            if source_filter is not None and remote.source not in source_filter:
+                continue
+            remote_source = _normalize_source_name(remote.source)
+            if succeeded_filter is not None and remote_source not in succeeded_filter:
+                continue
+            if remote_source is not None and remote_source in blocked_sources:
+                continue
+            if not remote.last_seen_at:
+                continue
+            last_seen = parse_timestamp(remote.last_seen_at, default=moment)
+            if last_seen < cutoff:
+                candidates.append(job_id)
+
+        # Circuit breaker: skip expiry for any source where >20% of its
+        # active jobs (and at least 5 jobs) would expire in one run.
+        active_by_source: dict[str | None, int] = {}
+        for remote in state.jobs.values():
+            key = _normalize_source_name(remote.source)
+            active_by_source[key] = active_by_source.get(key, 0) + 1
+        candidates_by_source: dict[str | None, list[str]] = {}
+        for job_id in candidates:
+            key = _normalize_source_name(state.jobs[job_id].source)
+            candidates_by_source.setdefault(key, []).append(job_id)
+        blocked_by_circuit: set[str | None] = set()
+        for source_key, source_candidates in candidates_by_source.items():
+            active = active_by_source.get(source_key, 0)
+            if (
+                active > 0
+                and len(source_candidates) >= MASS_EXPIRY_MIN_JOBS
+                and len(source_candidates) / active > MASS_EXPIRY_MAX_FRACTION
+            ):
+                blocked_by_circuit.add(source_key)
+        delta.expired = [
+            job_id
+            for job_id in candidates
+            if _normalize_source_name(state.jobs[job_id].source) not in blocked_by_circuit
+        ]
     delta.expired.sort()
     delta.new.sort(key=_delta_new_priority)
     delta.updated.sort(key=_sync_order)
@@ -283,16 +373,19 @@ async def post_ingest(
                 raise
             await asyncio.sleep(0.5 * (2**attempt))
             continue
-        if response.status_code in RETRY_STATUSES and attempt < MAX_ATTEMPTS - 1:
-            await asyncio.sleep(0.5 * (2**attempt))
-            continue
+
         if response.status_code >= 400:
-            body = response.text[:400]
-            raise httpx.HTTPStatusError(
-                f"ingest failed with {response.status_code}: {body}",
-                request=response.request,
-                response=response,
-            )
+            # Quota errors will not heal on a short retry: trip immediately
+            # so callers can mark the write budget exhausted instead of
+            # burning attempts (and any downstream bisect retries).
+            if _is_strong_write_budget_response(response):
+                raise _ingest_status_error(response)
+            if response.status_code in RETRY_STATUSES and attempt < MAX_ATTEMPTS - 1:
+                retry_after = _parse_retry_after(response.headers.get("retry-after"))
+                delay = max(0.5 * (2**attempt), retry_after or 0.0)
+                await asyncio.sleep(delay)
+                continue
+            raise _ingest_status_error(response)
         if not response.content:
             return {}
         try:
@@ -311,21 +404,74 @@ def _extract_non_negative_int(data: dict[str, Any], key: str) -> int | None:
 
 
 _WRITE_BUDGET_STATUSES = frozenset({429, 500})
-_WRITE_BUDGET_MARKERS = ("quota", "rows_written", "exceeded")
+_WRITE_BUDGET_MARKERS = (
+    "rows_written",
+    "d1",
+    "write limit",
+    "write quota",
+    "daily limit",
+    "quota exceeded",
+    "too many writes",
+)
+# Strong markers describe an exhausted write budget specifically (as opposed
+# to any D1 error); ``post_ingest`` uses these to short-circuit retries.
+_STRONG_WRITE_BUDGET_MARKERS = (
+    "rows_written",
+    "write limit",
+    "write quota",
+    "daily limit",
+    "quota exceeded",
+    "too many writes",
+)
+
+
+def _normalize_budget_text(text: str) -> str:
+    return text.lower().replace("_", " ").replace("-", " ")
+
+
+def _has_budget_marker(text: str, markers: tuple[str, ...]) -> bool:
+    normalized = _normalize_budget_text(text)
+    return any(
+        marker.replace("_", " ").replace("-", " ") in normalized for marker in markers
+    )
+
+
+def _response_body_text(response: Any) -> str:
+    try:
+        return str(getattr(response, "text", "") or "")
+    except Exception:  # noqa: BLE001 - unread bodies fall back to the exception text
+        return ""
+
+
+def _ingest_status_error(response: httpx.Response) -> httpx.HTTPStatusError:
+    body = _response_body_text(response)
+    return httpx.HTTPStatusError(
+        f"ingest failed with {response.status_code}: {body[:400]}",
+        request=response.request,
+        response=response,
+    )
+
+
+def _is_strong_write_budget_response(response: httpx.Response) -> bool:
+    if response.status_code not in _WRITE_BUDGET_STATUSES:
+        return False
+    return _has_budget_marker(_response_body_text(response), _STRONG_WRITE_BUDGET_MARKERS)
 
 
 def _is_write_budget_error(exc: httpx.HTTPStatusError) -> bool:
-    """Return True for D1 daily write quota / 429 / 500 responses whose
-    message mentions quota/rows_written/exceeded."""
+    """Return True for D1 daily write-budget errors.
 
-    response = exc.response
-    status = response.status_code if response is not None else 0
-    message = (str(exc) or "").lower()
-    if status not in _WRITE_BUDGET_STATUSES and not any(
-        marker in message for marker in _WRITE_BUDGET_MARKERS
-    ):
-        return False
-    return any(marker in message for marker in _WRITE_BUDGET_MARKERS)
+    Bare ``exceeded`` (or a bare ``quota``) is not enough: the message or
+    response body must mention a concrete write-budget marker such as
+    ``rows_written``, ``d1``, ``write limit``, ``write quota``,
+    ``daily limit``, ``quota exceeded``, or ``too many writes``.
+    """
+
+    response = getattr(exc, "response", None)
+    parts = [str(exc or "")]
+    if response is not None:
+        parts.append(_response_body_text(response))
+    return _has_budget_marker(" ".join(parts), _WRITE_BUDGET_MARKERS)
 
 
 def _finalize_run_summary(
@@ -366,6 +512,10 @@ async def run_sync(
     dry_run: bool = False,
     sources: Iterable[str] | None = None,
     shard: str | None = None,
+    succeeded_sources: Iterable[str] | None = None,
+    failed_sources: Iterable[str] | None = None,
+    not_modified_sources: Iterable[str] | None = None,
+    expiry_sources: Iterable[str] | None = None,
     source_stats: Sequence[dict[str, Any]] = (),
     run_summary: dict[str, Any] | None = None,
     max_rows_written: int | None = None,
@@ -381,8 +531,48 @@ async def run_sync(
         state = await fetch_state(client, base_url=base_url, secret=secret)
         log_progress(f"state fetched: jobs={len(state.jobs)}")
     source_list = list(sources) if sources is not None else None
+    # When callers do not pass explicit succeeded/failed source lists, derive
+    # blocked sources from the per-board statuses in ``source_stats`` (the
+    # current run's board outcomes) so a failed/304 board blocks expiry for
+    # its whole source.
+    effective_failed_sources = failed_sources
+    effective_not_modified_sources = not_modified_sources
+    if effective_failed_sources is None or effective_not_modified_sources is None:
+        derived_failed: set[str] = set()
+        derived_not_modified: set[str] = set()
+        saw_status = False
+        for entry in source_stats:
+            if not isinstance(entry, dict):
+                continue
+            entry_status = entry.get("last_status") or entry.get("status")
+            if entry_status is None:
+                continue
+            saw_status = True
+            entry_source = _normalize_source_name(
+                entry.get("key") or entry.get("adapter")
+            )
+            if entry_source is None:
+                continue
+            if entry_status == "error":
+                derived_failed.add(entry_source)
+            elif entry_status == "not_modified":
+                derived_not_modified.add(entry_source)
+        if saw_status:
+            if effective_failed_sources is None:
+                effective_failed_sources = derived_failed
+            if effective_not_modified_sources is None:
+                effective_not_modified_sources = derived_not_modified
     delta = compute_delta(
-        local_jobs, state, now=moment, expire_days=expire_days, sources=source_list
+        local_jobs,
+        state,
+        now=moment,
+        expire_days=expire_days,
+        sources=source_list,
+        shard=shard,
+        succeeded_sources=succeeded_sources,
+        failed_sources=effective_failed_sources,
+        not_modified_sources=effective_not_modified_sources,
+        expiry_sources=expiry_sources,
     )
     log_progress(
         f"delta computed: new={len(delta.new)} "
@@ -424,6 +614,10 @@ async def run_sync(
                 client, base_url=base_url, secret=secret, payload=payload
             )
         except httpx.HTTPStatusError as exc:
+            # Quota errors must trip the write budget immediately; bisecting
+            # them would only burn the remaining budget on smaller retries.
+            if _is_write_budget_error(exc):
+                raise
             status = exc.response.status_code if exc.response is not None else 0
             if (status == 413 or status >= 500) and len(jobs) > BISECT_MIN_JOBS:
                 middle = len(jobs) // 2
@@ -465,21 +659,49 @@ async def run_sync(
             )
         return result
 
+    expire_chunks = [
+        list(delta.expired[start : start + EXPIRE_CHUNK_SIZE])
+        for start in range(0, len(delta.expired), EXPIRE_CHUNK_SIZE)
+    ]
     batches = list(chunked(delta.changed, chunk_size)) or [[]]
-    last_index = len(batches) - 1
+    work_batches = list(batches)
+    while len(work_batches) < len(expire_chunks):
+        work_batches.append([])
+    last_index = len(work_batches) - 1
     sent_jobs_count = 0
+    next_expire_index = 0
     expired_sent = False
+
+    def _remaining_budget_tiny(batch_len: int) -> bool:
+        if dry_run or max_rows_written is None or batch_len <= 0:
+            return False
+        remaining_budget = max_rows_written - result.rows_written
+        if remaining_budget <= 0:
+            return True
+        estimated = batch_len * CONSERVATIVE_ROWS_PER_JOB
+        return remaining_budget < estimated
 
     if not dry_run and max_rows_written is not None and max_rows_written <= 0 and delta.changed:
         result.budget_exhausted = True
         result.deferred_jobs = len(delta.changed)
     else:
-        for index, batch in enumerate(batches):
+        for index, batch in enumerate(work_batches):
+            expired_for_batch = (
+                list(expire_chunks[index]) if index < len(expire_chunks) else []
+            )
+            # Stop before doing any work (including R2 uploads) when the
+            # remaining row-write budget cannot cover this batch.
+            if batch and _remaining_budget_tiny(len(batch)):
+                remaining = sum(len(item) for item in work_batches[index:])
+                result.budget_exhausted = True
+                result.deferred_jobs = remaining
+                log_progress(
+                    f"write budget exhausted before batch: rows_written={result.rows_written} "
+                    f"max={max_rows_written} deferred={remaining}"
+                )
+                break
             if r2_uploader is not None and r2_uploader.enabled and not dry_run and batch:
                 batch = await r2_uploader.upload_jobs(client, batch)
-            expired_for_batch = list(delta.expired) if index == 0 else []
-            if expired_for_batch:
-                expired_sent = True
             is_last = index == last_index
             attach_final = is_last and len(stats_chunks) <= 1
             batch_stats = stats_chunks[0] if is_last and stats_chunks else []
@@ -490,7 +712,7 @@ async def run_sync(
             except httpx.HTTPStatusError as exc:
                 if not _is_write_budget_error(exc):
                     raise
-                remaining = sum(len(item) for item in batches[index:])
+                remaining = sum(len(item) for item in work_batches[index:])
                 result.budget_exhausted = True
                 result.deferred_jobs = remaining
                 log_progress(
@@ -498,9 +720,16 @@ async def run_sync(
                     f"deferred={remaining}"
                 )
                 break
+            # Only mark expiry as sent after deliver() has succeeded; a
+            # failed batch leaves its expire chunk pending for the final
+            # budget flush below.
+            if expired_for_batch and index == next_expire_index:
+                next_expire_index += 1
+                if next_expire_index >= len(expire_chunks):
+                    expired_sent = True
             if not dry_run:
                 sent_jobs_count += len(batch)
-            remaining = sum(len(item) for item in batches[index + 1 :])
+            remaining = sum(len(item) for item in work_batches[index + 1 :])
             if (
                 max_sync_seconds is not None
                 and time.monotonic() - sync_start >= max_sync_seconds
@@ -532,20 +761,30 @@ async def run_sync(
 
     if result.budget_exhausted:
         final_run = _finalize_run_summary(run_summary, result)
-        pending_expired = [] if expired_sent else list(delta.expired)
-        if stats_chunks:
-            last_chunk = len(stats_chunks) - 1
-            for index, chunk in enumerate(stats_chunks):
-                is_last = index == last_chunk
-                await deliver(
-                    [],
-                    pending_expired if index == 0 else [],
-                    chunk,
-                    final_run if is_last else None,
-                    prune_before if is_last else None,
-                )
-        elif final_run is not None or prune_before is not None or pending_expired:
-            await deliver([], pending_expired, [], final_run, prune_before)
+        # ``expired_sent`` is only set after a successful delivery, so any
+        # chunk at/after ``next_expire_index`` is still pending. When every
+        # chunk was sent, next_expire_index == len(expire_chunks).
+        pending_chunks = [] if expired_sent else expire_chunks[next_expire_index:]
+        flush_steps: list[tuple[list[str], list[dict[str, Any]]]] = []
+        for chunk_index, chunk_ids in enumerate(pending_chunks):
+            step_stats = (
+                list(stats_chunks[chunk_index]) if chunk_index < len(stats_chunks) else []
+            )
+            flush_steps.append((list(chunk_ids), step_stats))
+        for stats_chunk in stats_chunks[len(pending_chunks) :]:
+            flush_steps.append(([], list(stats_chunk)))
+        if not flush_steps and (final_run is not None or prune_before is not None):
+            flush_steps = [([], [])]
+        last_step = len(flush_steps) - 1
+        for step_index, (chunk_ids, step_stats) in enumerate(flush_steps):
+            is_last = step_index == last_step
+            await deliver(
+                [],
+                chunk_ids,
+                step_stats,
+                final_run if is_last else None,
+                prune_before if is_last else None,
+            )
         return result
 
     followups = stats_chunks[1:]

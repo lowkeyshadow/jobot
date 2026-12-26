@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
+from urllib.parse import quote
 
 import httpx
 
@@ -14,6 +16,57 @@ from .models import NormalizedJob
 DEFAULT_LIMIT = 10
 DISCORD_LIMIT = 1_900
 TELEGRAM_LIMIT = 4_000
+
+_TELEGRAM_BOT_RE = re.compile(r"(bot)[^/\s'\"]+", re.IGNORECASE)
+_DISCORD_WEBHOOK_RE = re.compile(
+    r"(https?://(?:discord(?:app)?\.com)/api/webhooks/\d+/)[^/\s'\"]+",
+    re.IGNORECASE,
+)
+def _secret_values(secrets: Iterable[str] | str | None) -> list[str]:
+    if secrets is None:
+        return []
+    values = [secrets] if isinstance(secrets, str) else [str(value) for value in secrets]
+    cleaned: list[str] = []
+    for value in values:
+        text = value.strip()
+        if not text:
+            continue
+        cleaned.append(text)
+        # A Discord webhook URL embeds its token as the final path segment;
+        # redact that segment even when only fragments of the URL appear.
+        if "/api/webhooks/" in text:
+            segment = text.rstrip("/").rsplit("/", 1)[-1]
+            if segment and segment not in cleaned:
+                cleaned.append(segment)
+        quoted = quote(text, safe="")
+        if quoted != text and quoted not in cleaned:
+            cleaned.append(quoted)
+    # Longest first so full URLs are replaced before their segments.
+    return sorted(cleaned, key=len, reverse=True)
+
+
+def _redact_error(exc: BaseException | str, secrets: Iterable[str] | str | None = ()) -> str:
+    """Return ``str(exc)`` with every secret removed.
+
+    Telegram bot tokens and Discord webhook URLs routinely appear inside
+    httpx error strings (they are part of the request URL), so they must
+    never reach ``result.errors`` or stdout.
+    """
+
+    text = str(exc)
+    for secret in _secret_values(secrets):
+        if secret:
+            text = text.replace(secret, "***")
+    text = _DISCORD_WEBHOOK_RE.sub(r"\1***", text)
+    text = _TELEGRAM_BOT_RE.sub(r"\1***", text)
+    return text
+
+
+def _redact_secrets(text: str, secrets: Iterable[str] | str | None = ()) -> str:
+    return _redact_error(text, secrets)
+
+
+redact_error = _redact_error
 
 
 @dataclass
@@ -126,7 +179,13 @@ async def _send_telegram(
 
 
 async def _send_discord(client: httpx.AsyncClient, webhook: str, text: str) -> None:
-    response = await client.post(webhook, json={"content": text[:DISCORD_LIMIT]})
+    response = await client.post(
+        webhook,
+        json={
+            "content": text[:DISCORD_LIMIT],
+            "allowed_mentions": {"parse": []},
+        },
+    )
     response.raise_for_status()
 
 
@@ -170,10 +229,19 @@ async def notify(
             _send_ntfy(client, settings.ntfy_base_url, settings.ntfy_topic, text)
         )
 
+    secrets: list[str] = []
+    for value in (
+        settings.telegram_bot_token,
+        settings.discord_webhook_url,
+        settings.telegram_chat_id,
+    ):
+        if value:
+            secrets.append(str(value))
+
     results = await asyncio.gather(*tasks.values(), return_exceptions=True)
     for channel, outcome in zip(tasks, results, strict=True):
         if isinstance(outcome, BaseException):
-            result.errors[channel] = str(outcome)
+            result.errors[channel] = _redact_error(outcome, secrets)
         else:
             result.sent.append(channel)
     return result

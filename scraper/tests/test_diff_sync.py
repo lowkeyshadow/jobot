@@ -12,6 +12,7 @@ from jobot_scraper import diff_sync
 from jobot_scraper.diff_sync import (
     IngestState,
     RemoteJobState,
+    _is_write_budget_error,
     chunked,
     compute_delta,
     parse_state,
@@ -135,7 +136,8 @@ def test_compute_delta_respects_source_filter() -> None:
             ),
         }
     )
-    delta = compute_delta([], state, now=NOW, sources=["greenhouse"])
+    # A non-empty local corpus is required for expiry to be considered.
+    delta = compute_delta([_job("local")], state, now=NOW, sources=["greenhouse"])
     assert delta.expired == ["gh"]
 
 
@@ -603,12 +605,392 @@ async def test_run_sync_handles_d1_write_quota_error_gracefully(
     assert result.budget_exhausted is True
     assert result.deferred_jobs == 1
     assert result.inserted == 2
-    # Batch 0 (2 jobs) succeeded; the 1-job batch failed (3 attempts due to
-    # retries); a 0-job summary batch with source_stats and run is flushed.
-    assert len(payloads) == 5
+    # Batch 0 (2 jobs) succeeded; the 1-job batch failed once (quota errors
+    # short-circuit in post_ingest instead of burning retries); a 0-job
+    # summary batch with source_stats and run is flushed.
+    assert len(payloads) == 3
     assert len(payloads[0]["jobs"]) == 2
-    assert all(len(payload["jobs"]) == 1 for payload in payloads[1:4])
-    assert payloads[4]["jobs"] == []
-    assert payloads[4]["source_stats"] == stats
-    assert payloads[4]["run"]["budget_exhausted"] is True
-    assert payloads[4]["run"]["deferred_jobs"] == 1
+    assert len(payloads[1]["jobs"]) == 1
+    assert payloads[2]["jobs"] == []
+    assert payloads[2]["source_stats"] == stats
+    assert payloads[2]["run"]["budget_exhausted"] is True
+    assert payloads[2]["run"]["deferred_jobs"] == 1
+
+
+def _old_remote(job_id: str, source: str = "greenhouse") -> RemoteJobState:
+    return RemoteJobState(
+        id=job_id,
+        content_hash="x",
+        last_seen_at="2026-11-01T00:00:00Z",
+        source=source,
+    )
+
+
+def test_compute_delta_never_expires_when_local_empty() -> None:
+    state = IngestState(jobs={"old": _old_remote("old")})
+    delta = compute_delta([], state, now=NOW, sources=["greenhouse"])
+    assert delta.expired == []
+
+
+def test_compute_delta_never_expires_when_sharded() -> None:
+    state = IngestState(jobs={"old": _old_remote("old")})
+    delta = compute_delta(
+        [_job("1")], state, now=NOW, sources=["greenhouse"], shard="1/2"
+    )
+    assert delta.expired == []
+
+
+def test_compute_delta_source_filter_is_strict_for_unknown_source() -> None:
+    state = IngestState(
+        jobs={
+            "gh-old": _old_remote("gh-old", "greenhouse"),
+            "none-old": RemoteJobState(
+                id="none-old",
+                last_seen_at="2026-11-01T00:00:00Z",
+                source=None,
+            ),
+        }
+    )
+    delta = compute_delta([_job("1")], state, now=NOW, sources=["greenhouse"])
+    assert delta.expired == ["gh-old"]
+
+
+def test_compute_delta_circuit_breaker_skips_mass_expiry_per_source() -> None:
+    jobs_remote: dict[str, RemoteJobState] = {}
+    # Greenhouse: 6 of 20 active would expire (>20% and >=5) -> blocked.
+    for index in range(6):
+        jobs_remote[f"gh-old-{index}"] = _old_remote(f"gh-old-{index}", "greenhouse")
+    for index in range(14):
+        jobs_remote[f"gh-recent-{index}"] = RemoteJobState(
+            id=f"gh-recent-{index}",
+            last_seen_at="2026-12-14T00:00:00Z",
+            source="greenhouse",
+        )
+    # Lever: 4 of 10 would expire (40% but <5 jobs) -> still expires.
+    for index in range(4):
+        jobs_remote[f"lv-old-{index}"] = _old_remote(f"lv-old-{index}", "lever")
+    for index in range(6):
+        jobs_remote[f"lv-recent-{index}"] = RemoteJobState(
+            id=f"lv-recent-{index}",
+            last_seen_at="2026-12-14T00:00:00Z",
+            source="lever",
+        )
+    delta = compute_delta([_job("1")], IngestState(jobs=jobs_remote), now=NOW)
+    assert delta.expired == [f"lv-old-{index}" for index in range(4)]
+
+
+def test_compute_delta_only_expires_fully_succeeded_sources() -> None:
+    state = IngestState(
+        jobs={
+            "gh-old": _old_remote("gh-old", "greenhouse"),
+            "lv-old": _old_remote("lv-old", "lever"),
+        }
+    )
+    delta = compute_delta(
+        [_job("1")],
+        state,
+        now=NOW,
+        succeeded_sources=["greenhouse", "lever"],
+        not_modified_sources=["lever"],
+    )
+    assert delta.expired == ["gh-old"]
+
+    delta = compute_delta(
+        [_job("1")],
+        state,
+        now=NOW,
+        succeeded_sources=["greenhouse"],
+        failed_sources=["lever"],
+    )
+    assert delta.expired == ["gh-old"]
+
+
+async def test_run_sync_never_expires_when_local_empty() -> None:
+    payloads: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payloads.append(json.loads(request.content))
+        return httpx.Response(200, json={"ok": True})
+
+    state = IngestState(jobs={"old": _old_remote("old")})
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        result = await run_sync(
+            client,
+            base_url="https://jobot.example",
+            secret="s3cret",
+            local_jobs=[],
+            state=state,
+            now=NOW,
+            sources=["greenhouse"],
+            prune_days=None,
+        )
+    assert result.expired == 0
+    assert payloads == []
+
+
+async def test_run_sync_shard_never_expires() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:  # pragma: no cover
+        raise AssertionError("no network calls expected in dry-run")
+
+    state = IngestState(jobs={"old": _old_remote("old")})
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        result = await run_sync(
+            client,
+            base_url="https://jobot.example",
+            secret="s3cret",
+            local_jobs=[_job("1")],
+            state=state,
+            now=NOW,
+            shard="1/2",
+            dry_run=True,
+            prune_days=None,
+        )
+    assert result.expired == 0
+    assert all("expire_ids" not in payload for payload in result.payloads)
+
+
+async def test_run_sync_blocks_expiry_for_sources_with_failed_boards_in_stats() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:  # pragma: no cover
+        raise AssertionError("no network calls expected in dry-run")
+
+    state = IngestState(
+        jobs={
+            "gh-old": _old_remote("gh-old", "greenhouse"),
+            "lv-old": _old_remote("lv-old", "lever"),
+        }
+    )
+    stats = [
+        {"key": "greenhouse:acme", "last_status": "error", "error": "boom"},
+        {"key": "lever:acme", "last_status": "ok"},
+    ]
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        result = await run_sync(
+            client,
+            base_url="https://jobot.example",
+            secret="s3cret",
+            local_jobs=[_job("1")],
+            state=state,
+            now=NOW,
+            sources=["greenhouse", "lever"],
+            source_stats=stats,
+            dry_run=True,
+            prune_days=None,
+        )
+    assert result.expired == 1
+    assert result.payloads[0].get("expire_ids") == ["lv-old"]
+
+
+def _budget_exc(message: str, *, status: int = 500, body: str = "") -> httpx.HTTPStatusError:
+    request = httpx.Request("POST", "https://jobot.example/api/ingest")
+    response = httpx.Response(status, request=request, text=body)
+    return httpx.HTTPStatusError(message, request=request, response=response)
+
+
+def test_is_write_budget_error_markers_are_tightened() -> None:
+    assert _is_write_budget_error(_budget_exc("ingest failed: limit exceeded")) is False
+    assert _is_write_budget_error(_budget_exc("ingest failed: internal error")) is False
+    assert _is_write_budget_error(_budget_exc("D1_ERROR: something broke")) is True
+    assert _is_write_budget_error(_budget_exc("too many writes")) is True
+    assert _is_write_budget_error(_budget_exc("daily limit reached")) is True
+    assert _is_write_budget_error(
+        _budget_exc("failed", body="quota exceeded (rows_written=9)")
+    ) is True
+
+
+async def test_post_ingest_honours_retry_after(monkeypatch) -> None:
+    sleeps: list[float] = []
+
+    async def fake_sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    monkeypatch.setattr(diff_sync.asyncio, "sleep", fake_sleep)
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        if len(calls) == 1:
+            return httpx.Response(503, text="busy", headers={"Retry-After": "2"})
+        return httpx.Response(200, json={"ok": True})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        result = await post_ingest(
+            client, base_url="https://jobot.example", secret="s", payload={"jobs": []}
+        )
+    assert result == {"ok": True}
+    assert len(calls) == 2
+    assert sleeps == [2.0]
+
+
+async def test_post_ingest_quota_error_short_circuits(monkeypatch) -> None:
+    async def fake_sleep(delay: float) -> None:  # pragma: no cover - must not be called
+        raise AssertionError(f"unexpected sleep {delay}")
+
+    monkeypatch.setattr(diff_sync.asyncio, "sleep", fake_sleep)
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(
+            500, text="D1_ERROR: daily write quota exceeded rows_written=100"
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(httpx.HTTPStatusError):
+            await post_ingest(
+                client, base_url="https://jobot.example", secret="s", payload={"jobs": []}
+            )
+    assert len(calls) == 1
+
+
+async def test_run_sync_write_budget_no_bisect_on_quota(monkeypatch) -> None:
+    async def fake_sleep(delay: float) -> None:
+        return None
+
+    monkeypatch.setattr(diff_sync.asyncio, "sleep", fake_sleep)
+    jobs = [_job(str(index)) for index in range(20)]
+    payload_sizes: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        payload_sizes.append(len(payload["jobs"]))
+        if payload["jobs"]:
+            return httpx.Response(
+                500, text="D1_ERROR: daily write quota exceeded rows_written=100"
+            )
+        return httpx.Response(200, json={"ok": True, "rows_written": 0})
+
+    stats = [{"key": "greenhouse:acme"}]
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        result = await run_sync(
+            client,
+            base_url="https://jobot.example",
+            secret="s3cret",
+            local_jobs=jobs,
+            state=IngestState(),
+            now=NOW,
+            chunk_size=50,
+            prune_days=None,
+            source_stats=stats,
+            run_summary={"duration_ms": 1},
+        )
+    # One failed 20-job attempt (no bisect into 10+10), then the summary flush.
+    assert payload_sizes == [20, 0]
+    assert result.budget_exhausted is True
+    assert result.deferred_jobs == 20
+
+
+async def test_expired_ids_resent_when_first_delivery_fails(monkeypatch) -> None:
+    async def fake_sleep(delay: float) -> None:
+        return None
+
+    monkeypatch.setattr(diff_sync.asyncio, "sleep", fake_sleep)
+    jobs = [_job("1"), _job("2"), _job("3")]
+    payloads: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        payloads.append(payload)
+        if payload["jobs"]:
+            return httpx.Response(
+                500, text="D1_ERROR: daily write quota exceeded rows_written=100"
+            )
+        return httpx.Response(200, json={"ok": True, "rows_written": 0})
+
+    state = IngestState(jobs={"old-expired": _old_remote("old-expired")})
+    stats = [{"key": "greenhouse:acme"}]
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        result = await run_sync(
+            client,
+            base_url="https://jobot.example",
+            secret="s3cret",
+            local_jobs=jobs,
+            state=state,
+            now=NOW,
+            chunk_size=2,
+            prune_days=None,
+            source_stats=stats,
+            run_summary={"duration_ms": 1},
+        )
+    assert result.budget_exhausted is True
+    assert result.deferred_jobs == 3
+    # The expiry was attached to the failed first batch, so it must be
+    # pending again in the final flush rather than marked sent.
+    assert payloads[0].get("expire_ids") == ["old-expired"]
+    assert payloads[-1]["jobs"] == []
+    assert payloads[-1].get("expire_ids") == ["old-expired"]
+
+
+async def test_expire_ids_chunked_into_batches_of_at_most_1000() -> None:
+    remote_jobs: dict[str, RemoteJobState] = {}
+    for index in range(2500):
+        job_id = f"old-{index:05d}"
+        remote_jobs[job_id] = _old_remote(job_id)
+    for index in range(17500):
+        job_id = f"recent-{index:05d}"
+        remote_jobs[job_id] = RemoteJobState(
+            id=job_id,
+            last_seen_at="2026-12-14T00:00:00Z",
+            source="greenhouse",
+        )
+
+    def handler(request: httpx.Request) -> httpx.Response:  # pragma: no cover
+        raise AssertionError("no network calls expected in dry-run")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        result = await run_sync(
+            client,
+            base_url="https://jobot.example",
+            secret="s3cret",
+            local_jobs=[_job("1")],
+            state=IngestState(jobs=remote_jobs),
+            now=NOW,
+            dry_run=True,
+            prune_days=None,
+        )
+    assert result.expired == 2500
+    chunk_sizes = [len(payload.get("expire_ids", [])) for payload in result.payloads]
+    assert chunk_sizes == [1000, 1000, 500]
+    flattened = [
+        job_id for payload in result.payloads for job_id in payload.get("expire_ids", [])
+    ]
+    assert flattened == sorted(flattened)
+    assert len(flattened) == 2500
+
+
+async def test_run_sync_preemptive_budget_check_skips_r2_for_deferred_batch() -> None:
+    jobs = [_job("1"), _job("2"), _job("3")]
+    uploads: list[int] = []
+    payload_sizes: list[int] = []
+
+    class _FakeUploader:
+        enabled = True
+
+        async def upload_jobs(self, client, batch):  # type: ignore[no-untyped-def]
+            uploads.append(len(batch))
+            return list(batch)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        payload_sizes.append(len(payload["jobs"]))
+        # 49 of 50 rows used by the first batch: the next batch (estimated
+        # 1 x 14 rows) no longer fits and must be deferred before R2 upload.
+        return httpx.Response(200, json={"ok": True, "rows_written": 49})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        result = await run_sync(
+            client,
+            base_url="https://jobot.example",
+            secret="s3cret",
+            local_jobs=jobs,
+            state=IngestState(),
+            now=NOW,
+            chunk_size=2,
+            max_rows_written=50,
+            prune_days=None,
+            r2_uploader=_FakeUploader(),  # type: ignore[arg-type]
+        )
+    assert uploads == [2]
+    assert payload_sizes == [2]
+    assert result.budget_exhausted is True
+    assert result.deferred_jobs == 1
+    assert result.inserted == 2
