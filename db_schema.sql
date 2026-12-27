@@ -45,7 +45,6 @@ CREATE INDEX IF NOT EXISTS idx_jobs_active_role_posted ON jobs (is_active, role_
 CREATE INDEX IF NOT EXISTS idx_jobs_active_region_posted ON jobs (is_active, region, posted_at DESC);
 CREATE INDEX IF NOT EXISTS idx_jobs_active_exp_posted ON jobs (is_active, experience_level, posted_at DESC);
 CREATE INDEX IF NOT EXISTS idx_jobs_source_active ON jobs (source, is_active);
-CREATE INDEX IF NOT EXISTS idx_jobs_active_source ON jobs (is_active, source);
 CREATE INDEX IF NOT EXISTS idx_jobs_last_seen ON jobs (is_active, last_seen_at);
 CREATE INDEX IF NOT EXISTS idx_jobs_active_first_seen ON jobs (is_active, first_seen_at DESC);
 CREATE INDEX IF NOT EXISTS idx_jobs_active_remote_first ON jobs (
