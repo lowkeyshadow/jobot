@@ -56,6 +56,57 @@ describe("ingestPayloadSchema", () => {
     expect(result.data.expire_ids).toEqual([]);
   });
 
+  it("accepts an optional facet_snapshot matching the JobFacets shape", () => {
+    const result = ingestPayloadSchema.safeParse({
+      facet_snapshot: {
+        totalActive: 3,
+        workModes: [{ value: "remote", count: 3 }],
+        roleCategories: [],
+        regions: [],
+        experienceLevels: [],
+        sources: [],
+        topTags: ["rust", "sqlite"],
+        tagCounts: { rust: 2, sqlite: 1 },
+      },
+    });
+    expect(result.success).toBe(true);
+  });
+
+  it("rejects facet_snapshot with oversized arrays or tagCounts", () => {
+    const base = {
+      totalActive: 0,
+      workModes: [],
+      roleCategories: [],
+      regions: [],
+      experienceLevels: [],
+      sources: [],
+      topTags: [],
+      tagCounts: {},
+    };
+    expect(
+      ingestPayloadSchema.safeParse({
+        facet_snapshot: { ...base, topTags: Array(101).fill("t") },
+      }).success,
+    ).toBe(false);
+    expect(
+      ingestPayloadSchema.safeParse({
+        facet_snapshot: {
+          ...base,
+          workModes: Array(101).fill({ value: "remote", count: 1 }),
+        },
+      }).success,
+    ).toBe(false);
+    const manyTags: Record<string, number> = {};
+    for (let i = 0; i < 1001; i += 1) {
+      manyTags[`t${i}`] = 1;
+    }
+    expect(
+      ingestPayloadSchema.safeParse({
+        facet_snapshot: { ...base, tagCounts: manyTags },
+      }).success,
+    ).toBe(false);
+  });
+
   it("normalizes tags to lowercase and removes duplicates", () => {
     const result = ingestPayloadSchema.safeParse({
       jobs: [{ ...validJob, tags: ["TypeScript", "typescript", "Rust"] }],

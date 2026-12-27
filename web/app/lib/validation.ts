@@ -197,12 +197,38 @@ export const ingestRunSchema = z.object({
   notes: z.string().max(2000).nullable().optional(),
 });
 
+const facetBucketEntrySchema = z.object({
+  value: z.string().min(1).max(64),
+  count: z.number().int().min(0),
+});
+const facetBucketSchema = z.array(facetBucketEntrySchema).max(100);
+const facetTopTagsSchema = z.array(z.string().trim().min(1).max(64)).max(100);
+const facetTagCountsSchema = z
+  .record(z.string(), z.number().int().min(0))
+  .refine((tagCounts) => Object.keys(tagCounts).length <= 1000, {
+    message: "tagCounts supports at most 1000 keys",
+  });
+
+export const facetSnapshotSchema = z.object({
+  totalActive: z.number().int().min(0),
+  workModes: facetBucketSchema,
+  roleCategories: facetBucketSchema,
+  regions: facetBucketSchema,
+  experienceLevels: facetBucketSchema,
+  sources: facetBucketSchema,
+  topTags: facetTopTagsSchema,
+  tagCounts: facetTagCountsSchema,
+});
+
+export type FacetSnapshot = z.infer<typeof facetSnapshotSchema>;
+
 export const ingestPayloadSchema = z.object({
   jobs: z.array(ingestJobSchema).max(500).default([]),
   expire_ids: z.array(z.string().min(1).max(64)).max(5000).default([]),
   source_stats: z.array(sourceStatSchema).max(200).default([]),
   prune_before: isoDateTime.optional(),
   run: ingestRunSchema.optional(),
+  facet_snapshot: facetSnapshotSchema.optional(),
 });
 
 export type IngestJob = z.infer<typeof ingestJobSchema>;
@@ -392,7 +418,7 @@ function parseFreshnessDays(value: string | null): FreshnessDays | undefined {
     : undefined;
 }
 
-function parseBooleanFlag(value: string | null): boolean {
+export function parseBooleanFlag(value: string | null): boolean {
   if (!value) {
     return false;
   }

@@ -106,9 +106,15 @@ export async function action({ request, context }: Route.ActionArgs) {
   try {
     const result = await applyIngestBatch(getDb(env.DB), parsed.data);
     const ctx = context.cloudflare.ctx;
-    ctx.waitUntil(
-      purgeEdgeCache(["/", "/api/jobs", "/api/job-description", "/api/facets"]),
-    );
+    if (
+      parsed.data.jobs.length > 0 ||
+      parsed.data.expire_ids.length > 0 ||
+      parsed.data.facet_snapshot
+    ) {
+      ctx.waitUntil(
+        purgeEdgeCache(["/", "/api/jobs", "/api/job-description", "/api/facets"]),
+      );
+    }
 
     return Response.json(
       { ok: true, ...result },

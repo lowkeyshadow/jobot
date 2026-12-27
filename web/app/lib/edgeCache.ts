@@ -1,4 +1,5 @@
 import { readCookie, SESSION_COOKIE } from "./google-oauth";
+import { parseBooleanFlag } from "./validation";
 
 export const EDGE_CACHE_CONTROL =
   "public, max-age=60, s-maxage=600, stale-while-revalidate=1800";
@@ -48,7 +49,7 @@ export function isEdgeCacheableRequest(request: Request): boolean {
   }
   const params = url.searchParams;
   if (
-    params.get("interests") === "1" ||
+    parseBooleanFlag(params.get("interests")) ||
     params.get("auth_error") ||
     params.get("account_deleted")
   ) {

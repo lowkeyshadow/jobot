@@ -1214,7 +1214,7 @@ async function computeLiveJobFacets(db: Database): Promise<JobFacets> {
       })
       .from(jobs)
       .where(and(eq(jobs.isActive, true), sql`${jobs.tagsText} != ''`))
-      .limit(25000),
+      .limit(5000),
   ]);
 
   const tagCounts = new Map<string, number>();
@@ -1268,26 +1268,33 @@ function isJobFacets(value: unknown): value is JobFacets {
   );
 }
 
+export async function saveFacetSnapshot(
+  db: Database,
+  facets: JobFacets,
+  updatedAt: string,
+): Promise<void> {
+  await db
+    .insert(facetSnapshots)
+    .values({
+      id: 1,
+      snapshotJson: JSON.stringify(facets),
+      updatedAt,
+    })
+    .onConflictDoUpdate({
+      target: facetSnapshots.id,
+      set: {
+        snapshotJson: sql`excluded.snapshot_json`,
+        updatedAt: sql`excluded.updated_at`,
+      },
+    });
+}
+
 export async function refreshFacetSnapshot(
   db: Database,
 ): Promise<JobFacets | null> {
   try {
     const facets = await computeLiveJobFacets(db);
-    const updatedAt = new Date().toISOString();
-    await db
-      .insert(facetSnapshots)
-      .values({
-        id: 1,
-        snapshotJson: JSON.stringify(facets),
-        updatedAt,
-      })
-      .onConflictDoUpdate({
-        target: facetSnapshots.id,
-        set: {
-          snapshotJson: sql`excluded.snapshot_json`,
-          updatedAt: sql`excluded.updated_at`,
-        },
-      });
+    await saveFacetSnapshot(db, facets, new Date().toISOString());
     return facets;
   } catch {
     return null;
@@ -1796,7 +1803,9 @@ export async function applyIngestBatch(
     }
   }
 
-  if (payload.jobs.length > 0 || payload.expire_ids.length > 0) {
+  if (payload.facet_snapshot) {
+    await saveFacetSnapshot(db, payload.facet_snapshot, appliedAt);
+  } else if (payload.run) {
     await refreshFacetSnapshot(db);
   }
 

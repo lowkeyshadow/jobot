@@ -15,6 +15,7 @@ const MIGRATION_PATHS = [
   "0010_intelligence_foundation.sql",
   "0011_skill_proficiency_and_learning.sql",
   "0012_perf_snapshots_and_geo_salary.sql",
+  "0013_active_source_index.sql",
 ].map((name) =>
   fileURLToPath(new URL(`../../migrations/${name}`, import.meta.url)),
 );

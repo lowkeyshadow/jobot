@@ -789,7 +789,90 @@ describe("D1 row-read optimizations", () => {
     expect(recovered.totalActive).toBe(1);
   });
 
-  it("applyIngestBatch populates geo_scope/salary_usd_max and refreshes facet_snapshots only on mutations", async () => {
+  it("applyIngestBatch with jobs only does not refresh facet_snapshots", async () => {
+    insertSimpleJob("job-nosnap-1");
+    const db = getDb(env.DB);
+
+    await applyIngestBatch(
+      db,
+      ingestPayloadSchema.parse({
+        jobs: [
+          {
+            id: "job-nosnap-2",
+            content_hash: "hash-nosnap-2",
+            source: "greenhouse",
+            company: "Acme",
+            title: "Backend Engineer",
+            apply_url: "https://example.com/apply/nosnap-2",
+            posted_at: "2026-12-01T00:00:00.000Z",
+            first_seen_at: "2026-12-01T00:00:00.000Z",
+            last_seen_at: "2026-12-01T00:00:00.000Z",
+          },
+        ],
+      }),
+    );
+
+    const countRow = mock.raw
+      .prepare("SELECT COUNT(*) AS n FROM facet_snapshots")
+      .get() as { n: number };
+    expect(countRow.n).toBe(0);
+  });
+
+  it("applyIngestBatch with facet_snapshot writes it directly without scanning jobs", async () => {
+    insertSimpleJob("job-fsnap-1");
+    const db = getDb(env.DB);
+
+    const facetSnapshot = {
+      totalActive: 7,
+      workModes: [{ value: "remote", count: 7 }],
+      roleCategories: [],
+      regions: [],
+      experienceLevels: [],
+      sources: [],
+      topTags: ["rust"],
+      tagCounts: { rust: 7 },
+    };
+
+    await applyIngestBatch(
+      db,
+      ingestPayloadSchema.parse({ facet_snapshot: facetSnapshot }),
+    );
+
+    const row = mock.raw
+      .prepare("SELECT snapshot_json, updated_at FROM facet_snapshots WHERE id = 1")
+      .get() as { snapshot_json: string; updated_at: string };
+    expect(row.updated_at).toBeTruthy();
+    expect(JSON.parse(row.snapshot_json)).toEqual(facetSnapshot);
+
+    // No live facet aggregation (GROUP BY / tags_text scans) should have run.
+    const groupByQueries = mock.preparedSqls.filter((sql) =>
+      /group by/i.test(sql),
+    );
+    expect(groupByQueries).toHaveLength(0);
+  });
+
+  it("applyIngestBatch with run and no facet_snapshot refreshes once via end-of-run fallback", async () => {
+    insertSimpleJob("job-runsnap-1");
+    const db = getDb(env.DB);
+
+    const before = mock.prepareCount();
+    await applyIngestBatch(
+      db,
+      ingestPayloadSchema.parse({
+        run: { started_at: "2026-12-01T00:00:00.000Z" },
+      }),
+    );
+    // run insert (1) + snapshot upsert (1) + 6 live facet queries
+    expect(mock.prepareCount() - before).toBe(8);
+
+    const row = mock.raw
+      .prepare("SELECT snapshot_json FROM facet_snapshots WHERE id = 1")
+      .get() as { snapshot_json: string };
+    const facets = JSON.parse(row.snapshot_json) as { totalActive: number };
+    expect(facets.totalActive).toBe(1);
+  });
+
+  it("applyIngestBatch populates geo_scope/salary_usd_max and does not refresh facet_snapshots for jobs-only payloads", async () => {
     const db = getDb(env.DB);
 
     const payload = ingestPayloadSchema.parse({
@@ -846,9 +929,11 @@ describe("D1 row-read optimizations", () => {
       { id: "perf-geo-2", geo_scope: "remote_us_only", salary_usd_max: 97_200 },
     ]);
 
+    // No snapshot row exists, so getJobFacets falls back to live facets
+    // (1 snapshot read + 6 live queries).
     const beforeRead = mock.prepareCount();
     const facets = await getJobFacets(db);
-    expect(mock.prepareCount() - beforeRead).toBe(1);
+    expect(mock.prepareCount() - beforeRead).toBe(7);
     expect(facets.totalActive).toBe(2);
     expect(facets.topTags).toEqual(["rust", "sqlite"]);
 
@@ -896,22 +981,17 @@ describe("D1 row-read optimizations", () => {
     expect(indiaPage.jobs.map((job) => job.id)).not.toContain("perf-geo-2");
     expect(indiaPage.jobs.map((job) => job.id)).toContain("perf-geo-1");
 
-    // Zero-mutation ingest skips snapshot refresh so snapshot remains stale at totalActive=2.
-    const beforeZeroMutation = mock.raw
-      .prepare("SELECT updated_at FROM facet_snapshots WHERE id = 1")
-      .get() as { updated_at: string };
+    // Zero-mutation ingest (no jobs, expire_ids, run, facet_snapshot) does not create a snapshot row.
     await applyIngestBatch(
       db,
       ingestPayloadSchema.parse({ jobs: [], expire_ids: [] }),
     );
-    const unchangedSnapshot = await getJobFacets(db);
-    expect(unchangedSnapshot.totalActive).toBe(2);
-    const afterZeroMutation = mock.raw
-      .prepare("SELECT updated_at FROM facet_snapshots WHERE id = 1")
-      .get() as { updated_at: string };
-    expect(afterZeroMutation.updated_at).toBe(beforeZeroMutation.updated_at);
+    const zeroMutationCount = mock.raw
+      .prepare("SELECT COUNT(*) AS n FROM facet_snapshots")
+      .get() as { n: number };
+    expect(zeroMutationCount.n).toBe(0);
 
-    // Expiring jobs refreshes snapshot (3 active -> 1 active).
+    // Expiring jobs without a run still does not create a snapshot row.
     await applyIngestBatch(
       db,
       ingestPayloadSchema.parse({
@@ -919,7 +999,23 @@ describe("D1 row-read optimizations", () => {
         expire_ids: ["perf-geo-2", "perf-legacy-sal"],
       }),
     );
+    const expireCount = mock.raw
+      .prepare("SELECT COUNT(*) AS n FROM facet_snapshots")
+      .get() as { n: number };
+    expect(expireCount.n).toBe(0);
+
+    // Expiring jobs with a run triggers the end-of-run fallback refresh.
+    await applyIngestBatch(
+      db,
+      ingestPayloadSchema.parse({
+        jobs: [],
+        expire_ids: ["perf-geo-2", "perf-legacy-sal"],
+        run: { started_at: "2026-12-01T00:00:00.000Z" },
+      }),
+    );
+    const beforeSnapshotRead = mock.prepareCount();
     const updatedSnapshot = await getJobFacets(db);
+    expect(mock.prepareCount() - beforeSnapshotRead).toBe(1);
     expect(updatedSnapshot.totalActive).toBe(1);
   });
 });

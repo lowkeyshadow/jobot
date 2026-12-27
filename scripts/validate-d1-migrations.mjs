@@ -67,6 +67,7 @@ const REQUIRED_INDEXES = [
   "idx_job_feedback_user",
   "idx_jobs_active_geo_posted",
   "idx_jobs_active_salary_usd",
+  "idx_jobs_active_source",
 ];
 
 const errors = [];

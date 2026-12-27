@@ -87,6 +87,15 @@ describe("edgeCache helpers", () => {
     );
   });
 
+  it("rejects interests=true, yes, on, and case-insensitive/trimmed variants as non-cacheable", () => {
+    expect(isEdgeCacheableRequest(request("https://jobot.example/api/jobs?interests=true"))).toBe(false);
+    expect(isEdgeCacheableRequest(request("https://jobot.example/api/jobs?interests=yes"))).toBe(false);
+    expect(isEdgeCacheableRequest(request("https://jobot.example/api/jobs?interests=on"))).toBe(false);
+    expect(isEdgeCacheableRequest(request("https://jobot.example/api/jobs?interests=%20YES"))).toBe(false);
+    expect(isEdgeCacheableRequest(request("https://jobot.example/api/jobs?interests=0"))).toBe(true);
+    expect(isEdgeCacheableRequest(request("https://jobot.example/api/jobs?interests=false"))).toBe(true);
+  });
+
   it("is a no-op when caches is undefined", async () => {
     const req = request("https://jobot.example/api/jobs");
     expect(await matchEdgeCache(req)).toBeUndefined();
