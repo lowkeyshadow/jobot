@@ -5,10 +5,6 @@
       "token": "1x"
     },
     {
-      "label": "Helsing",
-      "token": "282fac21-5bf2-4821-b2e2-c3b80daa375d"
-    },
-    {
       "label": "42dot",
       "token": "42dot"
     },
@@ -19,6 +15,10 @@
     {
       "label": "Abaka AI",
       "token": "abaka.ai"
+    },
+    {
+      "label": "Abridge",
+      "token": "abridge"
     },
     {
       "label": "Abundant",
@@ -69,8 +69,8 @@
       "token": "allen-control-systems"
     },
     {
-      "label": "Ambral",
-      "token": "ambral"
+      "label": "Alterra Labs",
+      "token": "alterra-labs"
     },
     {
       "label": "The American Housing Corporation",
@@ -111,6 +111,10 @@
     {
       "label": "Apolink",
       "token": "apolink"
+    },
+    {
+      "label": "Apollo",
+      "token": "apollo"
     },
     {
       "label": "Applied Intuition",
@@ -241,6 +245,10 @@
       "token": "bild-ai"
     },
     {
+      "label": "BillionToOne",
+      "token": "billiontoone"
+    },
+    {
       "label": "Blacksmith",
       "token": "blacksmith"
     },
@@ -281,8 +289,16 @@
       "token": "build-ai"
     },
     {
+      "label": "CaptivateIQ",
+      "token": "captivateiq"
+    },
+    {
       "label": "Capy",
       "token": "capy"
+    },
+    {
+      "label": "Cardboard",
+      "token": "cardboard"
     },
     {
       "label": "Mural",
@@ -291,6 +307,10 @@
     {
       "label": "Casca",
       "token": "casca"
+    },
+    {
+      "label": "Centerfield",
+      "token": "centerfield"
     },
     {
       "label": "Cerebras",
@@ -321,12 +341,24 @@
       "token": "circleback"
     },
     {
+      "label": "CircuitHub",
+      "token": "circuithub"
+    },
+    {
       "label": "ClaimSorted",
       "token": "claimsorted"
     },
     {
       "label": "Clarion",
       "token": "clarion"
+    },
+    {
+      "label": "ClassDojo",
+      "token": "classdojo"
+    },
+    {
+      "label": "Clipboard",
+      "token": "clipboard"
     },
     {
       "label": "Collaborative Robotics",
@@ -351,6 +383,10 @@
     {
       "label": "Cogent Security",
       "token": "cogent-security"
+    },
+    {
+      "label": "CoinTracker",
+      "token": "cointracker"
     },
     {
       "label": "Collinear AI",
@@ -401,6 +437,10 @@
       "token": "conveo"
     },
     {
+      "label": "Cosmic Robotics",
+      "token": "cosmic-robotics"
+    },
+    {
       "label": "CoW DAO",
       "token": "cow-dao"
     },
@@ -445,6 +485,10 @@
       "token": "dedalus-labs"
     },
     {
+      "label": "Deepgram",
+      "token": "deepgram"
+    },
+    {
       "label": "The Design Rules Company",
       "token": "designrulesco"
     },
@@ -455,6 +499,10 @@
     {
       "label": "dili",
       "token": "dili"
+    },
+    {
+      "label": "Dispatch",
+      "token": "dispatch"
     },
     {
       "label": "Dodo",
@@ -471,6 +519,14 @@
     {
       "label": "Dryft",
       "token": "dryft"
+    },
+    {
+      "label": "Duffel",
+      "token": "duffel"
+    },
+    {
+      "label": "Dulo",
+      "token": "dulo-technologies"
     },
     {
       "label": "Dyna Robotics",
@@ -561,6 +617,10 @@
       "token": "fellowai"
     },
     {
+      "label": "Fernstone",
+      "token": "fernstone"
+    },
+    {
       "label": "Finni Health",
       "token": "finni-health"
     },
@@ -575,6 +635,10 @@
     {
       "label": "FirstWork",
       "token": "firstwork"
+    },
+    {
+      "label": "Flagright",
+      "token": "flagright.com"
     },
     {
       "label": "Fleek",
@@ -705,6 +769,10 @@
       "token": "gritt"
     },
     {
+      "label": "GUILD",
+      "token": "guild"
+    },
+    {
       "label": "Hadrian",
       "token": "hadrian-automation"
     },
@@ -725,11 +793,15 @@
       "token": "havocai"
     },
     {
+      "label": "HCompany",
+      "token": "hcompany"
+    },
+    {
       "label": "Healthtech 1",
       "token": "healthtech-1"
     },
     {
-      "label": "Hedge Specialty",
+      "label": "Hedge",
       "token": "hedge"
     },
     {
@@ -785,6 +857,10 @@
       "token": "humaans"
     },
     {
+      "label": "Human Computer Lab",
+      "token": "human-computer-lab"
+    },
+    {
       "label": "Humanoid",
       "token": "humanoid"
     },
@@ -809,10 +885,6 @@
       "token": "ibotta"
     },
     {
-      "label": "Icon",
-      "token": "icon"
-    },
-    {
       "label": "Idler",
       "token": "idler"
     },
@@ -825,12 +897,12 @@
       "token": "inferact"
     },
     {
-      "label": "Infinite",
-      "token": "infinite"
-    },
-    {
       "label": "Infisical",
       "token": "infisical"
+    },
+    {
+      "label": "InfluxData",
+      "token": "influxdata"
     },
     {
       "label": "Inkeep",
@@ -851,6 +923,10 @@
     {
       "label": "Invopop",
       "token": "invopop"
+    },
+    {
+      "label": "Ironsite",
+      "token": "ironsite"
     },
     {
       "label": "Isembard",
@@ -1001,6 +1077,10 @@
       "token": "madhive"
     },
     {
+      "label": "Magic",
+      "token": "magic"
+    },
+    {
       "label": "Makai Labs",
       "token": "makai-labs"
     },
@@ -1019,6 +1099,10 @@
     {
       "label": "Maxinsights",
       "token": "maxinsights"
+    },
+    {
+      "label": "Mednet",
+      "token": "mednet"
     },
     {
       "label": "Meow",
@@ -1095,6 +1179,10 @@
     {
       "label": "Multiply",
       "token": "multiplyai"
+    },
+    {
+      "label": "Mutiny",
+      "token": "mutiny"
     },
     {
       "label": "Nango",
@@ -1197,6 +1285,10 @@
       "token": "ollama"
     },
     {
+      "label": "OneChronos",
+      "token": "onechronos"
+    },
+    {
       "label": "Oneleet",
       "token": "oneleet"
     },
@@ -1241,6 +1333,18 @@
       "token": "outset"
     },
     {
+      "label": "Overview Energy",
+      "token": "overviewenergy"
+    },
+    {
+      "label": "Padlet",
+      "token": "padlet"
+    },
+    {
+      "label": "Palisade Research",
+      "token": "palisade-research"
+    },
+    {
       "label": "Pangram Labs",
       "token": "pangramlabs"
     },
@@ -1261,6 +1365,10 @@
       "token": "parambil"
     },
     {
+      "label": "Parameter",
+      "token": "parameter"
+    },
+    {
       "label": "Parasail",
       "token": "parasail"
     },
@@ -1271,6 +1379,10 @@
     {
       "label": "Pasito",
       "token": "pasito"
+    },
+    {
+      "label": "Pax Historia",
+      "token": "pax-historia"
     },
     {
       "label": "People Culture Talent",
@@ -1345,6 +1457,10 @@
       "token": "pointone"
     },
     {
+      "label": "Polymath",
+      "token": "polymath"
+    },
+    {
       "label": "Posh",
       "token": "posh"
     },
@@ -1363,6 +1479,10 @@
     {
       "label": "Prelim",
       "token": "prelim"
+    },
+    {
+      "label": "Primordiant",
+      "token": "primordiant"
     },
     {
       "label": "Prosper",
@@ -1405,6 +1525,10 @@
       "token": "quora"
     },
     {
+      "label": "RADAR",
+      "token": "radar"
+    },
+    {
       "label": "Radical Health",
       "token": "radical-health"
     },
@@ -1419,6 +1543,10 @@
     {
       "label": "Range",
       "token": "range"
+    },
+    {
+      "label": "Reach",
+      "token": "reach"
     },
     {
       "label": "Reacher",
@@ -1489,6 +1617,10 @@
       "token": "retell-ai"
     },
     {
+      "label": "RevenueCat",
+      "token": "revenuecat"
+    },
+    {
       "label": "Revise Robotics",
       "token": "reviserobotics"
     },
@@ -1505,7 +1637,7 @@
       "token": "rilla"
     },
     {
-      "label": "Rivet",
+      "label": "Rivet Industries",
       "token": "rivet"
     },
     {
@@ -1573,6 +1705,10 @@
       "token": "sieve"
     },
     {
+      "label": "Sift",
+      "token": "sift"
+    },
+    {
       "label": "Silna Health",
       "token": "silnahealth.com"
     },
@@ -1593,6 +1729,10 @@
       "token": "slope"
     },
     {
+      "label": "SnapMagic",
+      "token": "snapmagic"
+    },
+    {
       "label": "Snowflake",
       "token": "snowflake"
     },
@@ -1609,6 +1749,10 @@
       "token": "solidroad"
     },
     {
+      "label": "Sophos",
+      "token": "sophos"
+    },
+    {
       "label": "Spacial AI",
       "token": "spacial"
     },
@@ -1617,8 +1761,16 @@
       "token": "spade"
     },
     {
+      "label": "SPAICE Technology",
+      "token": "spaice-tech"
+    },
+    {
       "label": "SpAItial",
       "token": "spaitial"
+    },
+    {
+      "label": "Speak",
+      "token": "speak"
     },
     {
       "label": "Spear AI",
@@ -1737,6 +1889,10 @@
       "token": "tennr"
     },
     {
+      "label": "Tenor",
+      "token": "tenor"
+    },
+    {
       "label": "Terminal",
       "token": "terminal"
     },
@@ -1797,6 +1953,10 @@
       "token": "turion-space"
     },
     {
+      "label": "Tutor Intelligence",
+      "token": "tutor-intelligence"
+    },
+    {
       "label": "Twenty",
       "token": "twenty"
     },
@@ -1811,6 +1971,10 @@
     {
       "label": "Unlimited",
       "token": "unlimitedindustries"
+    },
+    {
+      "label": "UpCodes",
+      "token": "upcodes"
     },
     {
       "label": "Usul",
@@ -1843,6 +2007,10 @@
     {
       "label": "Verne Robotics",
       "token": "verne"
+    },
+    {
+      "label": "Vetcove",
+      "token": "vetcove"
     },
     {
       "label": "Vital Lyfe",
@@ -1885,8 +2053,16 @@
       "token": "wayve"
     },
     {
+      "label": "Weave",
+      "token": "weave"
+    },
+    {
       "label": "WebAI",
       "token": "webai"
+    },
+    {
+      "label": "Webflow",
+      "token": "webflow"
     },
     {
       "label": "Winklevoss Capital",
@@ -1909,7 +2085,11 @@
       "token": "yotta"
     },
     {
-      "label": "Zeit AI",
+      "label": "Zapier",
+      "token": "zapier"
+    },
+    {
+      "label": "Zeit AI (YC S24)",
       "token": "zeit-ai"
     },
     {
@@ -1923,16 +2103,16 @@
   ],
   "greenhouse": [
     {
-      "label": "Davidson Kempner",
-      "token": "5364856uhdfnvbkldfnbhrpkdfgbdvtyhro"
-    },
-    {
       "label": "Absolics",
       "token": "absolicsinc"
     },
     {
       "label": "Accenture",
       "token": "accenturefederalservices"
+    },
+    {
+      "label": "AccuWeather",
+      "token": "accuweather"
     },
     {
       "label": "Addepar",
@@ -1961,6 +2141,10 @@
     {
       "label": "Albedo",
       "token": "albedo"
+    },
+    {
+      "label": "Algolia",
+      "token": "algolia"
     },
     {
       "label": "Ambiq",
@@ -1997,6 +2181,10 @@
     {
       "label": "Artefact",
       "token": "artefact"
+    },
+    {
+      "label": "AssemblyAI",
+      "token": "assemblyai"
     },
     {
       "label": "Astera Labs",
@@ -2051,6 +2239,10 @@
       "token": "axle"
     },
     {
+      "label": "Axon",
+      "token": "axontalentcommunity"
+    },
+    {
       "label": "AXQ Capital",
       "token": "axq"
     },
@@ -2083,8 +2275,16 @@
       "token": "bgeinccampus"
     },
     {
+      "label": "BillionToOne",
+      "token": "billiontoone"
+    },
+    {
       "label": "Biohub",
       "token": "biohub"
+    },
+    {
+      "label": "Bitmovin",
+      "token": "bitmovin"
     },
     {
       "label": "Blenheim Chalcot",
@@ -2135,12 +2335,24 @@
       "token": "charterup"
     },
     {
+      "label": "Checkr",
+      "token": "checkr"
+    },
+    {
       "label": "Chicago Trading Company",
       "token": "chicagotradingcampus"
     },
     {
+      "label": "Civitech",
+      "token": "civitech"
+    },
+    {
       "label": "Anthropic",
       "token": "claudecorps"
+    },
+    {
+      "label": "CLEAR",
+      "token": "clear"
     },
     {
       "label": "Major League Baseball",
@@ -2149,6 +2361,10 @@
     {
       "label": "Coast",
       "token": "coast"
+    },
+    {
+      "label": "Cognitiv",
+      "token": "cognitiv"
     },
     {
       "label": "Compeer Financial",
@@ -2173,6 +2389,10 @@
     {
       "label": "Chicago Trading Company",
       "token": "ctccampusboard"
+    },
+    {
+      "label": "CYLNDR Studios",
+      "token": "cylndrstudios"
     },
     {
       "label": "Datacor",
@@ -2243,6 +2463,10 @@
       "token": "dvtrading"
     },
     {
+      "label": "Echo Neurotechnologies",
+      "token": "echo"
+    },
+    {
       "label": "Echodyne",
       "token": "echodyneinternships"
     },
@@ -2251,12 +2475,28 @@
       "token": "ecjobb"
     },
     {
+      "label": "E-gineering",
+      "token": "eginterns"
+    },
+    {
+      "label": "Element Biosciences",
+      "token": "elementbiosciences"
+    },
+    {
       "label": "Maven Securities",
       "token": "emergingtalent"
     },
     {
       "label": "Energy Solutions",
       "token": "energysolutionsinternships"
+    },
+    {
+      "label": "ENFOS",
+      "token": "enfos"
+    },
+    {
+      "label": "Engelhart",
+      "token": "engelhart"
     },
     {
       "label": "Enova",
@@ -2275,12 +2515,20 @@
       "token": "eunetworks"
     },
     {
+      "label": "Everlaw",
+      "token": "everlaw"
+    },
+    {
       "label": "Evio",
       "token": "evio"
     },
     {
       "label": "Evolver",
       "token": "evolver"
+    },
+    {
+      "label": "Faire",
+      "token": "faire"
     },
     {
       "label": "Fanatics",
@@ -2299,6 +2547,10 @@
       "token": "fccincinnati"
     },
     {
+      "label": "FedWriters",
+      "token": "fedwritersinc"
+    },
+    {
       "label": "Figure",
       "token": "figureai"
     },
@@ -2313,6 +2565,10 @@
     {
       "label": "Flex",
       "token": "flex"
+    },
+    {
+      "label": "Flexport",
+      "token": "flexport"
     },
     {
       "label": "Flow Traders",
@@ -2375,6 +2631,10 @@
       "token": "gingerlabsinc"
     },
     {
+      "label": "GiveCampus",
+      "token": "givecampus"
+    },
+    {
       "label": "GoFundMe",
       "token": "gofundme"
     },
@@ -2409,6 +2669,14 @@
     {
       "label": "GSA Capital",
       "token": "gsacapital"
+    },
+    {
+      "label": "GUILD",
+      "token": "guild"
+    },
+    {
+      "label": "Gusto",
+      "token": "gusto"
     },
     {
       "label": "Harbinger Motors",
@@ -2459,6 +2727,10 @@
       "token": "icapitalnetwork"
     },
     {
+      "label": "Icarus",
+      "token": "icarus"
+    },
+    {
       "label": "ICONIQ Capital",
       "token": "iconiqhandshake"
     },
@@ -2469,6 +2741,10 @@
     {
       "label": "ID.me",
       "token": "idmeuniversityrecruiting"
+    },
+    {
+      "label": "iManage",
+      "token": "imanage"
     },
     {
       "label": "Imbue",
@@ -2487,8 +2763,16 @@
       "token": "innodatainc"
     },
     {
+      "label": "Instacart",
+      "token": "instacart"
+    },
+    {
       "label": "InstaLILY",
       "token": "instalilyai"
+    },
+    {
+      "label": "Instawork",
+      "token": "instawork"
     },
     {
       "label": "Instead",
@@ -2571,6 +2855,14 @@
       "token": "langanengineeringandenvironmentalservicesllc"
     },
     {
+      "label": "Lattice",
+      "token": "lattice"
+    },
+    {
+      "label": "Legalist",
+      "token": "legalist"
+    },
+    {
       "label": "Legend Biotech",
       "token": "legendcareers"
     },
@@ -2585,6 +2877,10 @@
     {
       "label": "Lila Sciences",
       "token": "lilasciences"
+    },
+    {
+      "label": "Lob",
+      "token": "lob"
     },
     {
       "label": "Lovelytics",
@@ -2683,6 +2979,10 @@
       "token": "nimblerobotics"
     },
     {
+      "label": "Nova Biomedical",
+      "token": "novabiomedical"
+    },
+    {
       "label": "Nuance Labs",
       "token": "nuancelabs"
     },
@@ -2693,6 +2993,10 @@
     {
       "label": "New York ISO",
       "token": "nyisointernships"
+    },
+    {
+      "label": "OceanX",
+      "token": "oceanx"
     },
     {
       "label": "Octaura",
@@ -2717,6 +3021,10 @@
     {
       "label": "OpenTable",
       "token": "opentable"
+    },
+    {
+      "label": "OpenWork",
+      "token": "openwork"
     },
     {
       "label": "Orbis Operations",
@@ -2755,6 +3063,10 @@
       "token": "pdtpartners"
     },
     {
+      "label": "Pelago",
+      "token": "pelago"
+    },
+    {
       "label": "Pendar Technologies",
       "token": "pendartechnologies"
     },
@@ -2765,6 +3077,14 @@
     {
       "label": "Phaidra",
       "token": "phaidra"
+    },
+    {
+      "label": "Phoenix Contact",
+      "token": "phoenixcontact"
+    },
+    {
+      "label": "PicnicAI",
+      "token": "picnicai"
     },
     {
       "label": "Planet Labs",
@@ -2781,6 +3101,14 @@
     {
       "label": "Point72",
       "token": "point72"
+    },
+    {
+      "label": "Preload",
+      "token": "preload"
+    },
+    {
+      "label": "Prodigal",
+      "token": "prodigal"
     },
     {
       "label": "Prophet",
@@ -2809,6 +3137,14 @@
     {
       "label": "QuEra Computing",
       "token": "queracomputinginc"
+    },
+    {
+      "label": "Qventus",
+      "token": "qventus"
+    },
+    {
+      "label": "RADAR",
+      "token": "radar"
     },
     {
       "label": "Recidiviz",
@@ -2847,10 +3183,6 @@
       "token": "rotheramarketsllc"
     },
     {
-      "label": "Rothesay",
-      "token": "rothesaygraduates"
-    },
-    {
       "label": "Rugged Robotics",
       "token": "ruggedrobotics"
     },
@@ -2873,6 +3205,10 @@
     {
       "label": "Self Financial",
       "token": "selffinancial"
+    },
+    {
+      "label": "Sendbird",
+      "token": "sendbird"
     },
     {
       "label": "SESCO",
@@ -2983,8 +3319,16 @@
       "token": "summer2027"
     },
     {
+      "label": "Endeavour",
+      "token": "summer_intern_program"
+    },
+    {
       "label": "SuperApp",
       "token": "superapp"
+    },
+    {
+      "label": "Swayable",
+      "token": "swayable"
     },
     {
       "label": "Synack",
@@ -2999,12 +3343,24 @@
       "token": "systemstechnologyresearch"
     },
     {
+      "label": "Take Two",
+      "token": "t2earlycareers"
+    },
+    {
       "label": "Tactile Medical",
       "token": "tactilemedical"
     },
     {
       "label": "Tanium",
       "token": "tanium"
+    },
+    {
+      "label": "Tapestry",
+      "token": "tapestryenergy"
+    },
+    {
+      "label": "Tempo",
+      "token": "tempo"
     },
     {
       "label": "Tenstorrent",
@@ -3069,6 +3425,10 @@
     {
       "label": "Ultima Genomics",
       "token": "ultimagenomics"
+    },
+    {
+      "label": "UMRF Ventures Website",
+      "token": "umrfventures"
     },
     {
       "label": "Noble Machines",
@@ -3153,6 +3513,10 @@
     {
       "label": "Xantium",
       "token": "xantium"
+    },
+    {
+      "label": "Xendit",
+      "token": "xendit"
     },
     {
       "label": "Xometry",
@@ -3247,6 +3611,10 @@
     {
       "label": "Commonwealth Fusion Systems",
       "token": "cfsenergy"
+    },
+    {
+      "label": "CLO Virtual Fashion",
+      "token": "clovirtualfashion"
     },
     {
       "label": "Crest Industries",
@@ -3385,6 +3753,10 @@
       "token": "jupiterintel"
     },
     {
+      "label": "Kepler Communications",
+      "token": "kepler"
+    },
+    {
       "label": "Kitware",
       "token": "kitware"
     },
@@ -3405,12 +3777,20 @@
       "token": "make-rain"
     },
     {
+      "label": "Mashgin",
+      "token": "mashgin"
+    },
+    {
       "label": "Tinder",
       "token": "matchgroup"
     },
     {
       "label": "Mendix",
       "token": "mendix"
+    },
+    {
+      "label": "Mindy Support",
+      "token": "mindy"
     },
     {
       "label": "Mirego",
@@ -3423,6 +3803,10 @@
     {
       "label": "Mytos",
       "token": "mytos"
+    },
+    {
+      "label": "Netomi",
+      "token": "netomi"
     },
     {
       "label": "Newton",
@@ -3449,6 +3833,14 @@
       "token": "pattern"
     },
     {
+      "label": "Penta Group",
+      "token": "pentagrp"
+    },
+    {
+      "label": "People.ai",
+      "token": "people-ai"
+    },
+    {
       "label": "Perr&Knight",
       "token": "perrknight"
     },
@@ -3471,6 +3863,10 @@
     {
       "label": "Prosper",
       "token": "prosper"
+    },
+    {
+      "label": "Quartzy",
+      "token": "quartzy"
     },
     {
       "label": "Quest Analytics",
@@ -3529,6 +3925,10 @@
       "token": "sonatype"
     },
     {
+      "label": "SportsMed Physical Therapy",
+      "token": "spineandsportsmed"
+    },
+    {
       "label": "SteerBridge",
       "token": "steerbridge"
     },
@@ -3561,6 +3961,14 @@
       "token": "thea.energy"
     },
     {
+      "label": "Thunkable",
+      "token": "thunkable"
+    },
+    {
+      "label": "Tovala",
+      "token": "tovala"
+    },
+    {
       "label": "Toyota Research Institute",
       "token": "tri"
     },
@@ -3583,6 +3991,10 @@
     {
       "label": "Veeva Systems",
       "token": "veeva"
+    },
+    {
+      "label": "VergeSense",
+      "token": "vergesense"
     },
     {
       "label": "Veris Insights",
@@ -3647,8 +4059,20 @@
       "token": "huaweicanada"
     },
     {
+      "label": "Nimble",
+      "token": "nimble"
+    },
+    {
       "label": "Pugpig",
       "token": "pugpig"
+    },
+    {
+      "label": "SOUNDBOKS",
+      "token": "soundboks"
+    },
+    {
+      "label": "Trackman",
+      "token": "trackman"
     }
   ],
   "rippling": [
@@ -3697,12 +4121,32 @@
       "token": "careers-at-disco"
     },
     {
+      "label": "Citylogix",
+      "token": "citylogix"
+    },
+    {
+      "label": "CodeHS",
+      "token": "codehs"
+    },
+    {
       "label": "Computational Physics",
       "token": "cpi"
     },
     {
+      "label": "Culper Technology",
+      "token": "culpertechnology"
+    },
+    {
       "label": "Cyngyn",
       "token": "cyngn"
+    },
+    {
+      "label": "Decision Technologies",
+      "token": "decision-technologies-inc"
+    },
+    {
+      "label": "Dedicated Computing",
+      "token": "dedicated-computing-llc"
     },
     {
       "label": "Dynamo AI",
@@ -3727,6 +4171,10 @@
     {
       "label": "EVgo",
       "token": "evgo-careers"
+    },
+    {
+      "label": "exacare ai",
+      "token": "exacare-inc"
     },
     {
       "label": "FieldPulse",
@@ -3777,6 +4225,10 @@
       "token": "lightguide"
     },
     {
+      "label": "Lilac Solutions",
+      "token": "lilac-solutions"
+    },
+    {
       "label": "Linea Energy",
       "token": "linea-energy"
     },
@@ -3791,6 +4243,10 @@
     {
       "label": "Mindspan Institute",
       "token": "mindspan-institute"
+    },
+    {
+      "label": "Multiplier",
+      "token": "multiplier"
     },
     {
       "label": "NeoSigma",
@@ -3813,8 +4269,16 @@
       "token": "pathos"
     },
     {
+      "label": "Perle",
+      "token": "perle"
+    },
+    {
       "label": "PopStroke Holdings LLC",
       "token": "popstroke-job-board-1924"
+    },
+    {
+      "label": "Potomac",
+      "token": "potomac"
     },
     {
       "label": "Proper Voltage",
@@ -3861,8 +4325,24 @@
       "token": "terminal"
     },
     {
+      "label": "Texas Democratic Party",
+      "token": "texas-democratic-party"
+    },
+    {
       "label": "Tombras",
       "token": "tombrascareers"
+    },
+    {
+      "label": "Torus",
+      "token": "torus"
+    },
+    {
+      "label": "Vector Legal",
+      "token": "vector-legal"
+    },
+    {
+      "label": "Veracity Insurance Solutions",
+      "token": "veracityinsurance-careers"
     },
     {
       "label": "Walden Robotics",
@@ -3877,6 +4357,10 @@
     {
       "label": "Albert Bartlett",
       "token": "albert-bartlett"
+    },
+    {
+      "label": "Alloy Partners",
+      "token": "alloy-partners"
     },
     {
       "label": "AMAX",
@@ -4023,6 +4507,10 @@
       "token": "intetics-2"
     },
     {
+      "label": "IST Precision",
+      "token": "ist-precision"
+    },
+    {
       "label": "Javelin Global Commodities",
       "token": "javelin-global-commodities"
     },
@@ -4147,10 +4635,6 @@
       "token": "sigmadefense"
     },
     {
-      "label": "Sophinea",
-      "token": "sophinea"
-    },
-    {
       "label": "Sorting Robotics",
       "token": "sorting-robotics"
     },
@@ -4161,6 +4645,10 @@
     {
       "label": "SZNS Solutions",
       "token": "szns"
+    },
+    {
+      "label": "tarte cosmetics",
+      "token": "tarte-inc"
     },
     {
       "label": "Third Wave Systems",
