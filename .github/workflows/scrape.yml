@@ -7,8 +7,6 @@ on:
         description: "Dispatch source (cloudflare-cron or manual)"
         required: false
         default: "manual"
-  schedule:
-    - cron: "37 20 * * *"
 
 concurrency:
   group: scrape
@@ -59,7 +57,7 @@ jobs:
           fi
 
       - name: Run scraper + delta sync
-        run: uv run --frozen jobot-scraper --notify --concurrency 24 --max-rows-written 95000 --max-sync-seconds 900
+        run: uv run --frozen jobot-scraper --notify --concurrency 24 --max-rows-written 95000 --max-sync-seconds 900 --max-updates 3500
         env:
           JOBOT_BASE_URL: ${{ vars.JOBOT_BASE_URL || secrets.JOBOT_BASE_URL }}
           INGEST_SECRET: ${{ secrets.INGEST_SECRET }}

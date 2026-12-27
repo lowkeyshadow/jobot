@@ -194,6 +194,7 @@ def compute_delta(
     failed_sources: Iterable[str] | None = None,
     not_modified_sources: Iterable[str] | None = None,
     expiry_sources: Iterable[str] | None = None,
+    max_updates: int | None = None,
 ) -> Delta:
     """Classify local jobs as new/updated and remote jobs as expired.
 
@@ -284,6 +285,10 @@ def compute_delta(
     delta.expired.sort()
     delta.new.sort(key=_delta_new_priority)
     delta.updated.sort(key=_sync_order)
+    if max_updates is not None and len(delta.updated) > max_updates:
+        deferred = len(delta.updated) - max(0, max_updates)
+        delta.updated = delta.updated[: max(0, max_updates)]
+        log_progress(f"max updates cap: deferred_updates={deferred}")
     return delta
 
 
@@ -326,6 +331,7 @@ def build_payload(
     source_stats: Sequence[dict[str, Any]] = (),
     prune_before: str | None = None,
     run: dict[str, Any] | None = None,
+    facet_snapshot: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     payload: dict[str, Any] = {"jobs": [job.to_payload() for job in jobs]}
     if expired_ids:
@@ -335,7 +341,15 @@ def build_payload(
     if prune_before:
         payload["prune_before"] = prune_before
     if run is not None:
-        payload["run"] = run
+        run_payload = run
+        if "finished_at" in run:
+            run_payload = dict(run)
+            run_payload["finished_at"] = (
+                utcnow().replace(microsecond=0).isoformat().replace("+00:00", "Z")
+            )
+        payload["run"] = run_payload
+        if facet_snapshot is not None:
+            payload["facet_snapshot"] = facet_snapshot
     if source:
         payload["source"] = source
     if shard:
@@ -379,6 +393,8 @@ async def post_ingest(
             # so callers can mark the write budget exhausted instead of
             # burning attempts (and any downstream bisect retries).
             if _is_strong_write_budget_response(response):
+                raise _ingest_status_error(response)
+            if _is_worker_resource_limit_response(response):
                 raise _ingest_status_error(response)
             if response.status_code in RETRY_STATUSES and attempt < MAX_ATTEMPTS - 1:
                 retry_after = _parse_retry_after(response.headers.get("retry-after"))
@@ -452,6 +468,39 @@ def _ingest_status_error(response: httpx.Response) -> httpx.HTTPStatusError:
     )
 
 
+_WORKER_RESOURCE_LIMIT_STATUS = 503
+_WORKER_RESOURCE_LIMIT_MARKERS = (
+    "1102",
+    "worker_exceeded_resource_limits",
+    "worker exceeded resource limits",
+)
+
+
+def _has_worker_resource_limit_marker(text: str) -> bool:
+    normalized = _normalize_budget_text(text)
+    return any(
+        marker.replace("_", " ").replace("-", " ") in normalized
+        for marker in _WORKER_RESOURCE_LIMIT_MARKERS
+    )
+
+
+def _is_worker_resource_limit_response(response: httpx.Response) -> bool:
+    if response.status_code != _WORKER_RESOURCE_LIMIT_STATUS:
+        return False
+    return _has_worker_resource_limit_marker(_response_body_text(response))
+
+
+def _is_worker_resource_limit_error(exc: httpx.HTTPStatusError) -> bool:
+    response = getattr(exc, "response", None)
+    status = getattr(response, "status_code", None)
+    if status != _WORKER_RESOURCE_LIMIT_STATUS:
+        return False
+    parts = [str(exc or "")]
+    if response is not None:
+        parts.append(_response_body_text(response))
+    return _has_worker_resource_limit_marker(" ".join(parts))
+
+
 def _is_strong_write_budget_response(response: httpx.Response) -> bool:
     if response.status_code not in _WRITE_BUDGET_STATUSES:
         return False
@@ -481,6 +530,10 @@ def _finalize_run_summary(
     if run_summary is None:
         return None
     summary = dict(run_summary)
+    if "finished_at" in summary:
+        summary["finished_at"] = (
+            utcnow().replace(microsecond=0).isoformat().replace("+00:00", "Z")
+        )
     if result.budget_exhausted:
         if summary.get("status", "ok") == "ok":
             summary["status"] = "partial"
@@ -522,6 +575,8 @@ async def run_sync(
     prune_days: int | None = DEFAULT_PRUNE_DAYS,
     r2_uploader: R2Uploader | None = None,
     max_sync_seconds: float | None = None,
+    max_updates: int | None = None,
+    facet_snapshot: dict[str, Any] | None = None,
 ) -> SyncResult:
     """Diff local jobs against remote state and push chunked batches."""
 
@@ -573,6 +628,7 @@ async def run_sync(
         failed_sources=effective_failed_sources,
         not_modified_sources=effective_not_modified_sources,
         expiry_sources=expiry_sources,
+        max_updates=max_updates,
     )
     log_progress(
         f"delta computed: new={len(delta.new)} "
@@ -596,6 +652,7 @@ async def run_sync(
         stats_chunk: Sequence[dict[str, Any]],
         run: dict[str, Any] | None,
         batch_prune_before: str | None,
+        payload_facet_snapshot: dict[str, Any] | None = None,
     ) -> None:
         payload = build_payload(
             jobs,
@@ -605,6 +662,7 @@ async def run_sync(
             source_stats=stats_chunk,
             prune_before=batch_prune_before,
             run=run,
+            facet_snapshot=payload_facet_snapshot,
         )
         if dry_run:
             result.payloads.append(payload)
@@ -619,10 +677,39 @@ async def run_sync(
             if _is_write_budget_error(exc):
                 raise
             status = exc.response.status_code if exc.response is not None else 0
+            if _is_worker_resource_limit_error(exc):
+                if len(jobs) > BISECT_MIN_JOBS:
+                    log_progress(
+                        f"worker resource limit (Error 1102) on batch of {len(jobs)}; "
+                        "bisecting batch"
+                    )
+                    middle = len(jobs) // 2
+                    await deliver(jobs[:middle], expired_ids, [], None, None, None)
+                    await deliver(
+                        jobs[middle:],
+                        [],
+                        stats_chunk,
+                        run,
+                        batch_prune_before,
+                        payload_facet_snapshot,
+                    )
+                    return
+                log_progress(
+                    f"worker resource limit (Error 1102) on small batch of {len(jobs)}; "
+                    "failing fast without retry"
+                )
+                raise
             if (status == 413 or status >= 500) and len(jobs) > BISECT_MIN_JOBS:
                 middle = len(jobs) // 2
-                await deliver(jobs[:middle], expired_ids, [], None, None)
-                await deliver(jobs[middle:], [], stats_chunk, run, batch_prune_before)
+                await deliver(jobs[:middle], expired_ids, [], None, None, None)
+                await deliver(
+                    jobs[middle:],
+                    [],
+                    stats_chunk,
+                    run,
+                    batch_prune_before,
+                    payload_facet_snapshot,
+                )
                 return
             raise
         written = _extract_non_negative_int(response_data, "rows_written")
@@ -656,6 +743,7 @@ async def run_sync(
                 chunk,
                 run_summary if is_last else None,
                 prune_before if is_last else None,
+                facet_snapshot if is_last else None,
             )
         return result
 
@@ -707,8 +795,11 @@ async def run_sync(
             batch_stats = stats_chunks[0] if is_last and stats_chunks else []
             run = run_summary if attach_final else None
             batch_prune = prune_before if attach_final else None
+            batch_facet = facet_snapshot if attach_final else None
             try:
-                await deliver(batch, expired_for_batch, batch_stats, run, batch_prune)
+                await deliver(
+                    batch, expired_for_batch, batch_stats, run, batch_prune, batch_facet
+                )
             except httpx.HTTPStatusError as exc:
                 if not _is_write_budget_error(exc):
                     raise
@@ -784,6 +875,7 @@ async def run_sync(
                 step_stats,
                 final_run if is_last else None,
                 prune_before if is_last else None,
+                facet_snapshot if is_last else None,
             )
         return result
 
@@ -797,5 +889,6 @@ async def run_sync(
             chunk,
             run_summary if is_last else None,
             prune_before if is_last else None,
+            facet_snapshot if is_last else None,
         )
     return result

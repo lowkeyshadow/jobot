@@ -164,6 +164,45 @@ def build_run_telemetry_notes(
 _build_run_telemetry_notes = build_run_telemetry_notes
 
 
+def _facet_value_counts(values: Sequence[str]) -> list[dict[str, Any]]:
+    counts: dict[str, int] = {}
+    for value in values:
+        counts[value] = counts.get(value, 0) + 1
+    return [
+        {"value": value, "count": count}
+        for value, count in sorted(counts.items(), key=lambda entry: (-entry[1], entry[0]))
+    ]
+
+
+def compute_facet_snapshot(jobs: Sequence[NormalizedJob]) -> dict[str, Any]:
+    """Compute the exact JobFacets shape consumed by web/app/db/queries.ts."""
+
+    active = [job for job in jobs if job.is_active is True]
+    tag_counts: dict[str, int] = {}
+    for job in active:
+        for tag in job.tags:
+            normalized = str(tag).strip().lower()
+            if normalized:
+                tag_counts[normalized] = tag_counts.get(normalized, 0) + 1
+    sorted_tags = sorted(tag_counts.items(), key=lambda entry: (-entry[1], entry[0]))
+    top_tags = [tag for tag, _count in sorted_tags[:100]]
+    top_tag_counts = {tag: count for tag, count in sorted_tags[:1000]}
+    return {
+        "totalActive": len(active),
+        "workModes": _facet_value_counts([str(job.work_mode) for job in active]),
+        "roleCategories": _facet_value_counts(
+            [str(job.role_category) for job in active]
+        ),
+        "regions": _facet_value_counts([str(job.region) for job in active]),
+        "experienceLevels": _facet_value_counts(
+            [str(job.experience_level) for job in active]
+        ),
+        "sources": _facet_value_counts([str(job.source) for job in active]),
+        "topTags": top_tags,
+        "tagCounts": top_tag_counts,
+    }
+
+
 def resolve_base_url() -> str:
     return (os.environ.get("JOBOT_BASE_URL") or "").strip() or DEFAULT_BASE_URL
 
@@ -614,6 +653,13 @@ async def run(args: argparse.Namespace) -> RunStats:
         eligible_sources, failed_sources, not_modified_sources = _expiry_source_summary(
             statuses
         )
+        max_updates_arg = int(getattr(args, "max_updates", 0) or 0)
+        max_updates = max_updates_arg if max_updates_arg > 0 else None
+        facet_snapshot = (
+            compute_facet_snapshot(jobs)
+            if not args.shard and not args.source and len(jobs) > 0
+            else None
+        )
         delta = compute_delta(
             jobs,
             state,
@@ -624,6 +670,7 @@ async def run(args: argparse.Namespace) -> RunStats:
             succeeded_sources=eligible_sources,
             failed_sources=failed_sources,
             not_modified_sources=not_modified_sources,
+            max_updates=max_updates,
         )
         iso_now = now.replace(microsecond=0).isoformat().replace("+00:00", "Z")
         source_stats_payload = [
@@ -675,14 +722,9 @@ async def run(args: argparse.Namespace) -> RunStats:
             max_rows_written=max_rows_written,
             max_sync_seconds=args.max_sync_seconds,
             r2_uploader=r2_uploader,
+            max_updates=max_updates,
+            facet_snapshot=facet_snapshot,
         )
-        if sync.budget_exhausted or sync.deferred_jobs:
-            run_summary_payload["notes"] = build_run_telemetry_notes(
-                statuses,
-                duplicate_count,
-                budget_exhausted=sync.budget_exhausted,
-                deferred_jobs=sync.deferred_jobs,
-            )
         if not args.dry_run:
             save_cache_file(str(cache_path), cache)
         stats.inserted = sync.inserted
@@ -745,6 +787,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         type=float,
         default=None,
         help="Max wall-clock seconds for the delta sync phase before deferring remaining jobs",
+    )
+    parser.add_argument(
+        "--max-updates",
+        type=int,
+        default=0,
+        help="Max updated jobs to sync per run (0 = unlimited); extra updates are deferred",
     )
     parser.add_argument(
         "--no-enrich",

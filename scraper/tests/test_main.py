@@ -338,3 +338,50 @@ async def test_http_client_rejects_oversized_response() -> None:
 
 def test_default_user_agent_uses_repo_url() -> None:
     assert "https://github.com/lowkeyshadow/jobot" in DEFAULT_USER_AGENT
+
+
+def test_parse_args_max_updates_default_and_flag() -> None:
+    assert parse_args([]).max_updates == 0
+    assert parse_args(["--max-updates", "3500"]).max_updates == 3500
+
+
+def test_compute_facet_snapshot_shape_active_filter_and_top_1000_cap() -> None:
+    from jobot_scraper.main import compute_facet_snapshot
+
+    many_tags = [f"tag{index:04d}" for index in range(1005)]
+    active = NormalizedJob.build(
+        source="greenhouse",
+        title="Backend Engineer",
+        company="Acme",
+        apply_url="https://boards.greenhouse.io/acme/jobs/1",
+        work_mode="remote",
+        region="india",
+        role_category="backend",
+        experience_level="senior",
+        tags=many_tags,
+        now=NOW,
+    ).model_copy(update={"tags": many_tags})
+    inactive = NormalizedJob.build(
+        source="lever",
+        title="Policy Analyst",
+        company="Acme",
+        apply_url="https://jobs.lever.co/acme/2",
+        work_mode="onsite",
+        region="us",
+        role_category="other",
+        tags=["inactive-only-tag"],
+        now=NOW,
+    ).model_copy(update={"is_active": False, "tags": ["inactive-only-tag"]})
+
+    facets = compute_facet_snapshot([active, inactive])
+    assert facets["totalActive"] == 1
+    assert facets["workModes"] == [{"value": "remote", "count": 1}]
+    assert facets["roleCategories"] == [{"value": "backend", "count": 1}]
+    assert facets["regions"] == [{"value": "india", "count": 1}]
+    assert facets["experienceLevels"] == [{"value": "senior", "count": 1}]
+    assert facets["sources"] == [{"value": "greenhouse", "count": 1}]
+    assert len(facets["topTags"]) == 100
+    assert len(facets["tagCounts"]) == 1000
+    assert "inactive-only-tag" not in facets["tagCounts"]
+    assert all(tag in facets["tagCounts"] for tag in facets["topTags"])
+    assert facets["tagCounts"]["tag0000"] == 1

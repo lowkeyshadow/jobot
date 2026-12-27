@@ -994,3 +994,226 @@ async def test_run_sync_preemptive_budget_check_skips_r2_for_deferred_batch() ->
     assert result.budget_exhausted is True
     assert result.deferred_jobs == 1
     assert result.inserted == 2
+
+
+def test_is_worker_resource_limit_detection() -> None:
+    assert diff_sync._is_worker_resource_limit_error(
+        _budget_exc("failed", status=503, body="Error 1102: Worker exceeded resource limits")
+    ) is True
+    assert diff_sync._is_worker_resource_limit_error(
+        _budget_exc("failed", status=503, body="worker_exceeded_resource_limits")
+    ) is True
+    assert diff_sync._is_worker_resource_limit_error(
+        _budget_exc("failed", status=500, body="Error 1102")
+    ) is False
+    assert diff_sync._is_worker_resource_limit_error(
+        _budget_exc("failed", status=503, body="busy")
+    ) is False
+
+
+async def test_post_ingest_worker_resource_limit_short_circuits(monkeypatch) -> None:
+    async def fake_sleep(delay: float) -> None:  # pragma: no cover - must not be called
+        raise AssertionError(f"unexpected sleep {delay}")
+
+    monkeypatch.setattr(diff_sync.asyncio, "sleep", fake_sleep)
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(
+            503, text="Error 1102: Worker exceeded resource limits"
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(httpx.HTTPStatusError):
+            await post_ingest(
+                client, base_url="https://jobot.example", secret="s", payload={"jobs": []}
+            )
+    assert len(calls) == 1
+
+
+async def test_run_sync_bisects_large_batch_on_1102_without_retries(monkeypatch) -> None:
+    async def fake_sleep(delay: float) -> None:  # pragma: no cover - must not be called
+        raise AssertionError(f"unexpected sleep {delay}")
+
+    monkeypatch.setattr(diff_sync.asyncio, "sleep", fake_sleep)
+    jobs = [_job(str(index)) for index in range(20)]
+    payload_sizes: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        size = len(payload["jobs"])
+        payload_sizes.append(size)
+        if size > 10:
+            return httpx.Response(
+                503, text="Error 1102: Worker exceeded resource limits"
+            )
+        return httpx.Response(200, json={"ok": True})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        result = await run_sync(
+            client,
+            base_url="https://jobot.example",
+            secret="s3cret",
+            local_jobs=jobs,
+            state=IngestState(),
+            now=NOW,
+            chunk_size=50,
+        )
+
+    assert result.inserted == 20
+    assert payload_sizes == [20, 10, 10]
+
+
+async def test_run_sync_fails_fast_on_1102_small_batch(monkeypatch) -> None:
+    async def fake_sleep(delay: float) -> None:  # pragma: no cover - must not be called
+        raise AssertionError(f"unexpected sleep {delay}")
+
+    monkeypatch.setattr(diff_sync.asyncio, "sleep", fake_sleep)
+    calls: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        calls.append(len(payload["jobs"]))
+        return httpx.Response(503, text="Error 1102: Worker exceeded resource limits")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(httpx.HTTPStatusError):
+            await run_sync(
+                client,
+                base_url="https://jobot.example",
+                secret="s3cret",
+                local_jobs=[_job(str(index)) for index in range(5)],
+                state=IngestState(),
+                now=NOW,
+                chunk_size=50,
+            )
+    assert calls == [5]
+
+
+def test_compute_delta_max_updates_caps_after_sorting() -> None:
+    updated_jobs = [
+        _job(f"u{index}", title="Staff Engineer", work_mode="onsite")
+        for index in range(4)
+    ]
+    state = IngestState(
+        jobs={
+            job.id: RemoteJobState(
+                id=job.id,
+                content_hash="stale-hash",
+                last_seen_at="2026-12-14T00:00:00Z",
+                source="greenhouse",
+            )
+            for job in updated_jobs
+        }
+    )
+    full = compute_delta(updated_jobs, state, now=NOW)
+    assert len(full.updated) == 4
+    capped = compute_delta(updated_jobs, state, now=NOW, max_updates=2)
+    assert [job.id for job in capped.updated] == [job.id for job in full.updated[:2]]
+    assert len(capped.new) == 0
+    assert len(capped.expired) == 0
+
+
+async def test_run_sync_max_updates_caps_updated_jobs() -> None:
+    updated_jobs = [
+        _job(f"u{index}", title="Staff Engineer", work_mode="remote")
+        for index in range(4)
+    ]
+    state = IngestState(
+        jobs={
+            job.id: RemoteJobState(
+                id=job.id,
+                content_hash="stale-hash",
+                last_seen_at="2026-12-14T00:00:00Z",
+                source="greenhouse",
+            )
+            for job in updated_jobs
+        }
+    )
+    payloads: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payloads.append(json.loads(request.content))
+        return httpx.Response(200, json={"ok": True, "rows_written": 1})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        result = await run_sync(
+            client,
+            base_url="https://jobot.example",
+            secret="s3cret",
+            local_jobs=updated_jobs,
+            state=state,
+            now=NOW,
+            chunk_size=50,
+            max_updates=2,
+            prune_days=None,
+        )
+    sent_ids = [job["id"] for payload in payloads for job in payload["jobs"]]
+    assert len(sent_ids) == 2
+    assert result.updated == 2
+    assert result.inserted == 0
+
+
+async def test_run_sync_attaches_facet_snapshot_only_to_final_run_payload() -> None:
+    jobs = [_job("1"), _job("2"), _job("3")]
+    payloads: list[dict] = []
+    facet_snapshot = {"totalActive": 3, "topTags": []}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payloads.append(json.loads(request.content))
+        return httpx.Response(200, json={"ok": True, "rows_written": 1})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        result = await run_sync(
+            client,
+            base_url="https://jobot.example",
+            secret="s3cret",
+            local_jobs=jobs,
+            state=IngestState(),
+            now=NOW,
+            chunk_size=2,
+            prune_days=None,
+            run_summary={"duration_ms": 1},
+            facet_snapshot=facet_snapshot,
+        )
+
+    assert result.batches == 2
+    assert "facet_snapshot" not in payloads[0]
+    assert payloads[1]["facet_snapshot"] == facet_snapshot
+    assert payloads[1]["run"] == {"duration_ms": 1}
+
+
+async def test_run_sync_attaches_facet_snapshot_on_budget_exhausted_flush() -> None:
+    jobs = [_job("1"), _job("2"), _job("3")]
+    payloads: list[dict] = []
+    facet_snapshot = {"totalActive": 3, "topTags": ["python"]}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        payloads.append(payload)
+        if payload["jobs"]:
+            return httpx.Response(200, json={"ok": True, "rows_written": 50})
+        return httpx.Response(200, json={"ok": True, "rows_written": 0})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        result = await run_sync(
+            client,
+            base_url="https://jobot.example",
+            secret="s3cret",
+            local_jobs=jobs,
+            state=IngestState(),
+            now=NOW,
+            chunk_size=2,
+            max_rows_written=50,
+            prune_days=None,
+            run_summary={"duration_ms": 1, "inserted_count": 3},
+            facet_snapshot=facet_snapshot,
+        )
+
+    assert result.budget_exhausted is True
+    assert len(payloads) == 2
+    assert "facet_snapshot" not in payloads[0]
+    assert payloads[1]["jobs"] == []
+    assert payloads[1]["run"]["budget_exhausted"] is True
+    assert payloads[1]["facet_snapshot"] == facet_snapshot
